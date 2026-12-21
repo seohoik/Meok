@@ -1,0 +1,179 @@
+/* red_ui.h: what the three files of the redaction screen share (WP-1.16; design 5.3.7, 5.4, 5.5, 5.6, 6.2, 6.7).
+ *
+ *   pii_panel.c   the review panel (5.3.7): the scan options, the list of hits in groups with check boxes and counts, the keyboard map, the
+ *                 scan job (doc thread, with progress and Esc to cancel), the drawing of the hits on the page
+ *   redact_ui.c   the marks (from the selection mini-bar, the rectangle tool, whole pages as images), the confirmation of 6.7, the apply job
+ *                 (redact then sanitise, one journal operation, one undo step), the commands and keys, the state file, the self-test commands
+ *   verify_dlg.c  save under a new name with the verifier's plan attached, the result dialog (pass, kept by choice, each failure with its
+ *                 fix), the small dialog window that the confirmation and the result share
+ *
+ * Thread rule (design 4.2): the UI never calls the core. Every scan, apply and save is a job on the doc thread (dt_job) that answers with one
+ * RMsg posted to the panel window (WM_MK_RED); the UI thread owns the hits and the marks. */
+#ifndef MK_RED_UI_H
+#define MK_RED_UI_H
+
+#include "app.h"
+
+#define WM_MK_RED   (WM_APP + 70)       /* lParam: RMsg * to the panel window; the UI thread frees it (red_on_msg) */
+#define WM_MK_OCR   (WM_APP + 110)      /* WP-2.5, lParam: OcrMsg * (pii_panel.c) to the panel window: a page was read by the OCR module, or could not be; the UI thread frees it */
+
+/* ------------------------------------------------------------------ the strings of this screen (Korean first, as appendix D) */
+#include "red_str.h"
+enum {
+#define X(id, ko, en) id,
+    RSTR(X)
+#undef X
+    R__COUNT
+};
+const wchar_t *rs(int id);                                  /* the string in the current language (redact_ui.c) */
+
+/* ------------------------------------------------------------------ the data */
+enum { G_RRN = 0, G_PHONE, G_NAME, G_MAYBE, G_OTHER, G_NONPAGE, G_MANUAL, G__COUNT };
+
+typedef struct RHit {                                       /* one hit of a scan, copied from the core on the doc thread */
+    int       id, from;                                     /* the hit's id; the source hit of a propagated name (decision 0008), 0 for any other */
+    int       type, subtype, page, loc, conf, layer;        /* mk_pii_type, subtype, 0-based page (-1), MK_LOC_*, MK_CONF_*, 'a' 'b' 'c' 'p' or 0 */
+    int       checked, group;
+    unsigned  flags, tags;
+    int       nq, nm;
+    mk_quad  *q, *m;                                        /* what the match covers; what is removed (the back-6 part) */
+    char     *text, *norm, *ctx, *where;
+} RHit;
+
+typedef struct RMark {                                      /* a mark of the person: an area, the selected text, or a whole page as an image */
+    int       id, page;                                     /* page 0-based */
+    float     rect[4];
+    int       nq;
+    mk_quad  *q;                                            /* the snapped glyph quads (the core snaps again when it applies) */
+    int       snapped, raster, checked, from_sel;           /* from_sel: quads are the selection's, applied as given */
+} RMark;
+
+typedef struct RMsg {                                       /* one answer of a job */
+    int       kind, ok;                                     /* RM_* */
+    unsigned  doc, serial;
+    char      code[48], msg[400];
+    RHit     *h;  int nh;                                   /* scan */
+    int      *scanned, n_scanned, *unrel, n_unrel, *picture, n_picture;      /* picture: WP-2.7, pages that are mostly picture but have real text (C50) */
+    int       propagated;
+    double    ms;
+    int       id, nq;                                       /* snap: the mark; its quads below */
+    mk_quad  *q;
+    char     *json;                                         /* apply: the core's result; save: the verifier's report */
+    char      path[1040];
+    int       a, b, c;                                      /* apply: pages touched, warnings counted; save: unverified */
+    RMark    *fm;  int nfm;                                 /* fix: the marks found on the pages the verifier named */
+    mk_progress *prog;                                      /* scan and apply: the progress block the UI polled (freed with the message) */
+} RMsg;
+enum { RM_SCAN = 1, RM_APPLY, RM_SNAP, RM_SAVE, RM_FIX };
+
+/* ------------------------------------------------------------------ pii_panel.c */
+HWND        pii_create(HWND parent, int dpi);
+HWND        pii_hwnd(void);
+int         pii_visible(void);
+int         pii_width(void);                                // device pixels, 0 while hidden
+void        pii_move(int x, int y, int w, int h);
+void        pii_set_dpi(int dpi);
+void        pii_show(int on);                               // the panel only while in use (6.1)
+void        pii_scan_start(void);                           // CmdPiiScan
+void        pii_scan_cancel(void);
+int         pii_scanning(void);
+void        pii_ocr_start(void);                            // WP-2.5: "글자 인식": the current page, if it is a scan, is read by the OCR module on the doc thread and the scan runs again
+int         pii_ocr_busy(void);
+void        pii_on_scan(RMsg *m);
+void        pii_changed(void);                              // the marks or the hits changed: rebuild the rows and repaint
+void        pii_doc_loading(void);                          // a document is opened or closed: forget the list
+const RHit *pii_hits(int *n);
+void        pii_set_checked(int i, int on);                 // one hit, with the cascade of decision 0008 (a source takes its group with it)
+void        pii_select_hit(int i, int navigate);
+void        pii_select_mark(int i);                         // the row of a mark becomes the current row
+void        pii_tick(void);                                 // WM_TIMER of the progress: the status bar says how far a scan or an apply is
+#define T_PROG 0x9A2            // the row of a hit becomes the current row
+int         pii_hit_at(int page0, float x, float y);        // the topmost hit under a point of a page, -1 for none
+void        pii_paint_page(HDC dc, int page0, int px, int py, float scale);
+int         pii_selected(void);                             // checked hits and marks together
+int         pii_have_list(void);                            // a scan has filled the list, or a mark exists
+void        pii_dump(mk_json_out *j);
+void        pii_note_pages(int *scanned, int n);            // pages the last scan said are scans
+int         pii_page_is_scan(int page0);
+int         pii_page_ocr(int page0);                        // WP-2.7: this page was read by the OCR module in this document
+int         pii_page_picture(int page0);                    // WP-2.7: mostly a picture with real text (C50): the last scan said so
+int         pii_name_hit_stop(void);                        // WP-2.7: "항상 제외": the name of the current row goes to the always-skip list; 1 when it did
+int         pii_key_test(const char *what, int arg);        // self-test: row clicks, group toggles, the chips ("row" n, "toggle" n, "group" n, "chip" n)
+int         pii_row_point(int row, int *x, int *y);         // the client point of a row (scrolled into view); 0 when there is no such row
+int         pii_button_point(const char *which, int *x, int *y);
+void        pii_test_delay(int ms);
+void        pii_test_ghost(const char *where, const char *text);   // self-test: add a checked non-page hit that the document does not hold                         // self-test: the scan job waits this long (a scan to cancel)
+int         pii_name_count(void);
+void        pii_name_add(const wchar_t *name, const wchar_t *latin);
+void        pii_options(int *rrn_mask, int *rep);           // the panel's choices, for the confirmation's wording
+
+/* ------------------------------------------------------------------ redact_ui.c */
+void        red_init(HWND frame, int dpi);
+void        red_doc_loading(void);
+void        red_doc_closed(void);
+void        red_on_msg(RMsg *m);                            // WM_MK_RED
+int         red_mouse(UINT msg, WPARAM wp, LPARAM lp);      // canvas mouse messages before the annotation tools see them: 1 when consumed
+HCURSOR     red_cursor(void);
+void        red_paint_page(HDC dc, int page0, int px, int py, float scale);
+int         red_esc(void);                                  // Esc: the scan, then the area tool
+void        red_cmd(int id);                                // a command of the table
+int         red_en_apply(void);
+int         red_en_sel(void);
+int         red_en_doc(void);
+int         red_en_delete(void);
+int         red_delete_mark(void);                          // Delete with a mark selected: 1 when it removed one
+const RMark *red_marks(int *n);
+int         red_mark_selected(void);
+void        red_mark_set_checked(int i, int on);
+void        red_mark_remove(int i);
+void        red_mark_select(int i, int navigate);
+int         red_mark_count(void);                           // the checked marks (the status bar's 가림 표시 N개)
+const wchar_t *red_status_text(void);                       // "가림 표시 N개", the verifier's last word, "" when there is nothing to say
+int         red_page_marked(int page0);                     // a mark or a checked hit on this page (the red dot of the thumbnails)
+void        red_dump(mk_json_out *j);
+int         red_selftest(char **t, int n, char *err, size_t cap);   // 0 not mine, 1 done, -1 failed
+void        red_apply_open(int sanitise_only);              // the confirmation of 6.7
+int         red_redacted_unsaved(void);                     // a redaction was applied and not yet saved: Ctrl+S must not overwrite the original
+int         red_same_file(const wchar_t *a, const wchar_t *b);   // WP-4.8: one file under two names (same path, or same volume and file index)
+int         red_confirm_overwrite(HWND owner);               // WP-4.8 (C152): the one question before a redacted document goes over its original (Save As, the organiser); 1 = yes
+void        red_new_name_path(wchar_t *full, size_t n);      // WP-4.8: the default new name of a redaction, beside the document, numbered when taken
+void        red_save_new_name(void);                        // Ctrl+S then: the confirmation's target
+void        red_fix_pages(const int *pages1, const int *ocr, int n);   // the verifier's "mark all remaining" for these pages (1-based; ocr[i]: the finding came from V10, the picture is read again first): marks for what remains there, then the same apply again
+void        red_raster_page(int page0);
+void        red_reapply(void);                              // the same apply again, with the marks the verifier asked for
+
+/* ------------------------------------------------------------------ verify_dlg.c */
+void        vd_init(HWND frame, int dpi);
+int         vd_open(void);                                  // a dialog of this screen is open
+void        vd_close(void);
+void        vd_doc_loading(void);                           // a document is being opened: the confirmation closes, a result stays
+int         vd_msg(MSG *m);                                 // Tab, Enter and Esc of the open dialog; 1 when it took the message
+void        vd_confirm(const wchar_t *body, const wchar_t *warn, const wchar_t *target, int profile, int report, int sanitise_only);
+void        vd_on_save(RMsg *m);                            // the save finished (WM_MK_RED, RM_SAVE)
+void        vd_dump(mk_json_out *j);
+int         vd_selftest(char **t, int n, char *err, size_t cap);
+int         vd_state(void);                                 // 0 none, 1 confirmation open, 2 result open
+const wchar_t *vd_last_word(void);                          // "검증 완료: 남은 항목 0개" etc. for the status bar, "" until a save ended
+void        vd_reset_result(void);
+void        vd_set_dpi(int dpi);
+void        vd_feed_report(const char *json, int unverified);   // self-test: show this report as the save's answer
+void        vd_feed_standalone(const char *json);               // WP-2.7: the result of 파일 검증…: no save was waiting on it, no "mark all remaining"
+void        vd_note_warning(int code_id, const wchar_t *text);  // the apply's warnings, listed in the result dialog
+
+/* the doc thread's side of the save (annot_ui.c calls these inside its AJ_SAVE job) */
+const struct mk_verify_plan *red_save_plan(void);           // the plan of the last redaction, or NULL
+void        red_save_done(unsigned doc, int status, const char *report_json, const char *path, const char *last_error);
+void        red_plan_hold(struct mk_verify_plan *plan);     // the apply job keeps the plan until the save
+void        red_report_request(int on, const char *in_path_utf8);   // the record of 5.6 beside the next save of this redaction (the confirmation's box)
+void        red_report_sanitise(const char *json);          // the apply job: the sanitise report that the record lists
+struct mk_verify_plan *red_plan_take(void);                 // the held plan, for a second apply to extend; the caller holds it again
+
+/* helpers */
+char       *rd_dup(const char *s);
+void        rd_quad_rect(const mk_quad *q, float *x0, float *y0, float *x1, float *y1);
+void        rd_hit_box(const RHit *h, float *x0, float *y0, float *x1, float *y1);
+
+/* confirmation result (verify_dlg.c to redact_ui.c) */
+void        red_confirm_done(const wchar_t *target, int profile, int report, int overwrite);
+
+#endif /* MK_RED_UI_H */

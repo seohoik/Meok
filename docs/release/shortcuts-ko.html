@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Meok 단축키 카드</title>
+<!-- made by tools/gen_shortcuts.py from app/src/commands.c and app/src/strings_ko.h; do not edit by hand -->
+<style>
+@page{size:A4;margin:12mm}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font:10pt/1.4 "Malgun Gothic","맑은 고딕","Noto Sans CJK KR",sans-serif;color:#000;background:#fff}
+h1{font-size:16pt;margin:0 0 1mm}
+p.intro{margin:0 0 5mm;font-size:9pt;color:#333}
+.cols{column-count:2;column-gap:10mm}
+section{break-inside:avoid;margin:0 0 5mm}
+h2{font-size:11pt;margin:0 0 1.5mm;padding-bottom:.6mm;border-bottom:.3mm solid #000}
+table{border-collapse:collapse;width:100%}
+td{padding:.5mm 0;vertical-align:top}
+td.k{width:46mm;white-space:nowrap;font-family:Consolas,"Courier New",monospace;font-size:9.5pt;padding-right:3mm}
+</style>
+</head>
+<body>
+<h1>Meok 단축키 카드</h1>
+<p class="intro">Meok의 명령표에서 자동으로 만든 카드입니다.</p>
+<div class="cols">
+<section><h2>파일 열기와 저장</h2><table>
+<tr data-cmd="CmdOpen"><td class="k">Ctrl+O</td><td>열기…</td></tr>
+<tr data-cmd="CmdOpenNoHistory"><td class="k">Ctrl+Shift+O</td><td>기록 없이 열기…</td></tr>
+<tr data-cmd="CmdSave"><td class="k">Ctrl+S</td><td>저장</td></tr>
+<tr data-cmd="CmdSaveAs"><td class="k">Ctrl+Shift+S</td><td>다른 이름으로 저장…</td></tr>
+<tr data-cmd="CmdPrint"><td class="k">Ctrl+P</td><td>인쇄…</td></tr>
+<tr data-cmd="CmdDocInfo"><td class="k">Ctrl+D</td><td>문서 정보</td></tr>
+<tr data-cmd="CmdViewInSumatra"><td class="k">Ctrl+E</td><td>SumatraPDF에서 보기</td></tr>
+<tr data-cmd="CmdClose"><td class="k">Ctrl+W, Q</td><td>닫기</td></tr>
+<tr data-cmd="CmdQuit"><td class="k">Ctrl+Q</td><td>끝내기</td></tr>
+</table></section>
+<section><h2>쪽 이동</h2><table>
+<tr data-cmd="CmdPageNext"><td class="k">N</td><td>다음 쪽</td></tr>
+<tr data-cmd="CmdPagePrev"><td class="k">P</td><td>이전 쪽</td></tr>
+<tr data-cmd="CmdFirstPage"><td class="k">Home</td><td>처음으로</td></tr>
+<tr data-cmd="CmdLastPage"><td class="k">End</td><td>끝으로</td></tr>
+<tr data-cmd="CmdGoToPage"><td class="k">Ctrl+G, G</td><td>쪽으로 이동…</td></tr>
+<tr data-cmd="CmdBack"><td class="k">Alt+Left</td><td>뒤로</td></tr>
+<tr data-cmd="CmdForward"><td class="k">Alt+Right</td><td>앞으로</td></tr>
+<tr data-cmd="CmdScreenDown"><td class="k">PgDn, Space</td><td>한 화면 아래로</td></tr>
+<tr data-cmd="CmdScreenUp"><td class="k">PgUp, Shift+Space</td><td>한 화면 위로</td></tr>
+<tr data-cmd="CmdScrollDown"><td class="k">Down, J</td><td>아래로 스크롤</td></tr>
+<tr data-cmd="CmdScrollUp"><td class="k">Up, K</td><td>위로 스크롤</td></tr>
+<tr data-cmd="CmdScrollLeft"><td class="k">Left, H</td><td>왼쪽으로 스크롤</td></tr>
+<tr data-cmd="CmdScrollRight"><td class="k">Right, L</td><td>오른쪽으로 스크롤</td></tr>
+</table></section>
+<section><h2>크기와 화면</h2><table>
+<tr data-cmd="CmdFitPage"><td class="k">Ctrl+0</td><td>쪽 맞춤</td></tr>
+<tr data-cmd="CmdFitWidth"><td class="k">Ctrl+2</td><td>폭 맞춤</td></tr>
+<tr data-cmd="CmdActualSize"><td class="k">Ctrl+1</td><td>실제 크기</td></tr>
+<tr data-cmd="CmdFitCycle"><td class="k">Z</td><td>맞춤 방식 바꾸기</td></tr>
+<tr data-cmd="CmdZoomIn"><td class="k">+, Ctrl++</td><td>확대</td></tr>
+<tr data-cmd="CmdZoomOut"><td class="k">-, Ctrl+-</td><td>축소</td></tr>
+<tr data-cmd="CmdFullScreen"><td class="k">F11, F</td><td>전체 화면</td></tr>
+<tr data-cmd="CmdSidebar"><td class="k">F12</td><td>옆 창</td></tr>
+<tr data-cmd="CmdToolbar"><td class="k">F8</td><td>도구 모음</td></tr>
+<tr data-cmd="CmdMenuBar"><td class="k">F9</td><td>메뉴</td></tr>
+<tr data-cmd="CmdAnnotList"><td class="k">F7</td><td>주석 목록</td></tr>
+<tr data-cmd="CmdReload"><td class="k">R</td><td>다시 읽기</td></tr>
+</table></section>
+<section><h2>찾기와 복사</h2><table>
+<tr data-cmd="CmdFind"><td class="k">Ctrl+F, /</td><td>찾기…</td></tr>
+<tr data-cmd="CmdFindNext"><td class="k">F3</td><td>다음 찾기</td></tr>
+<tr data-cmd="CmdFindPrev"><td class="k">Shift+F3</td><td>이전 찾기</td></tr>
+<tr data-cmd="CmdCopy"><td class="k">Ctrl+C</td><td>복사</td></tr>
+<tr data-cmd="CmdSelectAll"><td class="k">Ctrl+A</td><td>모두 선택</td></tr>
+</table></section>
+<section><h2>글자 고치기와 주석</h2><table>
+<tr data-cmd="CmdEditText"><td class="k">E</td><td>글자 고치기</td></tr>
+<tr data-cmd="CmdHighlight"><td class="k">A</td><td>형광펜</td></tr>
+<tr data-cmd="CmdUnderline"><td class="k">U</td><td>밑줄</td></tr>
+<tr data-cmd="CmdStrikeout"><td class="k">S</td><td>취소선</td></tr>
+<tr data-cmd="CmdTextBox"><td class="k">T</td><td>글상자</td></tr>
+<tr data-cmd="CmdNote"><td class="k">D</td><td>메모</td></tr>
+<tr data-cmd="CmdRectangle"><td class="k">B</td><td>사각형</td></tr>
+<tr data-cmd="CmdAnnotDelete"><td class="k">Del</td><td>주석 지우기</td></tr>
+<tr data-cmd="CmdUndo"><td class="k">Ctrl+Z</td><td>실행 취소</td></tr>
+<tr data-cmd="CmdRedo"><td class="k">Ctrl+Shift+Z</td><td>다시 실행</td></tr>
+</table></section>
+<section><h2>개인정보 가림</h2><table>
+<tr data-cmd="CmdPiiScan"><td class="k">Ctrl+Shift+P</td><td>개인정보 찾기</td></tr>
+<tr data-cmd="CmdMarkSelection"><td class="k">X</td><td>선택한 글자 가림 표시</td></tr>
+<tr data-cmd="CmdMarkArea"><td class="k">Shift+X</td><td>영역 가림 표시</td></tr>
+<tr data-cmd="CmdFindAll"><td class="k">Ctrl+Shift+F</td><td>이 글자 모두 찾기</td></tr>
+<tr data-cmd="CmdRedactApply"><td class="k">Ctrl+Shift+Enter</td><td>가림 적용 후 저장</td></tr>
+<tr data-cmd="CmdSanitize"><td class="k">Ctrl+Shift+D</td><td>공유용 정리</td></tr>
+</table></section>
+<section><h2>쪽 정리</h2><table>
+<tr data-cmd="CmdOrganiser"><td class="k">F4</td><td>쪽 정리</td></tr>
+</table></section>
+<section><h2>명령과 설정</h2><table>
+<tr data-cmd="CmdPalette"><td class="k">Ctrl+K</td><td>명령 팔레트</td></tr>
+<tr data-cmd="CmdSettings"><td class="k">Ctrl+,</td><td>설정</td></tr>
+<tr data-cmd="CmdHelpKeys"><td class="k">F1</td><td>단축키</td></tr>
+</table></section>
+</div>
+</body>
+</html>

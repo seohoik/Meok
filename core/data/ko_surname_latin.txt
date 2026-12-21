@@ -1,0 +1,125 @@
+# ko_surname_latin.txt: Latin spellings of Korean surnames, for the generated forms of layer (a) (design 5.3.3 "Romanisation", WP-1.5).
+# One surname per line, then its spellings in lower case, most common first. The Revised Romanization of the syllable is added by the
+# program, so only spellings people actually use are needed here. Compiled from general knowledge of how Korean surnames appear in
+# passports and business cards (not downloaded, not checked against a table; see SOURCES.md). The generator checks that every surname of
+# ko_surnames.txt has a line. Regenerate the C tables with: python3 tools/gen_tables.py
+가 ga ka
+갈 gal kal
+감 gam kam
+강 kang gang
+경 kyung gyeong
+계 kye gye
+고 ko go koh
+공 kong gong
+곽 kwak gwak
+구 koo gu ku
+국 kook guk
+권 kwon gwon
+금 keum geum
+기 ki gi
+길 kil gil
+김 kim gim
+나 na nah ra
+남 nam
+노 no roh noh
+단 dan
+도 do doh to
+두 doo du
+라 ra na la
+류 ryu yu ryoo ru lyu
+마 ma
+맹 maeng
+명 myung myeong
+모 mo
+목 mok
+문 moon mun
+민 min
+박 park bak pak
+반 ban pan
+방 bang pang
+배 bae pae bai
+백 baek paek back
+범 beom bum
+변 byun byeon pyun
+복 bok pok
+봉 bong
+부 boo bu
+빈 bin
+사 sa
+상 sang
+서 seo suh sur
+석 seok suk sok
+선 sun seon
+설 seol sul
+성 sung seong
+소 so soh
+손 son
+송 song
+승 seung sung
+시 si shi
+신 shin sin
+심 sim shim
+아 a ah
+안 ahn an
+양 yang
+어 eo uh
+엄 eom um uhm
+여 yeo yo
+연 yeon yun
+염 yeom yum
+예 ye yea
+오 oh o
+옥 ok
+왕 wang
+용 yong
+우 woo u
+원 won
+위 wi we
+유 yu you yoo ryu
+육 yuk yook
+윤 yoon yun
+은 eun un
+음 eum
+이 lee yi rhee ri i
+인 in
+임 lim im yim
+장 jang chang
+전 jeon jun chun
+정 jung jeong chung
+제 je jae
+조 cho jo
+좌 jwa
+주 ju joo chu
+지 ji chi
+진 jin chin
+차 cha
+채 chae
+천 cheon chun
+초 cho
+최 choi choe
+추 chu choo
+탁 tak
+태 tae
+판 pan
+팽 paeng
+편 pyeon
+표 pyo
+피 pi
+하 ha
+한 han
+함 ham
+허 heo huh hur
+현 hyun hyeon
+형 hyung hyeong
+호 ho
+홍 hong
+화 hwa
+황 hwang
+남궁 namgung namkung
+황보 hwangbo
+제갈 jegal
+선우 seonu sunwoo seonwoo sunu
+사공 sagong
+서문 seomun
+독고 dokgo
+동방 dongbang

@@ -1,0 +1,200 @@
+/* mk_test_verify.c: in-process tests of the verifier (suite "verify", WP-1.8, design 5.6, 8.1 layer L1).
+ * Small documents are built in memory (Helvetica text, a black box, a second revision, a literal string in a content stream) and run through mk_verify_image: the
+ * tolerant search and its boundary rule, kept-by-choice, the area checks, the revision count, the raw scan and the refusals. The corpus-based T-VER tests are in tests/suites/t_ver.py. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "mk_priv.h"
+#include "mk_verify.h"
+
+static size_t build_doc(char *buf, size_t cap, const char *content, int extra_revision)
+{
+    const char *objs[5] = { "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>", NULL,
+                            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>" };
+    char c4[2048];
+    size_t len = 0, xref, off[6];
+    int i;
+    snprintf(c4, sizeof c4, "<< /Length %d >>\nstream\n%s\nendstream", (int)strlen(content) + 1, content);
+    objs[3] = c4;
+    len += (size_t)snprintf(buf + len, cap - len, "%%PDF-1.7\n");
+    for (i = 0; i < 5; i++) { off[i] = len; len += (size_t)snprintf(buf + len, cap - len, "%d 0 obj\n%s\nendobj\n", i + 1, objs[i]); }
+    xref = len;
+    len += (size_t)snprintf(buf + len, cap - len, "xref\n0 6\n0000000000 65535 f \n");
+    for (i = 0; i < 5; i++) len += (size_t)snprintf(buf + len, cap - len, "%010lu 00000 n \n", (unsigned long)off[i]);
+    len += (size_t)snprintf(buf + len, cap - len, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n", (unsigned long)xref);
+    if (extra_revision) {                                    /* a second revision that only restates the catalogue: the first one is still inside the file */
+        size_t o6 = len, x2;
+        len += (size_t)snprintf(buf + len, cap - len, "6 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        x2 = len;
+        len += (size_t)snprintf(buf + len, cap - len, "xref\n6 1\n%010lu 00000 n \ntrailer\n<< /Size 7 /Root 6 0 R /Prev %lu >>\nstartxref\n%lu\n%%%%EOF\n", (unsigned long)o6, (unsigned long)xref, (unsigned long)x2);
+    }
+    return len;
+}
+
+typedef struct { mk_jv *doc; int passed; } vres;
+
+static int run(const char *content, int rev, mk_verify_plan *pl, vres *r)
+{
+    char pdf[8192];
+    size_t n = build_doc(pdf, sizeof pdf, content, rev);
+    mk_json_out j;
+    mk_status st;
+    mk_json_init(&j);
+    st = mk_verify_image((const unsigned char *)pdf, n, NULL, pl, NULL, &j, NULL, &r->passed);
+    r->doc = st == MK_OK ? mk_json_parse(mk_json_cstr(&j), strlen(mk_json_cstr(&j)), NULL, 0) : NULL;
+    mk_json_free(&j);
+    return st == MK_OK && r->doc != NULL;
+}
+
+static const char *chk(const vres *r, const char *id)
+{
+    const mk_jv *cs = mk_jv_get(r->doc, "checks");
+    size_t i;
+    for (i = 0; cs && i < mk_jv_size(cs); i++) {
+        const mk_jv *c = mk_jv_at(cs, i);
+        if (strcmp(mk_jv_str(mk_jv_get(c, "id")), id) == 0) return mk_jv_str(mk_jv_get(c, "status"));
+    }
+    return "?";
+}
+
+static const char *TEXT = "BT /F1 12 Tf 20 150 Td (Tel 010-1234-5678 end) Tj 0 -20 Td (Ref 1,234,567,890 and 02-123-4567) Tj 0 -20 Td (Hong) Tj 0 -14 Td (Gildong here) Tj ET";
+
+static void t_plan(mk_test *t)
+{
+    mk_verify_plan *p = mk_verify_plan_new();
+    vres r;
+    MK_CHECK(t, p != NULL);
+    MK_CHECK_INT(t, mk_vp_add_expect(p, "abc", ""), 0);
+    MK_CHECK_INT(t, mk_vp_add_expect(p, "def", ""), 1);
+    MK_CHECK_INT(t, mk_vp_add_expect(p, "abc", "rrn"), 0);                    /* distinct strings: the same string is the same target */
+    MK_CHECK_INT(t, mk_vp_add_expect(p, "", ""), -1);
+    mk_verify_plan_free(p);
+    p = mk_verify_plan_new();                                                  /* a plan that names nothing is not a pass */
+    MK_CHECK(t, run(TEXT, 0, p, &r));
+    MK_CHECK(t, !r.passed);
+    mk_jv_free(r.doc);
+    mk_verify_plan_free(p);
+}
+
+static void t_search(mk_test *t)
+{
+    static const struct { const char *s; int found; } k[] = {
+        { "01012345678", 1 },          /* the whole number, dashes tolerated */
+        { "010-1234-5678", 1 },        /* as typed */
+        { "12345678", 0 },             /* part of a longer number reached across a dash: not found */
+        { "234567", 0 },               /* "010-1234-5678" and "1,234,567": no contiguous run */
+        { "1234567890", 0 },           /* commas are not separators */
+        { "021234567", 1 },            /* 02-123-4567 */
+        { "hong gildong", 1 },         /* a name across two lines, in any case */
+        { "tel 010", 1 },
+        { "nothing like this", 0 },
+    };
+    size_t i;
+    for (i = 0; i < sizeof k / sizeof *k; i++) {
+        mk_verify_plan *p = mk_verify_plan_new();
+        vres r;
+        mk_vp_add_expect(p, k[i].s, "");
+        MK_CHECK(t, run(TEXT, 0, p, &r));
+        if (!r.doc) { mk_verify_plan_free(p); continue; }
+        if (strcmp(chk(&r, "V2"), k[i].found ? "fail" : "pass") != 0) fprintf(stderr, "verify.search: '%s' gave V2 %s\n", k[i].s, chk(&r, "V2"));
+        MK_CHECK_STR(t, chk(&r, "V2"), k[i].found ? "fail" : "pass");
+        MK_CHECK(t, r.passed == !k[i].found || strcmp(chk(&r, "V8"), "fail") == 0);
+        mk_jv_free(r.doc);
+        mk_verify_plan_free(p);
+    }
+}
+
+static void t_kept(mk_test *t)
+{
+    mk_verify_plan *p = mk_verify_plan_new(), *p2 = mk_verify_plan_new();
+    mk_quad over = { 15, 38, 150, 38, 15, 56, 150, 56 }, elsewhere = { 15, 120, 150, 120, 15, 130, 150, 130 };    /* the first line is at y 50 from the top (200 - 150) */
+    vres r;
+    mk_vp_add_expect(p, "01012345678", "phone");
+    mk_vp_add_kept(p, 0, &over, 1, "page", "01012345678");
+    MK_CHECK(t, run(TEXT, 0, p, &r));
+    MK_CHECK_STR(t, chk(&r, "V2"), "pass");
+    MK_CHECK_INT(t, (int)mk_jv_num(mk_jv_get(r.doc, "kept_by_choice")), 1);
+    MK_CHECK(t, r.passed);
+    mk_jv_free(r.doc);
+    mk_vp_add_expect(p2, "01012345678", "phone");
+    mk_vp_add_kept(p2, 0, &elsewhere, 1, "page", "01012345678");                 /* a kept entry somewhere else excuses nothing */
+    MK_CHECK(t, run(TEXT, 0, p2, &r));
+    MK_CHECK_STR(t, chk(&r, "V2"), "fail");
+    MK_CHECK(t, !r.passed);
+    mk_jv_free(r.doc);
+    mk_verify_plan_free(p); mk_verify_plan_free(p2);
+}
+
+static void t_areas(mk_test *t)
+{
+    mk_verify_plan *p = mk_verify_plan_new(), *p2 = mk_verify_plan_new(), *p3 = mk_verify_plan_new();
+    const char *boxed = "0 g 20 100 120 20 re f BT /F1 12 Tf 20 150 Td (Tel 010-1234-5678 end) Tj ET";            /* a black box at y 80..100 from the top, text elsewhere */
+    mk_quad on_box = { 30, 82, 130, 82, 30, 98, 130, 98 }, on_text = { 20, 38, 140, 38, 20, 54, 140, 54 }, on_white = { 150, 150, 250, 150, 150, 180, 250, 180 };
+    vres r;
+    mk_vp_add_area(p, 0, &on_box, 1, 0);
+    MK_CHECK(t, run(boxed, 0, p, &r));
+    MK_CHECK_STR(t, chk(&r, "V1"), "pass");
+    MK_CHECK_STR(t, chk(&r, "V4"), "pass");                                    /* the box is black */
+    MK_CHECK_STR(t, chk(&r, "V5"), "pass");                                    /* the recorder ignores the box that equals the mark */
+    MK_CHECK(t, r.passed);
+    mk_jv_free(r.doc);
+    mk_vp_add_area(p2, 0, &on_text, 1, 0);
+    MK_CHECK(t, run(boxed, 0, p2, &r));
+    MK_CHECK_STR(t, chk(&r, "V1"), "fail");                                    /* live text inside the mark */
+    MK_CHECK_STR(t, chk(&r, "V4"), "fail");                                    /* and no box over it */
+    MK_CHECK_STR(t, chk(&r, "V5"), "fail");
+    MK_CHECK(t, !r.passed);
+    mk_jv_free(r.doc);
+    mk_vp_add_area(p3, 0, &on_white, 1, 0);
+    MK_CHECK(t, run(boxed, 0, p3, &r));
+    MK_CHECK_STR(t, chk(&r, "V4"), "fail");                                    /* an empty mark is not black: the redaction did not draw its box */
+    mk_jv_free(r.doc);
+    mk_verify_plan_free(p); mk_verify_plan_free(p2); mk_verify_plan_free(p3);
+}
+
+static void t_revisions_and_raw(mk_test *t)
+{
+    mk_verify_plan *p = mk_verify_plan_new(), *p2 = mk_verify_plan_new();
+    vres r;
+    mk_vp_add_expect(p, "900101", "");
+    MK_CHECK(t, run(TEXT, 1, p, &r));                                          /* two revisions: the second restates the catalogue, the page of the first is still in the file */
+    MK_CHECK_STR(t, chk(&r, "V7"), "fail");
+    MK_CHECK_STR(t, chk(&r, "V9"), "pass");
+    MK_CHECK(t, !r.passed);
+    mk_jv_free(r.doc);
+    mk_vp_add_expect(p2, "9012311234567", "rrn");
+    MK_CHECK(t, run("BT /F1 12 Tf 20 150 Td (Reg. 901231-1234567 here) Tj ET", 0, p2, &r));   /* a literal ASCII string in the content stream: V2 and V8 both see it */
+    MK_CHECK_STR(t, chk(&r, "V2"), "fail");
+    MK_CHECK_STR(t, chk(&r, "V8"), "fail");
+    mk_jv_free(r.doc);
+    mk_verify_plan_free(p); mk_verify_plan_free(p2);
+}
+
+static void t_refuse(mk_test *t)
+{
+    mk_verify_plan *p = mk_verify_plan_new();
+    mk_json_out j;
+    int passed = 1;
+    const char *junk = "this is not a pdf";
+    mk_vp_add_expect(p, "abc", "");
+    mk_json_init(&j);
+    MK_CHECK_INT(t, mk_verify_image((const unsigned char *)junk, strlen(junk), NULL, p, NULL, &j, NULL, &passed), MK_OK);
+    MK_CHECK(t, !passed);
+    MK_CHECK(t, strstr(mk_json_cstr(&j), "\"result\":\"fail\"") != NULL);
+    MK_CHECK(t, strstr(mk_json_cstr(&j), "\"id\":\"V9\",\"name\":\"file_sound\",\"status\":\"fail\"") != NULL);
+    MK_CHECK_INT(t, mk_verify_image((const unsigned char *)junk, strlen(junk), NULL, NULL, NULL, &j, NULL, &passed), MK_E_ARG);
+    mk_json_free(&j);
+    mk_verify_plan_free(p);
+}
+
+const mk_test_case mk_tests_verify[] = {
+    { "verify.plan", t_plan },
+    { "verify.search", t_search },
+    { "verify.kept", t_kept },
+    { "verify.areas", t_areas },
+    { "verify.revisions_raw", t_revisions_and_raw },
+    { "verify.refuse", t_refuse },
+    { NULL, NULL }
+};

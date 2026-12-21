@@ -1,0 +1,5 @@
+; Exports of meokdev.dll, the development test host's engine (docs/build-notes.md, WP-0.2).
+; The function itself is mk_cli_main_utf8 in core/src/mk_cli.c; the DLL has no other export.
+LIBRARY meokdev.dll
+EXPORTS
+    mk_cli_main_utf8

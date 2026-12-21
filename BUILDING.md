@@ -1,0 +1,42 @@
+# Building Meok 1.0.0 from this source
+
+This repository is the Corresponding Source of `Meok.exe` and `meok-cli.exe` (GNU AGPL 3 or later; the texts are in the `LICENSES` folder of the release). It holds Meok's own
+source, the build scripts, and the two patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
+for 64-bit Windows with llvm-mingw. Nothing is installed with administrator rights.
+
+## What is where
+
+- `app/`, `core/`, `cli/`: the program (C11). `core/data/`: the word lists that `tools/gen_tables.py` compiles into `core/src/mk_pii_name_tables.c`.
+- `tools/`: `bootstrap.sh` (toolchain), `build_mupdf.sh` (MuPDF), `configure.py` and `build.sh` (Meok), `check_imports.sh`, `package.sh` and `mkdist.py` (release), `toolchain.lock` (every download and its SHA-256).
+- `installer/`: the NSIS script `meok.nsi` and `licenses.json`, the list of licence texts that go into the release.
+- `LICENSES/`: the licence texts and notices of the release (the same files as in the installer and the portable zip), with `NOTICE.txt` and `MuPDF-modifications.txt`.
+- `third_party/patches/`: the patches to MuPDF.
+- `VERSION`: the version and the date (the date is the time stamp of every file in the release).
+
+## The pinned toolchain (`tools/toolchain.lock`)
+
+- llvm-mingw 20261215, UCRT, Linux host: `llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz`, SHA-256 `7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be`, https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz
+- micromamba (to unpack GNU make 4.4.1 and ninja 1.13.2 from conda-forge into a private prefix): `micromamba-2.10.0-0.tar.bz2`, SHA-256 `9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b`
+- NSIS 3.11 (its `makensis.exe` is run through the Windows interoperability of WSL): `nsis-3.11.zip`, SHA-256 `c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1`, https://sourceforge.net/projects/nsis/files/NSIS%203/3.11/nsis-3.11.zip/download
+- MuPDF 1.28.7: `mupdf-1.28.7-source.tar.gz`, SHA-256 `4052527c5064dc15033f8c2d842665afd409be520c9f52945ef703e5dec9d3ea`, https://mupdf.com/downloads/archive/mupdf-1.28.7-source.tar.gz
+
+`tools/bootstrap.sh` downloads each file only when it is not already in `~/.cache/meok/dl/` and refuses a file whose SHA-256 differs from the lock. To build without the network, copy
+`mupdf-1.28.7-source.tar.gz` into `~/.cache/meok/dl/` first; the other files are the toolchain's own downloads.
+
+## The patches to MuPDF
+
+`tools/build_mupdf.sh` unpacks the tarball (after checking its SHA-256) into `~/.cache/meok/src/mupdf-1.28.7` and applies, in name order, with `patch -p1`:
+
+1. `third_party/patches/0001-filter-text-gap-after-removed-glyph.patch`
+2. `third_party/patches/0002-sanitize-hook-at-removed-text.patch`
+
+## Commands
+
+```
+tools/bootstrap.sh                                   # toolchain, once
+MEOK_XCFLAGS_EXTRA="-mguard=cf" MEOK_OUT_TAG=-cfg tools/build_mupdf.sh release   # MuPDF, with Control Flow Guard (about a minute)
+tools/build.sh release                               # Meok.exe, meok-cli.exe, meok-stub.exe (the installed meok-cli.exe), the development host
+tools/package.sh                                     # builds twice in clean caches, compares, writes dist/ with SHA256SUMS
+```
+
+`tools/package.sh` builds the release twice, each time from a clean cache with MuPDF compiled from the tarball, and refuses to write `dist/` unless every file of the two builds has the same SHA-256.

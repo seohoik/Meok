@@ -1,0 +1,68 @@
+Backport for MuPDF 1.28.7: text after a removed glyph shifted left by one glyph.
+
+filter_string_to_segment() advances the text position past a character it
+then decides to remove, and filter_string_in_segments() recorded that
+advanced position as sent_tm. The gap emitted before the next kept segment
+was therefore short by the removed glyph's width, so redacted lines closed
+up (a closing parenthesis slid under the black box). Upstream master
+returns the position before the removed character and stores it as
+sent_tm; this patch is that change and nothing else (the unrelated
+FLUSH_STROKE_STATE change in the same function is not backported).
+Source: ArtifexSoftware/mupdf master, source/pdf/pdf-op-filter.c, fetched
+2026-12-18 (sha256 of the file a70a859b842fed90...). Meok decision 0007.
+Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-18.
+
+--- a/source/pdf/pdf-op-filter.c
++++ b/source/pdf/pdf-op-filter.c
+@@ -931,7 +931,7 @@
+  * *inc = The number of bytes to skip to step over the next character (unless
+  * we hit the end).
+  */
+-static void
++static fz_matrix
+ filter_string_to_segment(fz_context *ctx, pdf_sanitize_processor *p, unsigned char *buf, size_t len, size_t *pos, int *inc)
+ {
+ 	filter_gstate *gstate = p->gstate;
+@@ -946,6 +946,8 @@
+ 	while (buf < end)
+ 	{
+ 		int uni;
++		/* If we remove this character, the segment ends here. */
++		fz_matrix before = p->tos.tm;
+ 
+ 		*inc = pdf_decode_cmap(fontdesc->encoding, buf, end, &cpt);
+ 		buf += *inc;
+@@ -977,10 +979,11 @@
+ 		 * or not), we consider any MCIDs that are in effect. */
+ 		mcid_char(ctx, p, uni, remove);
+ 		if (remove)
+-			return;
++			return before;
+ 		*pos += *inc;
+ 		*inc = 0;
+ 	}
++	return p->tos.tm;
+ }
+ 
+ static int
+@@ -994,7 +997,7 @@
+ 		int inc;
+ 		size_t start = j;
+ 		fz_matrix initial_tm = p->tos.tm;
+-		filter_string_to_segment(ctx, p, buf, len, &j, &inc);
++		fz_matrix seg_end = filter_string_to_segment(ctx, p, buf, len, &j, &inc);
+ 		/* Send start..j as a segment, and then if we haven't reached the end,
+ 		 * skip a single char, j+inc bytes. */
+ 		if (start != j)
+@@ -1011,8 +1014,10 @@
+ 				filter_flush(ctx, p, FLUSH_ALL);
+ 			first = 0;
+ 			send_segment(ctx, p, buf+start, j-start, obj);
++			/* sent_tm is updated to be only as far as we actually reached. */
++			p->sent_tm = seg_end;
++			/* p->tos.tm is updated to be where our caller thinks we reached. */
+ 			p->tos.tm = new_tm;
+-			p->sent_tm = p->tos.tm;
+ 		}
+ 		j += inc;
+ 	}

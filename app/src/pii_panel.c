@@ -1,0 +1,2000 @@
+/* pii_panel.c: the review panel (design 5.3.7; WP-1.16). Nothing is applied from a scan: it only fills this list (C#3).
+ *
+ * The window is one custom-drawn child of the frame, like the other task panels (320 px, shown only while in use), with two real edit boxes
+ * (the name to add and its Latin form). Above the list: the scan button, the types, the name box, the resident-number mask and the
+ * representative-number switch; the list shows the hits in groups (주민등록번호, 전화번호, 이름, 이름일 수 있음, 문서 정보·주석·책갈피, the marks of the person),
+ * each group with a tri-state box and "N개 중 M개 선택"; propagated names (decision 0008) sit under their source. The footer counts what is selected
+ * and holds [영역 직접 추가] and the one primary button [적용 ▸].
+ *
+ * The scan is a job on the doc thread (dt_job). It reports progress through a shared mk_progress that the status bar polls, Esc sets its abort flag,
+ * and the answer (RM_SCAN) is posted to this window. The UI thread never calls the core; the hits are copies.
+ *
+ * Keys (5.3.7), with the list focused: Up and Down move, Space toggles, Enter or F8 jump to the hit on the page (Shift+F8 the previous one), A
+ * checks and R unchecks the whole group, Ctrl+A then Space toggles everything, Delete unchecks, Alt+Enter puts the text on the allow list, Esc
+ * cancels a running scan. Left and Right fold a group. The window has no input context, so these letters work in Hangul mode (design 6.5). */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#include "red_ui.h"
+#include "annot_ui.h"
+#include "dialogs.h"
+#include "history.h"
+
+#include <commctrl.h>
+#include <imm.h>
+
+#define PANEL_CLASS L"MEOK_PIIPANEL"
+#define T_PULSE 0x9A1
+#define MAX_NAMES 8
+#define S(x) MulDiv((x), pp.dpi ? pp.dpi : 96, 96)
+
+enum { C_FIND, C_CLOSE, C_T_NAME, C_T_RRN, C_T_PHONE, C_T_OTHER, C_PLUS, C_RRN6, C_RRN7, C_RRNF, C_REP, C_AREA, C_APPLY, C_OCR, C_CHIPX, C__COUNT = C_CHIPX + MAX_NAMES };
+enum { PR_GROUP = 1, PR_CHIPS, PR_HIT, PR_MARK, PR_WARN };
+typedef struct { int kind, g, idx, y, h; } PRow;
+typedef struct { char name[64], latin[64]; } RName;
+typedef struct { char code[40]; wchar_t text[300]; int page; } Warn;
+typedef struct { unsigned doc, serial; char names[MAX_NAMES][2][64]; int nn; unsigned types; int rrn_mask, rep, ctx, sweep, propagate, delay; char allow[1100], stop[1100]; mk_progress *prog; } ScanArg;
+/* WP-2.5: the answer of the OCR job (the page was read, or why not); posted to the panel as WM_MK_OCR */
+typedef struct { unsigned doc, serial; int page, ok, words, lines, dpi; double ms; char code[48], msg[400]; } OcrMsg;
+
+static struct {
+    HWND     hwnd, e_name, e_latin;
+    int      visible, dpi, cw, ch, scroll, mw, mh;
+    HDC      mdc;
+    HBITMAP  mbmp, mold;
+    HFONT    bold;
+    int      bold_dpi;
+    /* options */
+    int      t_name, t_rrn, t_phone, rrn_mask, rep, propagate;
+    RName    names[MAX_NAMES];
+    int      nnames;
+    /* result */
+    RHit    *h;
+    int      nh, have_scan, propagated_names;
+    int     *scanned, n_scanned, *unrel, n_unrel, *picture, n_picture;
+    Warn     warn[5];
+    int      nwarn;
+    double   scan_ms;
+    /* scan in flight */
+    int      scanning, ocr_busy;
+    unsigned ocr_serial;
+    int     *ocr_pages, n_ocr_pages;               /* pages (0-based) that the OCR module has read in this document; the index lives in the session until the document changes */
+    unsigned serial;
+    mk_progress *prog;
+    int      test_delay;
+    /* list */
+    int      collapsed[G__COUNT];
+    PRow    *rows;
+    int      nrows, rcap, cur, all_sel, total_h;
+    double   pulse_t;
+    RECT     c[C__COUNT], list, foot;
+    char     status[200];
+    wchar_t  status_w[200];
+    int      last_row_key;
+    int      where_w, where_raw, where_dirty;       /* WP-2.9c (C83): the width of the location column of a row that is not on a page; where_raw is the widest label, measured when the hits change (WP-4.9) */
+    int      lay_cw, lay_ch, lay_dpi, lay_nn, lay_two, lay_ok;      /* WP-4.9 (R21): what layout() was made for: a paint that finds another key lays out again (and counts it) */
+    int      warn_h[5], warn_h_cw, warn_h_dpi;      /* WP-4.9: the heights of the notice rows, measured once for a width and a DPI (a GetDC and a text wrap each) */
+} pp;
+/* WP-4.9 (R21): the index of the hits, built when a scan arrives: id -> index (a hash table), the source of each child hit, and the children of each source in index order. The row builder,
+ * `group_of`, `is_child` and the cascade of the check boxes were each a linear search over all hits for every hit (quadratic in the number of hits). */
+static struct { int *key, *val, cap; int *par, *chead, *cnext, n; } ix;
+/* WP-4.9 (R21): the counts that the paint and the footer show, made when a check box, a group or the list changes, never in a paint: per group (hits, checked), per phone chip, the checked
+ * hits and marks, and the distinct pages they lie on. `mk` is the signature of the marks they were made for: marks live in redact_ui.c and change under their own rules. */
+static struct { int n[7], s[7], chip_n[4], chip_on[4], sel, pages; int valid, mk_n, mk_on; } cn;
+typedef char cn_has_one_slot_per_group[G__COUNT == 7 ? 1 : -1];
+/* WP-4.9 (R21): what the window's handlers cost on the UI thread, for the self-test (the state file says "handlers"); never read by the program itself.
+ * `layouts_in_paint` counts layout() runs and `counts_in_paint` recounts made while a paint is running (the paint reads the caches: both stay 0); `stale_layouts` counts the paints that found the
+ * layout made for another size, DPI, name list or scan state than the one they draw (refresh() makes the layout whenever any of them changes: 0 in every test). */
+static struct { double worst_ms, paint_ms, click_ms, key_ms, app_ms; UINT worst_msg; int n, paints, in_paint, layouts_in_paint, stale_layouts, counts_in_paint; } hp;
+/* C105 (WP-3.2): zero-initialised, so the state is in .bss and not 'in the file'; its non-zero start values are set by pii_panel_init_state(), the first thing mk_app_main_utf8 does. */
+void pii_panel_init_state(void) { pp.t_name = 1; pp.t_rrn = 1; pp.t_phone = 1; pp.propagate = 1; pp.cur = -1; }
+
+static void refresh(void);
+static int g_latin_user, g_latin_self;                       /* WP-2.7: the Latin box was typed in by the person; the program is setting it itself */
+static int ocr_enabled(void);
+static void pii_on_ocr(OcrMsg *m);
+
+/* ------------------------------------------------------------------ small helpers */
+
+static wchar_t *w_of(const char *u) { return app_utf8_to_w(u ? u : ""); }
+#define K_TEXT th(TC_TEXT)
+#define K_DIM th(TC_TEXT2)
+
+static void rhit_free(RHit *h) { free(h->q); free(h->m); free(h->text); free(h->norm); free(h->ctx); free(h->where); }
+static void hits_free(RHit *h, int n) { int i; for (i = 0; i < n; i++) rhit_free(&h[i]); free(h); }
+static void rmsg_free_scan(RMsg *m)
+{
+    if (m->prog) { if (m->prog == pp.prog) pp.prog = NULL; free(m->prog); }
+    hits_free(m->h, m->nh); free(m->scanned); free(m->unrel); free(m->picture); free(m);
+}
+
+static HFONT bold_font(void)
+{
+    if (!pp.bold || pp.bold_dpi != pp.dpi) {
+        LOGFONTW lf;
+        if (pp.bold) DeleteObject(pp.bold);
+        GetObjectW(frame_font(), sizeof lf, &lf);
+        lf.lfWeight = FW_BOLD;
+        pp.bold = CreateFontIndirectW(&lf);
+        pp.bold_dpi = pp.dpi;
+    }
+    return pp.bold ? pp.bold : frame_font();
+}
+
+static void count_text(wchar_t *out, size_t n, int total, int sel)
+{
+    if (ui_is_ko()) _snwprintf(out, n, rs(R_COUNT), total, sel); else _snwprintf(out, n, rs(R_COUNT), sel, total);
+}
+
+static const wchar_t *where_label(const char *w)
+{
+    if (!strncmp(w, "info:", 5)) return rs(R_W_INFO);
+    if (!strcmp(w, "xmp")) return rs(R_W_XMP);
+    if (strstr(w, ":author")) return rs(R_W_ANN_A);
+    if (!strncmp(w, "annotation:", 11)) return rs(R_W_ANN_C);
+    if (!strncmp(w, "link:", 5)) return rs(R_W_LINK);
+    if (!strncmp(w, "attachment", 10)) return rs(R_W_ATT);
+    if (!strncmp(w, "form", 4)) return rs(R_W_FORM);
+    if (!strncmp(w, "outline", 7)) return rs(R_W_BM);
+    return rs(R_W_OTHER);
+}
+
+/* The location text of a row: "p. 3" on a page, else the place ("Comment author", "Bookmark") and the page it hangs on when it has one. */
+static void row_label(const RHit *h, wchar_t *buf, size_t n)
+{
+    if (h->loc == MK_LOC_PAGE && h->page >= 0) _snwprintf(buf, n, rs(R_PAGE), h->page + 1);
+    else if (h->page >= 0) _snwprintf(buf, n, L"%ls %d", where_label(h->where ? h->where : ""), h->page + 1);
+    else _snwprintf(buf, n, L"%ls", where_label(h->where ? h->where : ""));
+}
+
+static unsigned id_slot(int id, int cap) { return ((unsigned)id * 2654435761u) & (unsigned)(cap - 1); }
+
+static int hit_index_by_id(int id)
+{
+    unsigned k;
+    if (!ix.cap) return -1;
+    for (k = id_slot(id, ix.cap); ix.val[k] >= 0; k = (k + 1) & (unsigned)(ix.cap - 1)) if (ix.key[k] == id) return ix.val[k];
+    return -1;
+}
+
+/* Built again whenever pp.h changes (a scan arrives, a ghost hit is added, the document changes): O(n). The first hit of an id wins, as the linear search did. */
+static void index_rebuild(void)
+{
+    int i, cap = 16;
+    free(ix.key); free(ix.val); free(ix.par); free(ix.chead); free(ix.cnext);
+    memset(&ix, 0, sizeof ix);
+    pp.where_dirty = 1;
+    if (pp.nh <= 0) return;
+    while (cap < pp.nh * 2 + 2) cap <<= 1;
+    ix.key = (int *)calloc((size_t)cap, sizeof(int)); ix.val = (int *)malloc((size_t)cap * sizeof(int));
+    ix.par = (int *)malloc((size_t)pp.nh * sizeof(int)); ix.chead = (int *)malloc((size_t)pp.nh * sizeof(int)); ix.cnext = (int *)malloc((size_t)pp.nh * sizeof(int));
+    if (!ix.key || !ix.val || !ix.par || !ix.chead || !ix.cnext) { free(ix.key); free(ix.val); free(ix.par); free(ix.chead); free(ix.cnext); memset(&ix, 0, sizeof ix); return; }
+    for (i = 0; i < cap; i++) ix.val[i] = -1;
+    ix.cap = cap; ix.n = pp.nh;
+    for (i = 0; i < pp.nh; i++) {
+        unsigned k = id_slot(pp.h[i].id, cap);
+        while (ix.val[k] >= 0 && ix.key[k] != pp.h[i].id) k = (k + 1) & (unsigned)(cap - 1);
+        if (ix.val[k] < 0) { ix.key[k] = pp.h[i].id; ix.val[k] = i; }
+    }
+    for (i = 0; i < pp.nh; i++) { ix.chead[i] = -1; ix.par[i] = pp.h[i].from > 0 ? hit_index_by_id(pp.h[i].from) : -1; if (ix.par[i] == i) ix.par[i] = -1; }
+    for (i = pp.nh - 1; i >= 0; i--) if (ix.par[i] >= 0) { ix.cnext[i] = ix.chead[ix.par[i]]; ix.chead[ix.par[i]] = i; }
+}
+
+static int is_child(const RHit *h)
+{
+    int i = (int)(h - pp.h);
+    if (ix.n == pp.nh && i >= 0 && i < pp.nh) return ix.par[i] >= 0;
+    return h->from > 0 && hit_index_by_id(h->from) >= 0;                                  /* no index (a hit that is not in the list, or the list is empty) */
+}
+
+static int group_of(const RHit *h)
+{
+    if (is_child(h)) return G_NAME;
+    if (h->loc != MK_LOC_PAGE) return G_NONPAGE;
+    switch (h->type) {
+    case MK_PII_RRN: return G_RRN;
+    case MK_PII_PHONE: return G_PHONE;
+    case MK_PII_NAME: return h->conf == MK_CONF_LOW ? G_MAYBE : G_NAME;
+    default: return G_OTHER;
+    }
+}
+
+static int phone_cat(const RHit *h)
+{
+    if (h->subtype == MK_PHONE_MOBILE) return 0;
+    if (h->subtype == MK_PHONE_LANDLINE) return 1;
+    if (h->subtype == MK_PHONE_FAX) return 2;
+    return 3;
+}
+
+/* ------------------------------------------------------------------ counts */
+
+static void counts_make(void)
+{
+    int i, nm, g;
+    const RMark *mk = red_marks(&nm);
+    int maxp = -1;
+    char *seen;
+    memset(&cn, 0, sizeof cn);
+    for (i = 0; i < pp.nh; i++) {
+        const RHit *h = &pp.h[i];
+        int c = h->checked != 0;
+        if (h->group >= 0 && h->group < G__COUNT) { cn.n[h->group]++; cn.s[h->group] += c; }
+        if (h->group == G_PHONE) { int k = phone_cat(h); cn.chip_n[k]++; cn.chip_on[k] += c; }
+        if (c && h->loc == MK_LOC_PAGE && h->page > maxp) maxp = h->page;
+    }
+    for (i = 0; i < nm; i++) { cn.n[G_MANUAL]++; cn.s[G_MANUAL] += mk[i].checked != 0; if (mk[i].checked) { cn.mk_on++; if (mk[i].page > maxp) maxp = mk[i].page; } }
+    cn.mk_n = nm;
+    for (g = 0; g < G__COUNT; g++) cn.sel += cn.s[g];
+    seen = maxp >= 0 ? (char *)calloc((size_t)maxp + 1, 1) : NULL;                        /* the pages that carry a checked hit or mark, each counted once */
+    if (seen) {
+        for (i = 0; i < pp.nh; i++) if (pp.h[i].checked && pp.h[i].loc == MK_LOC_PAGE && pp.h[i].page >= 0 && !seen[pp.h[i].page]) { seen[pp.h[i].page] = 1; cn.pages++; }
+        for (i = 0; i < nm; i++) if (mk[i].checked && mk[i].page >= 0 && !seen[mk[i].page]) { seen[mk[i].page] = 1; cn.pages++; }
+        free(seen);
+    }
+    cn.valid = 1;
+}
+
+/* Called from every place that changes a check box, a group, the hits or the marks (refresh_light, refresh). A reader finds the counts valid; if the marks changed behind the panel's back
+ * (redact_ui.c owns them) the signature differs and the counts are made again. */
+static void counts_update(void) { counts_make(); }
+
+static void counts_ensure(void)
+{
+    int nm, i, on = 0;
+    const RMark *mk = red_marks(&nm);
+    if (cn.valid) { for (i = 0; i < nm; i++) on += mk[i].checked != 0; if (nm == cn.mk_n && on == cn.mk_on) return; }
+    if (hp.in_paint) hp.counts_in_paint++;                                                /* a paint that has to count is a fault of the caller: the self-test says "recounts_in_paint" */
+    counts_make();
+}
+
+static int group_counts(int g, int *sel)
+{
+    counts_ensure();
+    if (sel) *sel = cn.s[g];
+    return cn.n[g];
+}
+
+int pii_selected(void)
+{
+    counts_ensure();
+    return cn.sel;
+}
+
+int pii_have_list(void) { int nm; red_marks(&nm); return pp.nh > 0 || nm > 0; }
+const RHit *pii_hits(int *n) { *n = pp.nh; return pp.h; }
+void pii_options(int *rrn_mask, int *rep) { *rrn_mask = pp.rrn_mask; *rep = pp.rep; }
+int pii_page_is_scan(int page0) { int i; for (i = 0; i < pp.n_scanned; i++) if (pp.scanned[i] == page0) return 1; return 0; }
+int pii_page_picture(int page0) { int i; for (i = 0; i < pp.n_picture; i++) if (pp.picture[i] == page0) return 1; return 0; }
+int pii_page_ocr(int page0) { int k; for (k = 0; k < pp.n_ocr_pages; k++) if (pp.ocr_pages[k] == page0) return 1; return 0; }
+int pii_scanning(void) { return pp.scanning; }
+void pii_test_delay(int ms) { pp.test_delay = ms; }
+void pii_test_ghost(const char *where, const char *text)
+{
+    RHit *nh = (RHit *)realloc(pp.h, (size_t)(pp.nh + 1) * sizeof *nh);
+    RHit *g;
+    if (!nh) return;
+    pp.h = nh;
+    g = &pp.h[pp.nh];
+    memset(g, 0, sizeof *g);
+    g->id = 9000 + pp.nh; g->type = MK_PII_NAME; g->subtype = MK_NAME_SUB_QUERY; g->page = -1; g->loc = MK_LOC_METADATA; g->conf = MK_CONF_HIGH; g->layer = 'a'; g->checked = 1;
+    g->text = rd_dup(text); g->norm = rd_dup(text); g->ctx = rd_dup(text); g->where = rd_dup(where);
+    g->group = G_NONPAGE;
+    pp.nh++;
+    pp.have_scan = 1;
+    index_rebuild();
+    cn.valid = 0;
+    refresh();
+}
+
+int pii_name_count(void) { return pp.nnames; }
+
+/* ------------------------------------------------------------------ rows */
+
+static void row_add(int kind, int g, int idx, int h)
+{
+    if (pp.nrows == pp.rcap) {
+        int nc = pp.rcap ? pp.rcap * 2 : 128;
+        PRow *nr = (PRow *)realloc(pp.rows, (size_t)nc * sizeof *nr);
+        if (!nr) return;
+        pp.rows = nr; pp.rcap = nc;
+    }
+    pp.rows[pp.nrows].kind = kind; pp.rows[pp.nrows].g = g; pp.rows[pp.nrows].idx = idx; pp.rows[pp.nrows].h = h;
+    pp.rows[pp.nrows].y = pp.total_h;
+    pp.total_h += h;
+    pp.nrows++;
+}
+
+static int warn_row_h_measure(int i);
+static int warn_row_h(int i)                                    /* a notice row is as high as its text needs at the panel's width (nothing clipped, 6.1); WP-4.9: measured once for a width and a DPI */
+{
+    int k;
+    if (pp.warn_h_cw != pp.cw || pp.warn_h_dpi != pp.dpi) { for (k = 0; k < 5; k++) pp.warn_h[k] = 0; pp.warn_h_cw = pp.cw; pp.warn_h_dpi = pp.dpi; }
+    if (i >= 0 && i < 5 && !pp.warn_h[i]) pp.warn_h[i] = warn_row_h_measure(i);
+    return i >= 0 && i < 5 ? pp.warn_h[i] : warn_row_h_measure(i);
+}
+
+static int warn_row_h_measure(int i)
+{
+    HDC dc = GetDC(pp.hwnd);
+    HGDIOBJ old;
+    wchar_t *w;
+    int n;
+    if (!dc) return S(40);
+    old = SelectObject(dc, frame_font());
+    w = ui_wrap(dc, pp.warn[i].text, (pp.cw > 0 ? pp.cw : S(320)) - S(18));
+    n = ui_text_lines(w);
+    free(w);
+    SelectObject(dc, old);
+    ReleaseDC(pp.hwnd, dc);
+    return n * S(17) + S(8);
+}
+
+static void rebuild_rows(void)
+{
+    int g, i, nm;
+    red_marks(&nm);
+    counts_update();                                            /* the rows follow the counts: made here once, read by every row below (it was a linear count per group) */
+    pp.nrows = 0; pp.total_h = 0;
+    for (i = 0; i < pp.nwarn; i++) row_add(PR_WARN, -1, i, warn_row_h(i));
+    for (g = 0; g < G__COUNT; g++) {
+        if (!cn.n[g]) continue;
+        row_add(PR_GROUP, g, 0, S(28));
+        if (pp.collapsed[g]) continue;
+        if (g == G_PHONE) row_add(PR_CHIPS, g, 0, S(26));
+        if (g == G_MANUAL) { for (i = 0; i < nm; i++) row_add(PR_MARK, g, i, S(26)); continue; }
+        for (i = 0; i < pp.nh; i++) {
+            if (pp.h[i].group != g || is_child(&pp.h[i])) continue;
+            row_add(PR_HIT, g, i, S(26));
+            if (g == G_NAME && ix.n == pp.nh) { int k; for (k = ix.chead[i]; k >= 0; k = ix.cnext[k]) row_add(PR_HIT, g, k, S(26)); }          /* the children of a source, in index order (a linear search of all hits for each source before) */
+        }
+    }
+    if (pp.cur >= pp.nrows) pp.cur = pp.nrows - 1;
+}
+
+static int row_of_hit(int i) { int r; for (r = 0; r < pp.nrows; r++) if (pp.rows[r].kind == PR_HIT && pp.rows[r].idx == i) return r; return -1; }
+static int row_of_group(int g) { int r; for (r = 0; r < pp.nrows; r++) if (pp.rows[r].kind == PR_GROUP && pp.rows[r].g == g) return r; return -1; }
+
+static int view_h(void) { return pp.list.bottom - pp.list.top > 1 ? pp.list.bottom - pp.list.top : 1; }
+static void clamp_scroll(void)
+{
+    int mx = pp.total_h - view_h();
+    if (mx < 0) mx = 0;
+    if (pp.scroll > mx) pp.scroll = mx;
+    if (pp.scroll < 0) pp.scroll = 0;
+}
+
+static void ensure_visible(int r)
+{
+    if (r < 0 || r >= pp.nrows) return;
+    if (pp.rows[r].y < pp.scroll) pp.scroll = pp.rows[r].y;
+    else if (pp.rows[r].y + pp.rows[r].h > pp.scroll + view_h()) pp.scroll = pp.rows[r].y + pp.rows[r].h - view_h();
+    clamp_scroll();
+}
+
+static void update_bar(void)
+{
+    SCROLLINFO si;
+    if (!pp.hwnd) return;
+    clamp_scroll();
+    memset(&si, 0, sizeof si);
+    si.cbSize = sizeof si;
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL;
+    si.nMax = pp.total_h > 0 ? pp.total_h - 1 : 0;
+    si.nPage = (UINT)view_h();
+    si.nPos = pp.scroll;
+    SetScrollInfo(pp.hwnd, SB_VERT, &si, TRUE);
+}
+
+static void layout(void);
+static void where_measure(void);
+/* What a change of a check box, a group or the cursor needs (WP-4.9, R21): the counts, a repaint of the list, the marks on the page, the dots on the thumbnails and the status line. The rows, the
+ * layout and the scroll bar do not depend on a check box, so a click on one no longer rebuilds them. */
+static void refresh_light(void)
+{
+    counts_update();
+    if (pp.hwnd && pp.visible) InvalidateRect(pp.hwnd, NULL, FALSE);
+    canvas_invalidate();
+    if (sidebar_hwnd()) InvalidateRect(sidebar_hwnd(), NULL, FALSE);                 // the red dots and the scan badges of the thumbnails
+    frame_status_changed();
+}
+
+static void refresh(void)
+{
+    if (pp.where_dirty) where_measure();
+    rebuild_rows();
+    layout();
+    update_bar();
+    refresh_light();
+}
+
+void pii_changed(void) { refresh(); }
+
+/* ------------------------------------------------------------------ checking (with the cascade of decision 0008) */
+
+void pii_set_checked(int i, int on)
+{
+    int k;
+    if (i < 0 || i >= pp.nh) return;
+    pp.h[i].checked = on != 0;
+    cn.valid = 0;
+    if (ix.n == pp.nh) { for (k = ix.chead[i]; k >= 0; k = ix.cnext[k]) pp.h[k].checked = on != 0; }
+    else for (k = 0; k < pp.nh; k++) if (pp.h[k].from == pp.h[i].id && k != i) pp.h[k].checked = on != 0;      /* a source takes its group with it, both ways; a child can still be set alone */
+}
+
+static void set_group(int g, int on)
+{
+    int i, nm;
+    cn.valid = 0;
+    if (g == G_MANUAL) { red_marks(&nm); for (i = 0; i < nm; i++) red_mark_set_checked(i, on); return; }
+    for (i = 0; i < pp.nh; i++) if (pp.h[i].group == g) pp.h[i].checked = on != 0;
+}
+
+static void toggle_group(int g)
+{
+    int sel, n = group_counts(g, &sel);
+    set_group(g, sel < n);
+}
+
+static void toggle_all(void)
+{
+    int g, any_off = 0;
+    for (g = 0; g < G__COUNT; g++) { int sel, n = group_counts(g, &sel); if (sel < n) any_off = 1; }
+    for (g = 0; g < G__COUNT; g++) set_group(g, any_off);
+}
+
+static void toggle_chip(int cat)
+{
+    int i, all = 1;
+    cn.valid = 0;
+    for (i = 0; i < pp.nh; i++) if (pp.h[i].group == G_PHONE && phone_cat(&pp.h[i]) == cat && !pp.h[i].checked) all = 0;
+    for (i = 0; i < pp.nh; i++) if (pp.h[i].group == G_PHONE && phone_cat(&pp.h[i]) == cat) pp.h[i].checked = !all;
+}
+
+static void toggle_row(int r)
+{
+    if (r < 0 || r >= pp.nrows) return;
+    switch (pp.rows[r].kind) {
+    case PR_GROUP: toggle_group(pp.rows[r].g); break;
+    case PR_HIT: pii_set_checked(pp.rows[r].idx, !pp.h[pp.rows[r].idx].checked); break;
+    case PR_MARK: { int nm; const RMark *mk = red_marks(&nm); if (pp.rows[r].idx < nm) { red_mark_set_checked(pp.rows[r].idx, !mk[pp.rows[r].idx].checked); cn.valid = 0; } break; }
+    default: break;
+    }
+}
+
+/* ------------------------------------------------------------------ jumping to a hit */
+
+void rd_quad_rect(const mk_quad *q, float *x0, float *y0, float *x1, float *y1)
+{
+    const float *f = &q->ulx;
+    int k;
+    *x0 = *x1 = f[0]; *y0 = *y1 = f[1];
+    for (k = 2; k < 8; k += 2) { if (f[k] < *x0) *x0 = f[k]; if (f[k] > *x1) *x1 = f[k]; if (f[k + 1] < *y0) *y0 = f[k + 1]; if (f[k + 1] > *y1) *y1 = f[k + 1]; }
+}
+
+void rd_hit_box(const RHit *h, float *x0, float *y0, float *x1, float *y1)
+{
+    const mk_quad *q = h->nm > 0 ? h->m : h->q;
+    int n = h->nm > 0 ? h->nm : h->nq, k;
+    float a, b, c, d;
+    *x0 = *y0 = 1e30f; *x1 = *y1 = -1e30f;
+    for (k = 0; k < n; k++) { rd_quad_rect(&q[k], &a, &b, &c, &d); if (a < *x0) *x0 = a; if (b < *y0) *y0 = b; if (c > *x1) *x1 = c; if (d > *y1) *y1 = d; }
+    if (n == 0) *x0 = *y0 = *x1 = *y1 = 0;
+}
+
+static void pulse(void)
+{
+    pp.pulse_t = app_ms();
+    if (!st_active() && pp.hwnd) SetTimer(pp.hwnd, T_PULSE, 90, NULL);
+}
+
+static void jump_row(int r)
+{
+    if (r < 0 || r >= pp.nrows) return;
+    if (pp.rows[r].kind == PR_HIT) {
+        const RHit *h = &pp.h[pp.rows[r].idx];
+        if (h->loc == MK_LOC_PAGE && h->page >= 0 && h->nq > 0) {
+            float x0, y0, x1, y1;
+            rd_hit_box(h, &x0, &y0, &x1, &y1);
+            nav_jump(h->page + 1);
+            canvas_reveal(h->page, x0, y0, x1, y1);
+        } else if (h->page >= 0) nav_jump(h->page + 1);
+    } else if (pp.rows[r].kind == PR_MARK) red_mark_select(pp.rows[r].idx, 1);
+    else if (pp.rows[r].kind == PR_WARN) { int pg = pp.warn[pp.rows[r].idx].page; if (pg > 0) nav_jump(pg); }
+    pulse();
+    canvas_invalidate();
+}
+
+void pii_select_hit(int i, int navigate)
+{
+    int r;
+    if (i < 0 || i >= pp.nh) return;
+    if (pp.collapsed[pp.h[i].group]) { pp.collapsed[pp.h[i].group] = 0; rebuild_rows(); }
+    r = row_of_hit(i);
+    if (r < 0) return;
+    pp.cur = r;
+    pp.all_sel = 0;
+    ensure_visible(r);
+    update_bar();
+    if (navigate) jump_row(r);
+    if (pp.hwnd && pp.visible) InvalidateRect(pp.hwnd, NULL, FALSE);
+    canvas_invalidate();
+}
+
+void pii_select_mark(int i)
+{
+    int r;
+    if (pp.collapsed[G_MANUAL]) { pp.collapsed[G_MANUAL] = 0; rebuild_rows(); }
+    for (r = 0; r < pp.nrows; r++) if (pp.rows[r].kind == PR_MARK && pp.rows[r].idx == i) { pp.cur = r; pp.all_sel = 0; ensure_visible(r); update_bar(); break; }
+    if (pp.hwnd && pp.visible) InvalidateRect(pp.hwnd, NULL, FALSE);
+}
+
+int pii_hit_at(int page0, float x, float y)
+{
+    int i, k;
+    float tol = 2.0f / (canvas_scale() > 0.1f ? canvas_scale() : 1.0f);
+    for (i = pp.nh - 1; i >= 0; i--) {
+        const RHit *h = &pp.h[i];
+        const mk_quad *q = h->nm > 0 ? h->m : h->q;
+        int n = h->nm > 0 ? h->nm : h->nq;
+        if (h->loc != MK_LOC_PAGE || h->page != page0) continue;
+        for (k = 0; k < n; k++) {
+            float a, b, c, d;
+            rd_quad_rect(&q[k], &a, &b, &c, &d);
+            if (x >= a - tol && x <= c + tol && y >= b - tol && y <= d + tol) return i;
+        }
+    }
+    return -1;
+}
+
+/* ------------------------------------------------------------------ painting the hits on the page (5.3.7: "On the page") */
+
+static void quad_rc(const mk_quad *q, int px, int py, float scale, RECT *r)
+{
+    float x0, y0, x1, y1;
+    rd_quad_rect(q, &x0, &y0, &x1, &y1);
+    r->left = px + (int)floorf(x0 * scale); r->top = py + (int)floorf(y0 * scale);
+    r->right = px + (int)ceilf(x1 * scale); r->bottom = py + (int)ceilf(y1 * scale);
+    if (r->right - r->left < 2) r->right = r->left + 2;
+    if (r->bottom - r->top < 2) r->bottom = r->top + 2;
+}
+
+static void frame_rc(HDC dc, const RECT *r, COLORREF c, int w)
+{
+    HBRUSH b = CreateSolidBrush(c);
+    RECT t = *r;
+    int k;
+    for (k = 0; k < w; k++) { FrameRect(dc, &t, b); InflateRect(&t, -1, -1); }
+    DeleteObject(b);
+}
+
+static void dashed_rc(HDC dc, const RECT *r, COLORREF c)
+{
+    HPEN pen = CreatePen(PS_DASH, 1, c), old = (HPEN)SelectObject(dc, pen);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    int om = SetBkMode(dc, TRANSPARENT);
+    Rectangle(dc, r->left, r->top, r->right, r->bottom);
+    SetBkMode(dc, om);
+    SelectObject(dc, ob);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
+
+void pii_paint_page(HDC dc, int page0, int px, int py, float scale)
+{
+    int i, k, curhit = pp.cur >= 0 && pp.cur < pp.nrows && pp.rows[pp.cur].kind == PR_HIT ? pp.rows[pp.cur].idx : -1;
+    int pulsing = app_ms() - pp.pulse_t < 650.0;
+    if (!pp.visible && !pp.nh) return;
+    for (i = 0; i < pp.nh; i++) {
+        const RHit *h = &pp.h[i];
+        const mk_quad *q = h->nm > 0 ? h->m : h->q;                      /* with the back-6 preset only the part that will be removed */
+        int n = h->nm > 0 ? h->nm : h->nq;
+        if (h->loc != MK_LOC_PAGE || h->page != page0) continue;
+        for (k = 0; k < n; k++) {
+            RECT r;
+            quad_rc(&q[k], px, py, scale, &r);
+            if (h->checked) {
+                ov_quad(dc, &q[k], px, py, scale, RGB(0xFF, 0x50, 0x50), 70);
+                frame_rc(dc, &r, RGB(0xD0, 0x20, 0x20), i == curhit ? 3 : 2);
+            } else dashed_rc(dc, &r, RGB(0x70, 0x70, 0x70));
+            if (i == curhit && pulsing) { RECT o = r; InflateRect(&o, 4, 4); frame_rc(dc, &o, RGB(0x2A, 0x6F, 0xDB), 2); }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ scan */
+
+static void warn_clear(void) { pp.nwarn = 0; }
+static void warn_add(const char *code, const wchar_t *text, int page)
+{
+    if (pp.nwarn >= 5) return;
+    snprintf(pp.warn[pp.nwarn].code, sizeof pp.warn[0].code, "%s", code);
+    _snwprintf(pp.warn[pp.nwarn].text, 300, L"%ls", text);
+    pp.warn[pp.nwarn].page = page;
+    pp.nwarn++;
+}
+
+static void copy_quads(const mk_quad *src, int n, mk_quad **dst)
+{
+    *dst = NULL;
+    if (n > 0 && src) { *dst = (mk_quad *)malloc((size_t)n * sizeof(mk_quad)); if (*dst) memcpy(*dst, src, (size_t)n * sizeof(mk_quad)); }
+}
+
+static int scan_job(mk_session *s, void *arg)
+{
+    ScanArg *a = (ScanArg *)arg;
+    RMsg *m = (RMsg *)calloc(1, sizeof *m);
+    if (!m) { free(a); return 0; }
+    m->kind = RM_SCAN; m->doc = a->doc; m->serial = a->serial; m->prog = a->prog;
+    if (!s || a->doc != dt_job_doc()) { snprintf(m->code, sizeof m->code, "STALE"); snprintf(m->msg, sizeof m->msg, "the document changed"); }
+    else {
+        mk_pii_opts po;
+        mk_pii_run run;
+        mk_name_query q[MAX_NAMES];
+        const char *allow[40], *stop[40];
+        char ab[1100], sb[1100];
+        mk_json_out w;
+        mk_hit *hits = NULL;
+        mk_pii_info *info = NULL;
+        int n = 0, i, na = 0, ns = 0;
+        mk_status st;
+        double t0 = app_ms();
+        char *tok, *save = NULL;
+        mk_pii_opts_init(&po);
+        po.types = a->types;
+        po.rrn_mask = a->rrn_mask; po.phone_representative = a->rep; po.name_context = a->ctx; po.name_sweep = a->sweep;
+        memset(q, 0, sizeof q);
+        for (i = 0; i < a->nn; i++) { snprintf(q[i].display, sizeof q[i].display, "%s", a->names[i][0]); snprintf(q[i].latin, sizeof q[i].latin, "%s", a->names[i][1]); }
+        po.names = q; po.n_names = a->nn;
+        snprintf(ab, sizeof ab, "%s", a->allow); snprintf(sb, sizeof sb, "%s", a->stop);
+        for (tok = strtok_s(ab, ";", &save); tok && na < 40; tok = strtok_s(NULL, ";", &save)) { while (*tok == ' ') tok++; if (*tok) allow[na++] = tok; }
+        for (tok = strtok_s(sb, ";", &save); tok && ns < 40; tok = strtok_s(NULL, ";", &save)) { while (*tok == ' ') tok++; if (*tok) stop[ns++] = tok; }
+        po.allow_list = allow; po.n_allow = na;
+        memset(&run, 0, sizeof run);
+        run.no_name_propagate = !a->propagate;
+        run.stop_words = stop; run.n_stop = ns;
+        while (a->delay > 0 && !a->prog->abort) { Sleep(10); a->delay -= 10; }          /* a test makes a scan long enough to cancel */
+        mk_json_init(&w);
+        mk_json_begin_array(&w);
+        st = a->prog->abort ? MK_E_CANCELLED : mk_pii_scan_ex(s, &po, &run, &hits, &info, &n, &w, a->prog);
+        mk_json_end_array(&w);
+        if (st != MK_OK) {
+            const char *e = st == MK_E_CANCELLED ? "SCAN_CANCELLED: cancelled" : mk_last_error(s);
+            err_split(e, m->code, sizeof m->code, m->msg, sizeof m->msg);
+            if (!strcmp(m->code, "CANCELLED")) snprintf(m->code, sizeof m->code, "SCAN_CANCELLED");
+        } else {
+            m->ok = 1;
+            m->h = (RHit *)calloc((size_t)(n > 0 ? n : 1), sizeof *m->h);
+            m->nh = m->h ? n : 0;
+            for (i = 0; i < m->nh; i++) {
+                RHit *r = &m->h[i];
+                const mk_hit *h = &hits[i];
+                r->id = h->id; r->from = info[i].from; r->type = h->type; r->subtype = h->subtype; r->page = h->page; r->loc = h->location; r->conf = h->conf;
+                r->layer = info[i].layer; r->checked = h->checked != 0; r->flags = h->flags; r->tags = info[i].tags;
+                r->nq = h->n_quads; r->nm = h->n_mask;
+                copy_quads(h->quads, h->n_quads, &r->q); copy_quads(h->mask, h->n_mask, &r->m);
+                r->text = rd_dup(h->text); r->norm = rd_dup(h->normalized); r->ctx = rd_dup(h->context); r->where = rd_dup(info[i].where);
+            }
+            m->n_scanned = run.n_scanned;
+            if (run.n_scanned > 0 && run.scanned) { m->scanned = (int *)malloc((size_t)run.n_scanned * sizeof(int)); if (m->scanned) memcpy(m->scanned, run.scanned, (size_t)run.n_scanned * sizeof(int)); else m->n_scanned = 0; }
+            m->n_picture = run.n_picture;
+            if (run.n_picture > 0 && run.picture) { m->picture = (int *)malloc((size_t)run.n_picture * sizeof(int)); if (m->picture) memcpy(m->picture, run.picture, (size_t)run.n_picture * sizeof(int)); else m->n_picture = 0; }
+            m->n_unrel = run.n_unreliable;
+            if (run.n_unreliable > 0 && run.unreliable) { m->unrel = (int *)malloc((size_t)run.n_unreliable * sizeof(int)); if (m->unrel) memcpy(m->unrel, run.unreliable, (size_t)run.n_unreliable * sizeof(int)); else m->n_unrel = 0; }
+            m->propagated = run.propagated_names;
+        }
+        if (hits) mk_pii_free(hits, n);
+        free(info);
+        mk_pii_run_free(&run);
+        mk_json_free(&w);
+        m->ms = app_ms() - t0;
+    }
+    free(a);
+    if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) rmsg_free_scan(m);
+    return 0;
+}
+
+static void settings_text(const char *key, char *out, size_t cap)
+{
+    settings_value(key, out, cap);
+}
+
+void pii_scan_start(void)
+{
+    ScanArg *a;
+    int i;
+    if (canvas_state() != 2 || pp.scanning) return;
+    a = (ScanArg *)calloc(1, sizeof *a);
+    if (!a) return;
+    a->doc = frame_doc();
+    a->serial = ++pp.serial;
+    { char pv[8]; settings_value("NamePropagate", pv, sizeof pv); pp.propagate = strcmp(pv, "0") != 0; }      /* decision 0008: the setting is read at every scan, so the settings dialog takes effect at once */
+    a->types = (pp.t_name || pp.nnames ? 1u << MK_PII_NAME : 0) | (pp.t_rrn ? 1u << MK_PII_RRN : 0) | (pp.t_phone ? 1u << MK_PII_PHONE : 0);
+    a->rrn_mask = pp.rrn_mask; a->rep = pp.rep;
+    a->ctx = pp.t_name && settings_num("NameContext"); a->sweep = pp.t_name && settings_num("NameSweep");
+    a->propagate = pp.propagate;
+    a->nn = pp.nnames;
+    for (i = 0; i < pp.nnames; i++) { snprintf(a->names[i][0], 64, "%s", pp.names[i].name); snprintf(a->names[i][1], 64, "%s", pp.names[i].latin); }
+    settings_text("AllowList", a->allow, sizeof a->allow);
+    settings_text("NameStopExtra", a->stop, sizeof a->stop);
+    a->delay = pp.test_delay;
+    a->prog = (mk_progress *)calloc(1, sizeof *a->prog);
+    if (!a->prog) { free(a); return; }
+    pp.prog = a->prog;
+    pp.scanning = 1;
+    pii_show(1);
+    snprintf(pp.status, sizeof pp.status, "scanning");
+    frame_notice(rs(R_N_SCANNING_SHORT));
+    dt_job(scan_job, a);
+    refresh();
+}
+
+/* ------------------------------------------------------------------ WP-2.5: "글자 인식" (design 5.4.5)
+ * The current page, when the last scan said it is a scan, is read by the OCR module on the doc thread (dt_job; the UI thread never waits for it, B17). The answer comes back as
+ * WM_MK_OCR; on success the scan runs again, and it reads the OCR index of that page (mk_ocr.c keeps it in the session until the document changes) instead of warning "0 found".
+ * Nothing is written into the PDF. The SCANNED_PAGE warning stays: the position of a hit from a picture is the engine's. */
+
+static int ocr_job(mk_session *s, void *arg)
+{
+    OcrMsg *a = (OcrMsg *)arg;
+    if (!s || a->doc != dt_job_doc()) { snprintf(a->code, sizeof a->code, "STALE"); snprintf(a->msg, sizeof a->msg, "the document changed"); }
+    else {
+        mk_ocr_stats st;
+        mk_status ms = mk_ocr_page(s, a->page, NULL, &st);
+        if (ms != MK_OK) err_split(mk_last_error(s), a->code, sizeof a->code, a->msg, sizeof a->msg);
+        else { a->ok = 1; a->words = st.words; a->lines = st.lines; a->dpi = st.dpi; a->ms = st.ms_total; }
+    }
+    if (!dt_post_to(pii_hwnd(), WM_MK_OCR, a)) free(a);
+    return 0;
+}
+
+static int ocr_enabled(void)
+{
+    int k, pg = canvas_page() - 1;
+    for (k = 0; k < pp.n_ocr_pages; k++) if (pp.ocr_pages[k] == pg) return 0;                 // this page was read already: its index is in the session and the last scan used it
+    return canvas_state() == 2 && !pp.scanning && !pp.ocr_busy && (pii_page_is_scan(pg) || pii_page_picture(pg));
+}
+
+int pii_ocr_busy(void) { return pp.ocr_busy; }
+
+void pii_ocr_start(void)
+{
+    OcrMsg *a;
+    wchar_t t[160];
+    if (!ocr_enabled()) return;
+    a = (OcrMsg *)calloc(1, sizeof *a);
+    if (!a) return;
+    a->doc = frame_doc(); a->serial = ++pp.ocr_serial; a->page = canvas_page() - 1;
+    pp.ocr_busy = 1;
+    pii_show(1);
+    _snwprintf(t, 160, rs(R_N_OCR_BUSY), a->page + 1);
+    frame_notice(t);
+    dt_job(ocr_job, a);
+    refresh();
+}
+
+static void pii_on_ocr(OcrMsg *m)
+{
+    dt_result_handled();                                    // the doc thread counts every message it posted (dt_post_to)
+    if (m->doc != frame_doc() || m->serial != pp.ocr_serial) { free(m); return; }
+    pp.ocr_busy = 0;
+    if (!m->ok) {
+        err_show(m->code, m->msg, NULL, ERR_STATUS);
+        free(m);
+        refresh();
+        return;
+    }
+    {
+        int k, have = 0;
+        for (k = 0; k < pp.n_ocr_pages; k++) if (pp.ocr_pages[k] == m->page) have = 1;
+        if (!have) {
+            int *np = (int *)realloc(pp.ocr_pages, (size_t)(pp.n_ocr_pages + 1) * sizeof *np);
+            if (np) { pp.ocr_pages = np; pp.ocr_pages[pp.n_ocr_pages++] = m->page; }
+        }
+    }
+    pii_scan_start();                                       // reads the index just made; the notice of the scan follows this one
+    {
+        wchar_t t[240];
+        _snwprintf(t, 240, rs(R_N_OCR_DONE), m->page + 1, m->words, (int)m->ms);
+        frame_notice(t);
+    }
+    free(m);
+    refresh();
+}
+
+void pii_scan_cancel(void)
+{
+    if (pp.scanning && pp.prog) pp.prog->abort = 1;
+}
+
+void pii_on_scan(RMsg *m)
+{
+    int i;
+    if (m->doc != frame_doc() || m->serial != pp.serial) { rmsg_free_scan(m); return; }
+    pp.scanning = 0;
+    if (!m->ok) {
+        if (!strcmp(m->code, "SCAN_CANCELLED")) snprintf(pp.status, sizeof pp.status, "cancelled");
+        else snprintf(pp.status, sizeof pp.status, "failed");
+        err_show(m->code, m->msg, NULL, ERR_STATUS);
+        rmsg_free_scan(m);
+        refresh();
+        return;
+    }
+    hits_free(pp.h, pp.nh);
+    free(pp.scanned); free(pp.unrel);
+    pp.h = m->h; pp.nh = m->nh; m->h = NULL; m->nh = 0;
+    pp.scanned = m->scanned; pp.n_scanned = m->n_scanned; m->scanned = NULL;
+    pp.unrel = m->unrel; pp.n_unrel = m->n_unrel; m->unrel = NULL;
+    free(pp.picture); pp.picture = m->picture; pp.n_picture = m->n_picture; m->picture = NULL;
+    pp.propagated_names = m->propagated;
+    pp.scan_ms = m->ms;
+    pp.have_scan = 1;
+    index_rebuild();                                                                                    /* WP-4.9 (R21): id -> index, the source of each child; group_of and the rows read it */
+    for (i = 0; i < pp.nh; i++) pp.h[i].group = group_of(&pp.h[i]);
+    cn.valid = 0;
+    for (i = 0; i < G__COUNT; i++) pp.collapsed[i] = i == G_MAYBE || i == G_NONPAGE;                    // the unchecked and the non-page groups start folded (design 5.3.7)
+    warn_clear();
+    {
+        wchar_t t[300], list[120] = L"";
+        int k, first = 0, nplain = 0, nocr = 0;
+        wchar_t olist[120] = L"";
+        int ofirst = 0;
+        for (k = 0; k < pp.n_scanned && k < 8; k++) {                                    /* C59: a scan that the person had read by text recognition is not told "mark by hand" any more */
+            wchar_t one[16];
+            int pg = pp.scanned[k];
+            if (pii_page_ocr(pg)) { _snwprintf(one, 16, L"%ls%d", nocr ? L", " : L"", pg + 1); wcscat(olist, one); if (!ofirst) ofirst = pg + 1; nocr++; }
+            else { _snwprintf(one, 16, L"%ls%d", nplain ? L", " : L"", pg + 1); wcscat(list, one); if (!first) first = pg + 1; nplain++; }
+        }
+        if (nplain > 0) {
+            char *u = app_w_to_utf8(list);
+            _snwprintf(t, 300, rs(R_C_SCANWARN), list);
+            warn_add("SCANNED_PAGE", t, first);
+            err_show("SCANNED_PAGE", "", u, ERR_STATUS);
+            free(u);
+        }
+        if (nocr > 0) {
+            char *u = app_w_to_utf8(olist);
+            _snwprintf(t, 300, rs(R_C_OCRWARN), olist);
+            warn_add("SCANNED_PAGE_OCR", t, ofirst);
+            err_show("SCANNED_PAGE_OCR", "", u, ERR_STATUS);
+            free(u);
+        }
+        list[0] = 0; first = 0;
+        for (k = 0; k < pp.n_picture && k < 8; k++) { wchar_t one[16]; _snwprintf(one, 16, L"%ls%d", k ? L", " : L"", pp.picture[k] + 1); wcscat(list, one); if (!first) first = pp.picture[k] + 1; }
+        if (pp.n_picture > 0) {                                                          /* C50: mostly picture, with some real text: not a scan, but what the picture says is not in the list */
+            char *u = app_w_to_utf8(list);
+            _snwprintf(t, 300, rs(R_C_PICWARN2), list);
+            warn_add("PICTURE_PAGE", t, first);
+            err_show("PICTURE_PAGE", "", u, ERR_STATUS);
+            free(u);
+        }
+        list[0] = 0; first = 0;
+        for (k = 0; k < pp.n_unrel && k < 8; k++) { wchar_t one[16]; _snwprintf(one, 16, L"%ls%d", k ? L", " : L"", pp.unrel[k] + 1); wcscat(list, one); if (!first) first = pp.unrel[k] + 1; }
+        if (pp.n_unrel > 0) {
+            char *u = app_w_to_utf8(list);
+            _snwprintf(t, 300, err_text("TEXT_UNRELIABLE"), list);
+            warn_add("TEXT_UNRELIABLE", t, first);
+            err_show("TEXT_UNRELIABLE", "", u, ERR_STATUS);
+            free(u);
+        }
+    }
+    snprintf(pp.status, sizeof pp.status, "done");
+    pp.cur = -1; pp.all_sel = 0; pp.scroll = 0;
+    rmsg_free_scan(m);
+    if (!(pp.nwarn > 0)) {
+        wchar_t t[160];
+        _snwprintf(t, 160, rs(pp.nh ? R_SCAN_DONE : R_NONE_FOUND), pp.nh, (int)pp.scan_ms);
+        frame_notice(t);
+    }
+    refresh();
+    if (!st_active() && pp.hwnd && pii_visible()) app_set_focus(pp.hwnd);
+}
+
+/* ------------------------------------------------------------------ names */
+
+void pii_name_add(const wchar_t *name, const wchar_t *latin)
+{
+    char *n = app_w_to_utf8(name), *l = app_w_to_utf8(latin ? latin : L"");
+    int i;
+    if (!n || !n[0]) { free(n); free(l); return; }
+    {
+        char *e = n + strlen(n);
+        while (e > n && (e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
+        while (*n == ' ') memmove(n, n + 1, strlen(n));
+    }
+    if (strlen(n) > 60 || (l && strlen(l) > 60)) { frame_notice(rs(R_N_TOOLONG)); free(n); free(l); return; }
+    for (i = 0; i < pp.nnames; i++) if (!strcmp(pp.names[i].name, n)) { frame_notice(rs(R_N_DUP)); free(n); free(l); return; }   // added once
+    if (pp.nnames >= MAX_NAMES) { free(n); free(l); return; }
+    snprintf(pp.names[pp.nnames].name, 64, "%s", n);
+    snprintf(pp.names[pp.nnames].latin, 64, "%s", l ? l : "");
+    pp.nnames++;
+    pp.t_name = 1;
+    {
+        wchar_t t[160];
+        _snwprintf(t, 160, rs(R_N_ADDED), name);
+        frame_notice(t);
+    }
+    free(n); free(l);
+    g_latin_self = 1;
+    SetWindowTextW(pp.e_name, L"");
+    SetWindowTextW(pp.e_latin, L"");
+    g_latin_self = 0;
+    g_latin_user = 0;
+    pii_show(1);
+    pii_scan_start();                                       // the name is looked for at once, everywhere (5.3.3 layer a)
+    layout();
+    InvalidateRect(pp.hwnd, NULL, FALSE);
+}
+
+/* C31: the Latin spelling beside a typed Hangul name is filled in as the name is typed, unless the person has typed in that box themselves (design 6.7: "영문 표기 (pre-filled, editable)") */
+static void latin_prefill(void)
+{
+    wchar_t n[80], l[80];
+    char *u, sug[96];
+    if (g_latin_user || !pp.e_name || !pp.e_latin) return;
+    GetWindowTextW(pp.e_name, n, 80);
+    u = app_w_to_utf8(n);
+    sug[0] = 0;
+    if (u && u[0]) mk_name_latin_suggest(u, sug, sizeof sug);
+    free(u);
+    { wchar_t *w = app_utf8_to_w(sug); GetWindowTextW(pp.e_latin, l, 80); if (wcscmp(l, w ? w : L"")) { g_latin_self = 1; SetWindowTextW(pp.e_latin, w ? w : L""); g_latin_self = 0; } free(w); }
+}
+
+static void name_add_from_boxes(void)
+{
+    wchar_t n[80], l[80];
+    GetWindowTextW(pp.e_name, n, 80);
+    GetWindowTextW(pp.e_latin, l, 80);
+    pii_name_add(n, l);
+}
+
+static void name_remove(int i)
+{
+    if (i < 0 || i >= pp.nnames) return;
+    memmove(&pp.names[i], &pp.names[i + 1], (size_t)(pp.nnames - i - 1) * sizeof pp.names[0]);
+    pp.nnames--;
+    layout();
+    InvalidateRect(pp.hwnd, NULL, FALSE);
+    pii_scan_start();
+}
+
+/* ------------------------------------------------------------------ the allow list (Alt+Enter) */
+
+/* A name that is no name ("대표", a company's word) goes on the always-skip list of the settings (NameStopExtra; design 5.3.3, 6.7 "항상 제외"): the scan no longer offers it. Every row of the
+ * same text is unchecked at once; the list takes the change at the next scan. Returns 1 when the current row was a name. */
+int pii_name_hit_stop(void)
+{
+    char cur[1100], *u;
+    const RHit *h;
+    wchar_t m[300], *w;
+    int i;
+    if (pp.cur < 0 || pp.rows[pp.cur].kind != PR_HIT) return 0;
+    h = &pp.h[pp.rows[pp.cur].idx];
+    if (h->type != MK_PII_NAME || !h->text || !h->text[0]) return 0;
+    u = rd_dup(h->text);
+    if (!u) return 0;
+    settings_value("NameStopExtra", cur, sizeof cur);
+    if (strlen(cur) + strlen(u) + 2 < 1000) {
+        char *tok, tmp[1100], *save = NULL;
+        int have = 0;
+        snprintf(tmp, sizeof tmp, "%s", cur);
+        for (tok = strtok_s(tmp, ";", &save); tok; tok = strtok_s(NULL, ";", &save)) if (!strcmp(tok, u)) have = 1;
+        if (!have) { if (cur[0]) strcat(cur, ";"); strcat(cur, u); settings_put("NameStopExtra", cur); }
+    }
+    for (i = 0; i < pp.nh; i++) if (pp.h[i].type == MK_PII_NAME && pp.h[i].text && !strcmp(pp.h[i].text, u)) pp.h[i].checked = 0;
+    w = w_of(u);
+    _snwprintf(m, 300, rs(R_N_STOPNAME), w);
+    free(w); free(u);
+    frame_notice(m);
+    refresh();
+    return 1;
+}
+
+static void allow_current(void)
+{
+    char cur[1100], *u;
+    const RHit *h;
+    wchar_t m[300], *w;
+    if (pii_name_hit_stop()) return;                          // a name: "항상 제외"; anything else: the allow list
+    if (pp.cur < 0 || pp.rows[pp.cur].kind != PR_HIT) { frame_notice(rs(R_N_ALLOW_NONE)); return; }
+    h = &pp.h[pp.rows[pp.cur].idx];
+    u = h->text;
+    if (!u || !u[0]) { frame_notice(rs(R_N_ALLOW_NONE)); return; }
+    settings_value("AllowList", cur, sizeof cur);
+    if (strlen(cur) + strlen(u) + 2 < 1000) {
+        char *tok, tmp[1100], *save = NULL;
+        int have = 0;
+        snprintf(tmp, sizeof tmp, "%s", cur);
+        for (tok = strtok_s(tmp, ";", &save); tok; tok = strtok_s(NULL, ";", &save)) if (!strcmp(tok, u)) have = 1;
+        if (!have) { if (cur[0]) strcat(cur, ";"); strcat(cur, u); settings_put("AllowList", cur); }
+    }
+    pp.h[pp.rows[pp.cur].idx].checked = 0;                  // an item on the allow list is never pre-checked
+    w = w_of(u);
+    _snwprintf(m, 300, rs(R_N_ALLOW), w);
+    free(w);
+    frame_notice(m);
+    refresh();
+}
+
+/* ------------------------------------------------------------------ layout */
+
+static int text_w(HDC dc, const wchar_t *t, int n) { SIZE sz; GetTextExtentPoint32W(dc, t, n, &sz); return sz.cx; }
+
+/* The text of a text button as it is painted now. The button of the header is 92 px wide at 96 dpi: while a scan runs it says one word, because the sentence with its Esc hint
+ * is already in the list, in the line under the types and in the status bar, and the button is greyed (WP-2.9c, C82: the sentence was cut at both ends). */
+static const wchar_t *btn_text(int c)
+{
+    switch (c) {
+    case C_FIND: return pp.scanning ? rs(R_SCANNING_BTN) : pp.have_scan ? rs(R_RESCAN) : rs(R_FIND);
+    case C_AREA: return rs(R_AREA);
+    case C_OCR: return rs(R_OCR);
+    case C_APPLY: return rs(R_APPLY);
+    default: return L"";
+    }
+}
+
+static void layout(void)
+{
+    int pad = S(8), w, y = 0, x, bw;
+    HDC dc;
+    HGDIOBJ old;
+    SIZE sz;
+    if (!pp.hwnd) return;
+    if (hp.in_paint) hp.layouts_in_paint++;
+    w = pp.cw;
+    dc = GetDC(pp.hwnd);
+    old = SelectObject(dc, frame_font());
+    memset(pp.c, 0, sizeof pp.c);
+    /* header */
+    pp.c[C_CLOSE] = (RECT){w - pad - S(22), S(6), w - pad, S(6) + S(22)};
+    pp.c[C_FIND] = (RECT){pp.c[C_CLOSE].left - S(6) - S(92), S(5), pp.c[C_CLOSE].left - S(6), S(29)};
+    y = S(34);
+    /* types */
+    x = pad;
+    {
+        static const int ids[4] = {R_T_NAME, R_T_RRN, R_T_PHONE, R_T_OTHER};
+        GetTextExtentPoint32W(dc, rs(R_TYPES), (int)wcslen(rs(R_TYPES)), &sz);
+        x += sz.cx + S(6);
+        for (int i = 0; i < 3; i++) {                                              /* WP-2.7 (C31): no "기타…" box: the other types of 5.3.4 have no matcher, so a greyed box that does nothing is left out */
+            GetTextExtentPoint32W(dc, rs(ids[i]), (int)wcslen(rs(ids[i])), &sz);
+            bw = S(18) + sz.cx + S(8);
+            pp.c[C_T_NAME + i] = (RECT){x, y, x + bw, y + S(24)};
+            x += bw;
+        }
+    }
+    y += S(26);
+    /* name and Latin boxes */
+    {
+        int lab = S(66);
+        GetTextExtentPoint32W(dc, rs(R_ADDNAME), (int)wcslen(rs(R_ADDNAME)), &sz);
+        if (sz.cx + S(6) > lab) lab = sz.cx + S(6);
+        pp.c[C_PLUS] = (RECT){w - pad - S(26), y + S(1), w - pad, y + S(27)};
+        MoveWindow(pp.e_name, pad + lab, y + S(1), pp.c[C_PLUS].left - S(4) - (pad + lab), S(26), TRUE);
+        y += S(30);
+        MoveWindow(pp.e_latin, pad + lab, y + S(1), w - pad - (pad + lab), S(26), TRUE);
+        y += S(30);
+    }
+    /* the names already added, one row of chips */
+    if (pp.nnames > 0) {
+        x = pad;
+        for (int i = 0; i < pp.nnames; i++) {
+            wchar_t *wn = w_of(pp.names[i].name);
+            GetTextExtentPoint32W(dc, wn, (int)wcslen(wn), &sz);
+            free(wn);
+            bw = sz.cx + S(30);
+            pp.c[C_CHIPX + i] = (RECT){x, y, x + bw, y + S(22)};
+            x += bw + S(4);
+        }
+        y += S(26);
+    }
+    /* resident number mask */
+    {
+        static const int ids[3] = {R_RRN6, R_RRN7, R_RRNF};
+        GetTextExtentPoint32W(dc, rs(R_RRN_MODE), (int)wcslen(rs(R_RRN_MODE)), &sz);
+        x = pad + sz.cx + S(6);
+        for (int i = 0; i < 3; i++) {
+            GetTextExtentPoint32W(dc, rs(ids[i]), (int)wcslen(rs(ids[i])), &sz);
+            bw = S(18) + sz.cx + S(8);
+            pp.c[C_RRN6 + i] = (RECT){x, y, x + bw, y + S(24)};
+            x += bw;
+        }
+        y += S(24);
+    }
+    pp.c[C_REP] = (RECT){pad, y, w - pad, y + S(24)};
+    y += S(26);
+    pp.list = (RECT){0, y + S(22) + (pp.have_scan && pp.propagated_names > 0 && !pp.scanning ? S(18) : 0), w, pp.ch - S(40)};          /* a second line says that names were looked for everywhere (nothing is cut off, 6.1) */
+    pp.c[C_AREA] = (RECT){pad, pp.ch - S(34), pad + S(104), pp.ch - S(6)};
+    pp.c[C_APPLY] = (RECT){w - pad - S(84), pp.ch - S(34), w - pad, pp.ch - S(6)};
+    pp.c[C_OCR] = (RECT){pad + S(104) + S(6), pp.ch - S(34), w - pad - S(84) - S(6), pp.ch - S(6)};
+    if (pp.c[C_OCR].right - pp.c[C_OCR].left < S(40)) memset(&pp.c[C_OCR], 0, sizeof pp.c[C_OCR]);         /* no room: a very narrow panel loses the button, the menu command stays */
+    pp.where_w = pp.where_raw > S(84) ? pp.where_raw : S(84);                                        /* WP-2.9c (C83): as wide as the widest location label of the rows needs ("Comment author 12" in English); measured in where_measure() when the hits change */
+    if (pp.where_w > w * 2 / 5 && w * 2 / 5 > S(84)) pp.where_w = w * 2 / 5;                      /* never more than two fifths of the panel: the text of the hit keeps the rest */
+    pp.foot = (RECT){0, pp.ch - S(40), w, pp.ch};
+    if (pp.list.bottom < pp.list.top + S(40)) pp.list.bottom = pp.list.top + S(40);
+    SelectObject(dc, old);
+    ReleaseDC(pp.hwnd, dc);
+    pp.lay_cw = pp.cw; pp.lay_ch = pp.ch; pp.lay_dpi = pp.dpi; pp.lay_nn = pp.nnames; pp.lay_two = pp.have_scan && pp.propagated_names > 0 && !pp.scanning; pp.lay_ok = 1;
+}
+
+/* WP-4.9 (R21): the widest location label among the hits that are not on a page. It was measured inside layout(), which a paint and a click ran: a GetTextExtent for every such hit each time.
+ * Now it is measured when the hits or the DPI change (refresh), and layout() only takes the cap of two fifths of the width. */
+static void where_measure(void)
+{
+    HDC dc;
+    HGDIOBJ old;
+    int i;
+    pp.where_dirty = 0;
+    pp.where_raw = 0;
+    if (!pp.hwnd) { pp.where_dirty = 1; return; }
+    dc = GetDC(pp.hwnd);
+    if (!dc) return;
+    old = SelectObject(dc, frame_font());
+    for (i = 0; i < pp.nh; i++) {
+        wchar_t b[200];
+        int tw;
+        if (pp.h[i].loc == MK_LOC_PAGE) continue;
+        row_label(&pp.h[i], b, 200);
+        tw = text_w(dc, b, (int)wcslen(b)) + S(6);
+        if (tw > pp.where_raw) pp.where_raw = tw;
+    }
+    SelectObject(dc, old);
+    ReleaseDC(pp.hwnd, dc);
+}
+
+/* The layout is made by refresh() whenever the size, the DPI, the name chips or the scan state change. A caller that is not sure (a click, a paint) asks for it to be current: when the key of the
+ * last layout is the one of now this is a comparison, else the layout is made (and a paint that had to counts it in `stale_layouts`: it is always 0 in the tests). */
+static int layout_key_now(void) { return pp.have_scan && pp.propagated_names > 0 && !pp.scanning; }
+static void layout_ensure(void)
+{
+    if (pp.lay_ok && pp.lay_cw == pp.cw && pp.lay_ch == pp.ch && pp.lay_dpi == pp.dpi && pp.lay_nn == pp.nnames && pp.lay_two == layout_key_now()) return;
+    if (hp.in_paint) hp.stale_layouts++;
+    layout();
+}
+
+/* ------------------------------------------------------------------ painting */
+
+static void box(HDC dc, const RECT *r, int state, int radio, int enabled)       // state: 0 off, 1 on, 2 mixed
+{
+    RECT b = {r->left, r->top + ((r->bottom - r->top) - S(14)) / 2, r->left + S(14), 0};
+    UINT f = radio ? DFCS_BUTTONRADIO : DFCS_BUTTONCHECK;
+    b.bottom = b.top + S(14);
+    if (state == 1) f |= DFCS_CHECKED;
+    if (state == 2) f |= DFCS_CHECKED | DFCS_INACTIVE;
+    if (!enabled) f |= DFCS_INACTIVE;
+    DrawFrameControl(dc, &b, DFC_BUTTON, f);
+}
+
+static void button(HDC dc, const RECT *r, const wchar_t *t, int primary, int enabled)
+{
+    HBRUSH bg = CreateSolidBrush(!enabled ? th(TC_BG) : primary ? th(TC_DANGER) : th(TC_BAR_HOT)), ln = CreateSolidBrush(th(TC_EDGE));
+    RECT t2 = *r;
+    FillRect(dc, r, bg);
+    FrameRect(dc, r, ln);
+    SetTextColor(dc, !enabled ? th(TC_TEXT_OFF) : primary ? RGB(0xFF, 0xFF, 0xFF) : K_TEXT);
+    DrawTextW(dc, t, -1, &t2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    DeleteObject(bg); DeleteObject(ln);
+}
+
+
+static void draw_ctx(HDC dc, RECT r, const RHit *h)
+{
+    wchar_t *all = w_of(h->ctx && h->ctx[0] ? h->ctx : h->text), *lb, *rb, *before, *match, *after;
+    int avail = r.right - r.left, mw, bw, aw, nb, na;
+    HFONT bf = bold_font(), nf = frame_font();
+    if (!all) return;
+    lb = wcschr(all, L'['); rb = wcsrchr(all, L']');
+    if (h->ctx && h->ctx[0] && lb && rb && rb > lb) { *lb = 0; *rb = 0; before = all; match = lb + 1; after = rb + 1; }
+    else { before = all + wcslen(all); match = all; after = before; }
+    SelectObject(dc, bf);
+    mw = text_w(dc, match, (int)wcslen(match));
+    SelectObject(dc, nf);
+    if (mw > avail) mw = avail;
+    nb = (int)wcslen(before); na = (int)wcslen(after);
+    bw = text_w(dc, before, nb); aw = text_w(dc, after, na);
+    {
+        int room = avail - mw, wb, wa;
+        wb = bw < room * 2 / 5 ? bw : (aw < room - room * 2 / 5 ? room - aw : room * 2 / 5);
+        if (wb > bw) wb = bw;
+        if (wb < 0) wb = 0;
+        wa = room - wb;
+        if (wa > aw) wa = aw;
+        if (wa < 0) wa = 0;
+        /* the text before: its end, so the match stays next to what leads to it */
+        { int k, lo = 0, hi = nb;
+          while (lo < hi) { int mid = (lo + hi) / 2; if (text_w(dc, before + mid, nb - mid) > wb) lo = mid + 1; else hi = mid; }      /* WP-4.9 (R21): the first k whose rest fits; the rest is the narrower the larger k is, so a binary search (a measurement per character before: about 3 ms for a row, and a paint draws 25) */
+          k = lo; if (k > 0 && wb > S(10)) { before += k; if (before[0] && k < nb) before[0] = L'…'; } else if (k > 0) before += nb; nb = (int)wcslen(before); bw = text_w(dc, before, nb); }
+        { RECT b = {r.left, r.top, r.left + bw, r.bottom}; SetTextColor(dc, K_DIM); DrawTextW(dc, before, nb, &b, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX); }
+        {
+            RECT m = {r.left + bw, r.top + S(3), r.left + bw + mw, r.bottom - S(3)};
+            HBRUSH hb = CreateSolidBrush(h->checked ? (th_dark() ? RGB(0x6A, 0x2A, 0x2A) : RGB(0xFF, 0xD8, 0xD8)) : th(TC_BAR_HOT));
+            FillRect(dc, &m, hb);
+            DeleteObject(hb);
+            SelectObject(dc, bf);
+            SetTextColor(dc, h->checked ? (th_dark() ? RGB(0xFF, 0xC8, 0xC8) : RGB(0xA0, 0x10, 0x10)) : K_TEXT);
+            m.top = r.top; m.bottom = r.bottom;
+            DrawTextW(dc, match, -1, &m, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            SelectObject(dc, nf);
+        }
+        { RECT a = {r.left + bw + mw, r.top, r.right, r.bottom}; SetTextColor(dc, K_DIM); DrawTextW(dc, after, -1, &a, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS); }
+    }
+    free(all);
+}
+
+static const wchar_t *badge_of(const RHit *h)
+{
+    if (h->flags & MK_HIT_ALLOWLISTED) return rs(R_B_ALLOW);
+    if (h->flags & MK_HIT_MASKED_ALREADY) return rs(R_B_MASKED);
+    if (h->flags & MK_HIT_INVISIBLE_TEXT) return rs(R_B_OCR);
+    if (h->tags & MK_TAG_LONG_CHAIN) return rs(R_B_LONG);
+    if (h->tags & MK_TAG_ACCOUNT_MAYBE) return rs(R_B_ACCT);
+    if (h->tags & MK_TAG_REFERENCE) return rs(R_B_REFNO);                    /* C67 (WP-2.3b): a landline-shaped number after a reference label */
+    if (h->tags & MK_TAG_INSIDE_WORD) return rs(R_B_INSIDE);
+    if (h->conf != MK_CONF_HIGH && h->group != G_MAYBE) return rs(R_B_CHECK);
+    return NULL;
+}
+
+static void paint_row(HDC dc, int r, int w, int top)
+{
+    const PRow *pr = &pp.rows[r];
+    RECT rc = {0, top, w, top + pr->h}, t;
+    int focus = app_focus_hwnd() == pp.hwnd, cur = r == pp.cur || pp.all_sel;
+    HBRUSH hb;
+    wchar_t buf[200];
+    if (pr->kind == PR_GROUP) {
+        int sel = cn.s[pr->g], n = cn.n[pr->g];                                              /* WP-4.9 (R21): the counts of cn, made when something changed */
+        static const int ids[G__COUNT] = {R_G_RRN, R_G_PHONE, R_G_NAME, R_G_MAYBE, R_G_OTHER, R_G_NONPAGE, R_G_MANUAL};
+        hb = CreateSolidBrush(cur ? th(TC_SEL) : th(TC_BG));
+        FillRect(dc, &rc, hb);
+        DeleteObject(hb);
+        SetTextColor(dc, K_TEXT);
+        t = (RECT){S(6), top, S(22), top + pr->h};
+        DrawTextW(dc, pp.collapsed[pr->g] ? L"▸" : L"▾", -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        t = (RECT){S(22), top, S(40), top + pr->h};
+        box(dc, &t, sel == n ? 1 : sel == 0 ? 0 : 2, 0, 1);
+        count_text(buf, 200, n, sel);
+        t = (RECT){S(44), top, w - S(8), top + pr->h};
+        { RECT cr = t; SelectObject(dc, bold_font()); DrawTextW(dc, buf, -1, &cr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX); SelectObject(dc, frame_font()); cr.left = cr.right - text_w(dc, buf, (int)wcslen(buf)) - S(4); t.right = cr.left; }
+        SelectObject(dc, bold_font());
+        DrawTextW(dc, rs(ids[pr->g]), -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        SelectObject(dc, frame_font());
+    } else if (pr->kind == PR_CHIPS) {
+        static const int ids[4] = {R_CH_MOBILE, R_CH_LAND, R_CH_FAX, R_CH_OTHER};
+        int cat, x = S(28);
+        for (cat = 0; cat < 4; cat++) {
+            int n = cn.chip_n[cat], on = cn.chip_on[cat], cw;
+            if (!n) continue;
+            _snwprintf(buf, 200, L"%ls %d", rs(ids[cat]), n);
+            cw = text_w(dc, buf, (int)wcslen(buf)) + S(14);
+            t = (RECT){x, top + S(3), x + cw, top + pr->h - S(3)};
+            hb = CreateSolidBrush(on == n ? (th_dark() ? RGB(0x6A, 0x2A, 0x2A) : RGB(0xFF, 0xD8, 0xD8)) : on == 0 ? th(TC_BG) : th(TC_BADGE));
+            FillRect(dc, &t, hb);
+            DeleteObject(hb);
+            hb = CreateSolidBrush(th(TC_EDGE)); FrameRect(dc, &t, hb); DeleteObject(hb);
+            SetTextColor(dc, K_TEXT);
+            DrawTextW(dc, buf, -1, &t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            x += cw + S(6);
+        }
+    } else if (pr->kind == PR_WARN) {
+        hb = CreateSolidBrush(th(TC_NOTE));
+        FillRect(dc, &rc, hb);
+        DeleteObject(hb);
+        SetTextColor(dc, th(TC_NOTE_TEXT));
+        t = (RECT){S(8), top + S(2), w - S(8), top + pr->h - S(2)};
+        ui_drawtext(dc, pp.warn[pr->idx].text, -1, &t, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+    } else if (pr->kind == PR_MARK) {
+        int nm;
+        const RMark *mk = red_marks(&nm);
+        const RMark *m = pr->idx < nm ? &mk[pr->idx] : NULL;
+        if (!m) return;
+        if (cur) { hb = CreateSolidBrush(th(TC_SEL)); FillRect(dc, &rc, hb); DeleteObject(hb); }
+        t = (RECT){S(28), top, S(46), top + pr->h};
+        box(dc, &t, m->checked ? 1 : 0, 0, 1);
+        if (m->raster) _snwprintf(buf, 200, rs(R_M_RASTER), m->page + 1);
+        else _snwprintf(buf, 200, rs(R_M_AREA), m->page + 1);
+        if (!m->raster && m->nq > 0) { wchar_t x2[60]; _snwprintf(x2, 60, rs(R_M_CHARS), m->nq); wcscat(buf, L" · "); wcscat(buf, x2); }
+        SetTextColor(dc, K_TEXT);
+        t = (RECT){S(52), top, w - S(8), top + pr->h};
+        DrawTextW(dc, buf, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    } else {
+        const RHit *h = &pp.h[pr->idx];
+        int ind = is_child(h) ? S(16) : 0, x = S(28) + ind;
+        const wchar_t *bg = badge_of(h);
+        if (cur) { hb = CreateSolidBrush(th(TC_SEL)); FillRect(dc, &rc, hb); DeleteObject(hb); }
+        if (focus && r == pp.cur) { RECT f = rc; InflateRect(&f, -1, -1); DrawFocusRect(dc, &f); }
+        t = (RECT){x, top, x + S(18), top + pr->h};
+        box(dc, &t, h->checked ? 1 : 0, 0, 1);
+        x += S(20);
+        if (ind) { SetTextColor(dc, K_DIM); t = (RECT){x - S(34), top, x - S(20), top + pr->h}; DrawTextW(dc, L"↳", -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX); }
+        row_label(h, buf, 200);
+        SetTextColor(dc, K_TEXT);
+        { int pw = h->loc == MK_LOC_PAGE ? S(34) : pp.where_w; t = (RECT){x, top, x + pw, top + pr->h}; DrawTextW(dc, buf, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS); x += pw + S(2); }
+        {
+            int bwid = 0;
+            if (bg) { bwid = text_w(dc, bg, (int)wcslen(bg)) + S(12); }
+            t = (RECT){x, top, w - S(8) - (bwid ? bwid + S(4) : 0), top + pr->h};
+            draw_ctx(dc, t, h);
+            if (bg) {
+                RECT b = {w - S(8) - bwid, top + S(4), w - S(8), top + pr->h - S(4)};
+                hb = CreateSolidBrush(th(TC_BADGE)); FillRect(dc, &b, hb); DeleteObject(hb);
+                SetTextColor(dc, th(TC_NOTE_TEXT));
+                DrawTextW(dc, bg, -1, &b, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+        }
+    }
+    { HBRUSH ln = CreateSolidBrush(th(TC_ROW_LINE)); RECT s = {0, top + pr->h - 1, w, top + pr->h}; FillRect(dc, &s, ln); DeleteObject(ln); }
+}
+
+static void paint_to(HDC dc, int w)
+{
+    RECT all = {0, 0, w, pp.ch};
+    hp.in_paint++; hp.paints++;
+    HBRUSH bg = CreateSolidBrush(th(TC_FIELD)), head = CreateSolidBrush(th(TC_BAR)), line = CreateSolidBrush(th(TC_LINE));
+    HGDIOBJ old = SelectObject(dc, frame_font());
+    int r, pad = S(8), sel, apply_on = red_en_apply();
+    wchar_t buf[200];
+    layout_ensure();                                                       /* WP-4.9 (R21): the layout and the counts were made when something changed (refresh); a paint reads them */
+    sel = cn.valid ? cn.sel : 0;
+    FillRect(dc, &all, bg);
+    SetBkMode(dc, TRANSPARENT);
+    /* the list */
+    {
+        int saved = SaveDC(dc);                                            /* the clip is in logical units: a shot prints through an origin shift */
+        IntersectClipRect(dc, pp.list.left, pp.list.top, pp.list.right, pp.list.bottom);
+        for (r = 0; r < pp.nrows; r++) {
+            int top = pp.list.top + pp.rows[r].y - pp.scroll;
+            if (top + pp.rows[r].h <= pp.list.top || top >= pp.list.bottom) continue;
+            paint_row(dc, r, w, top);
+        }
+        if (pp.nrows == 0) {
+            RECT m = {S(14), pp.list.top + S(18), w - S(14), pp.list.top + S(110)};
+            SetTextColor(dc, K_DIM);
+            ui_drawtext(dc, pp.scanning ? rs(R_N_SCANNING_SHORT) : pp.have_scan ? rs(R_NONE_FOUND) : rs(R_EMPTY), -1, &m, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+        }
+        RestoreDC(dc, saved);
+        SelectObject(dc, frame_font());
+    }
+    /* header and options */
+    { RECT hd = {0, 0, w, S(34)}; FillRect(dc, &hd, head); }
+    { RECT b = {0, S(33), w, S(34)}; FillRect(dc, &b, line); }
+    { RECT b = {0, 0, 1, pp.ch}; FillRect(dc, &b, line); }
+    { RECT t = {pad, 0, pp.c[C_FIND].left - S(4), S(34)}; SelectObject(dc, bold_font()); SetTextColor(dc, K_TEXT); DrawTextW(dc, rs(R_TITLE), -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS); SelectObject(dc, frame_font()); }
+    button(dc, &pp.c[C_FIND], btn_text(C_FIND), 0, !pp.scanning);
+    button(dc, &pp.c[C_CLOSE], L"×", 0, 1);
+    {
+        static const int ids[4] = {R_T_NAME, R_T_RRN, R_T_PHONE, R_T_OTHER};
+        int i, on[4] = {pp.t_name, pp.t_rrn, pp.t_phone, 0};
+        RECT t = {pad, pp.c[C_T_NAME].top, pp.c[C_T_NAME].left - S(2), pp.c[C_T_NAME].bottom};
+        SetTextColor(dc, K_TEXT);
+        DrawTextW(dc, rs(R_TYPES), -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        for (i = 0; i < 3; i++) {
+            RECT c = pp.c[C_T_NAME + i], tx = c;
+            box(dc, &c, on[i], 0, 1);
+            tx.left += S(18);
+            SetTextColor(dc, K_TEXT);
+            DrawTextW(dc, rs(ids[i]), -1, &tx, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+    }
+    {
+        RECT lab = {pad, S(34) + S(26), S(120), S(34) + S(26) + S(30)}, lab2 = {pad, S(34) + S(56), S(120), S(34) + S(86)};
+        SetTextColor(dc, K_TEXT);
+        DrawTextW(dc, rs(R_ADDNAME), -1, &lab, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(dc, rs(R_LATIN), -1, &lab2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        button(dc, &pp.c[C_PLUS], L"+", 0, 1);
+    }
+    {
+        int i;
+        for (i = 0; i < pp.nnames; i++) {
+            wchar_t *wn = w_of(pp.names[i].name);
+            RECT c = pp.c[C_CHIPX + i], t = c;
+            HBRUSH hb = CreateSolidBrush(th(TC_CHIP)), ln = CreateSolidBrush(th(TC_CHIP_LINE));
+            FillRect(dc, &c, hb); FrameRect(dc, &c, ln);
+            DeleteObject(hb); DeleteObject(ln);
+            SetTextColor(dc, K_TEXT);
+            t.left += S(8); t.right -= S(20);
+            DrawTextW(dc, wn, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            t = c; t.left = t.right - S(20);
+            DrawTextW(dc, L"×", -1, &t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            free(wn);
+        }
+    }
+    {
+        static const int ids[3] = {R_RRN6, R_RRN7, R_RRNF};
+        int i;
+        RECT t = {pad, pp.c[C_RRN6].top, pp.c[C_RRN6].left - S(2), pp.c[C_RRN6].bottom};
+        SetTextColor(dc, K_TEXT);
+        DrawTextW(dc, rs(R_RRN_MODE), -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        for (i = 0; i < 3; i++) {
+            RECT c = pp.c[C_RRN6 + i], tx = c;
+            box(dc, &c, pp.rrn_mask == i, 1, 1);
+            tx.left += S(18);
+            DrawTextW(dc, rs(ids[i]), -1, &tx, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        { RECT c = pp.c[C_REP], tx = c; box(dc, &c, pp.rep, 0, 1); tx.left += S(18); DrawTextW(dc, rs(R_REP), -1, &tx, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS); }
+    }
+    {
+        int two = pp.have_scan && pp.propagated_names > 0 && !pp.scanning;
+        RECT st = {pad, pp.list.top - S(22) - (two ? S(18) : 0), w - pad, pp.list.top - (two ? S(18) : 0)}, st2 = {pad, pp.list.top - S(22), w - pad, pp.list.top - S(2)};
+        if (pp.scanning && pp.prog) _snwprintf(buf, 200, rs(R_SCANNING), pp.prog->progress, pp.prog->progress_max);
+        else if (pp.have_scan) _snwprintf(buf, 200, rs(R_SCAN_DONE2), pp.nh);
+        else buf[0] = 0;
+        SetTextColor(dc, K_DIM);
+        DrawTextW(dc, buf, -1, &st, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (two) { wchar_t x2[120]; _snwprintf(x2, 120, rs(R_SCAN_NAMES), pp.propagated_names); DrawTextW(dc, x2, -1, &st2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS); }
+        { RECT b = {0, pp.list.top - 1, w, pp.list.top}; FillRect(dc, &b, line); }
+    }
+    /* footer */
+    { RECT b = {0, pp.foot.top, w, pp.foot.bottom}; FillRect(dc, &b, head); RECT l = {0, pp.foot.top, w, pp.foot.top + 1}; FillRect(dc, &l, line); }
+    _snwprintf(buf, 200, rs(R_FOOT), sel, cn.valid ? cn.pages : 0);                                 /* the count of checked hits and of the pages they lie on: cn (counts_update), no loop in a paint */
+    {
+        RECT t = {pad, pp.foot.top + S(2), w - pad, pp.foot.top + S(18)};
+        SetTextColor(dc, K_TEXT);
+        DrawTextW(dc, buf, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    pp.c[C_AREA].top = pp.c[C_OCR].top = pp.c[C_APPLY].top = pp.foot.top + S(19);
+    pp.c[C_AREA].bottom = pp.c[C_OCR].bottom = pp.c[C_APPLY].bottom = pp.foot.bottom - S(3);
+    button(dc, &pp.c[C_AREA], btn_text(C_AREA), 0, canvas_state() == 2);
+    if (pp.c[C_OCR].right > pp.c[C_OCR].left) button(dc, &pp.c[C_OCR], btn_text(C_OCR), 0, ocr_enabled());
+    button(dc, &pp.c[C_APPLY], btn_text(C_APPLY), 1, apply_on);
+    SelectObject(dc, old);
+    DeleteObject(bg); DeleteObject(head); DeleteObject(line);
+    hp.in_paint--;
+}
+
+/* ------------------------------------------------------------------ input */
+
+static int control_at(int x, int y)
+{
+    POINT p = {x, y};
+    int i;
+    for (i = 0; i < C__COUNT; i++) if (pp.c[i].right > pp.c[i].left && PtInRect(&pp.c[i], p)) return i;
+    return -1;
+}
+
+static int row_at(int y)
+{
+    int lo = 0, hi = pp.nrows - 1, yy = y - pp.list.top + pp.scroll;
+    if (y < pp.list.top || y >= pp.list.bottom) return -1;
+    while (lo <= hi) {                                                     /* the rows are in the order of their y: a binary search (it was a walk over all rows) */
+        int mid = (lo + hi) / 2;
+        if (yy < pp.rows[mid].y) hi = mid - 1;
+        else if (yy >= pp.rows[mid].y + pp.rows[mid].h) lo = mid + 1;
+        else return mid;
+    }
+    return -1;
+}
+
+static void click_control(int c)
+{
+    if (c == C_FIND) pii_scan_start();
+    else if (c == C_CLOSE) { if (pp.scanning) pii_scan_cancel(); pii_show(0); }
+    else if (c == C_T_NAME) pp.t_name = !pp.t_name;
+    else if (c == C_T_RRN) pp.t_rrn = !pp.t_rrn;
+    else if (c == C_T_PHONE) pp.t_phone = !pp.t_phone;
+    else if (c == C_PLUS) name_add_from_boxes();
+    else if (c >= C_RRN6 && c <= C_RRNF) pp.rrn_mask = c - C_RRN6;
+    else if (c == C_REP) pp.rep = !pp.rep;
+    else if (c == C_AREA) red_cmd(CMD_MARK_AREA);
+    else if (c == C_APPLY) { if (red_en_apply() && !dlg_perm_gate(CMD_REDACT_APPLY)) red_cmd(CMD_REDACT_APPLY); }       /* WP-2.9 (C86): this button does not come through cmd_run */
+    else if (c == C_OCR) pii_ocr_start();
+    else if (c >= C_CHIPX && c < C_CHIPX + MAX_NAMES) name_remove(c - C_CHIPX);
+    InvalidateRect(pp.hwnd, NULL, FALSE);
+}
+
+static void click_row(int r, int x)
+{
+    const PRow *pr;
+    int rows_changed = 0, checks_changed = 0;
+    if (r < 0) return;
+    pr = &pp.rows[r];
+    pp.cur = r; pp.all_sel = 0;
+    if (pr->kind == PR_GROUP) {
+        if (x < S(22)) { pp.collapsed[pr->g] = !pp.collapsed[pr->g]; rows_changed = 1; }
+        else if (x < S(42)) { toggle_group(pr->g); checks_changed = 1; }
+    } else if (pr->kind == PR_CHIPS) {
+        HDC dc = GetDC(pp.hwnd);
+        HGDIOBJ old = SelectObject(dc, frame_font());
+        static const int ids[4] = {R_CH_MOBILE, R_CH_LAND, R_CH_FAX, R_CH_OTHER};
+        int cat, cx = S(28);
+        for (cat = 0; cat < 4; cat++) {
+            int n = cn.chip_n[cat], cw;                                    /* the number of numbers of a chip: counted when something changed, not by a walk over all hits */
+            wchar_t buf[60];
+            if (!n) continue;
+            _snwprintf(buf, 60, L"%ls %d", rs(ids[cat]), n);
+            cw = text_w(dc, buf, (int)wcslen(buf)) + S(14);
+            if (x >= cx && x < cx + cw) { toggle_chip(cat); checks_changed = 1; break; }
+            cx += cw + S(6);
+        }
+        SelectObject(dc, old);
+        ReleaseDC(pp.hwnd, dc);
+    } else if (pr->kind == PR_HIT) {
+        const RHit *h = &pp.h[pr->idx];
+        int cx0 = S(28) + (is_child(h) ? S(16) : 0);
+        if (x >= cx0 && x < cx0 + S(20)) { pii_set_checked(pr->idx, !h->checked); checks_changed = 1; }
+        else jump_row(r);
+    } else if (pr->kind == PR_MARK) {
+        if (x >= S(28) && x < S(48)) { toggle_row(r); checks_changed = 1; } else jump_row(r);
+    } else if (pr->kind == PR_WARN) jump_row(r);
+    /* WP-4.9 (R21): this was refresh() for every click: the rows, the layout and the scroll bar again. A fold changes the rows; a check box changes the counts and what shows them; a jump only moves the cursor. */
+    if (rows_changed) refresh();
+    else if (checks_changed) refresh_light();
+    else if (pp.hwnd && pp.visible) InvalidateRect(pp.hwnd, NULL, FALSE);
+}
+
+static void move_cur(int to)
+{
+    if (pp.nrows == 0) return;
+    if (to < 0) to = 0;
+    if (to >= pp.nrows) to = pp.nrows - 1;
+    pp.cur = to; pp.all_sel = 0;
+    ensure_visible(to);
+    update_bar();
+    InvalidateRect(pp.hwnd, NULL, FALSE);
+    if (pp.rows[to].kind == PR_HIT) canvas_invalidate();
+}
+
+static void next_hit(int dir)
+{
+    int r = pp.cur < 0 ? (dir > 0 ? -1 : pp.nrows) : pp.cur;
+    for (r += dir; r >= 0 && r < pp.nrows; r += dir) if (pp.rows[r].kind == PR_HIT || pp.rows[r].kind == PR_MARK) { move_cur(r); jump_row(r); return; }
+}
+
+static void on_key(unsigned vk, int mods)
+{
+    int r = pp.cur;
+    if ((mods & KM_CTRL) && !(mods & KM_ALT) && vk == 'A') { pp.all_sel = 1; InvalidateRect(pp.hwnd, NULL, FALSE); return; }
+    if (mods & KM_ALT) { if (vk == VK_RETURN) { allow_current(); return; } cmd_key(vk, mods, 0); return; }
+    if ((mods & KM_CTRL) && (vk == VK_DOWN || vk == VK_UP)) { next_hit(vk == VK_DOWN ? 1 : -1); return; }      /* WP-2.7 (C31): the next and the previous hit; F8 belongs to the toolbar (design 6.4), it was taken here before */
+    if (!(mods & KM_CTRL)) {
+        switch (vk) {
+        case VK_UP: move_cur(r < 0 ? pp.nrows - 1 : r - 1); return;
+        case VK_DOWN: move_cur(r < 0 ? 0 : r + 1); return;
+        case VK_HOME: move_cur(0); return;
+        case VK_END: move_cur(pp.nrows - 1); return;
+        case VK_PRIOR: move_cur(r - 6); return;
+        case VK_NEXT: move_cur(r + 6); return;
+        case VK_SPACE:
+            if (pp.all_sel) toggle_all(); else toggle_row(r);
+            refresh_light();                                                /* only check boxes change (WP-4.9) */
+            return;
+        case VK_RETURN:
+            if (r >= 0 && pp.rows[r].kind == PR_GROUP) { pp.collapsed[pp.rows[r].g] = !pp.collapsed[pp.rows[r].g]; refresh(); }
+            else jump_row(r);
+            return;
+        case VK_DELETE:
+            if (pp.all_sel) { int g; for (g = 0; g < G__COUNT; g++) set_group(g, 0); }
+            else if (r >= 0 && pp.rows[r].kind == PR_GROUP) set_group(pp.rows[r].g, 0);
+            else if (r >= 0 && pp.rows[r].kind == PR_HIT) pii_set_checked(pp.rows[r].idx, 0);
+            else if (r >= 0 && pp.rows[r].kind == PR_MARK) { red_mark_set_checked(pp.rows[r].idx, 0); cn.valid = 0; }
+            refresh_light();
+            return;
+        case VK_LEFT: case VK_RIGHT:
+            if (r >= 0) { int g = pp.rows[r].g; if (g >= 0) { pp.collapsed[g] = vk == VK_LEFT; rebuild_rows(); { int gr = row_of_group(g); if (vk == VK_LEFT && gr >= 0) pp.cur = gr; } refresh(); } }
+            return;
+        case VK_ESCAPE:
+            if (red_esc()) return;                                  // a running scan or apply, the rectangle tool, the selected mark
+            app_set_focus(canvas_hwnd());
+            return;
+        case VK_TAB: app_set_focus((mods & KM_SHIFT) ? pp.e_latin : pp.e_name); return;
+        case 'A': case 'R':
+            if (r >= 0 && pp.rows[r].g >= 0) { set_group(pp.rows[r].g, vk == 'A'); refresh_light(); }
+            return;
+        default: break;
+        }
+    }
+    cmd_key(vk, mods, 0);
+}
+
+static LRESULT CALLBACK panel_proc_inner(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    switch (m) {
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC: return th_ctlcolor((HDC)wp, 1);                      /* WP-2.7: a box you type in follows the palette */
+    case WM_MK_RED: red_on_msg((RMsg *)lp); return 0;
+    case WM_MK_OCR: pii_on_ocr((OcrMsg *)lp); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_SIZE: { RECT rc; GetClientRect(h, &rc); pp.cw = rc.right; pp.ch = rc.bottom; if (pp.visible) refresh(); return 0; }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        if (pp.cw > 0 && pp.ch > 0) {
+            if (!pp.mdc) pp.mdc = CreateCompatibleDC(dc);
+            if (!pp.mbmp || pp.mw != pp.cw || pp.mh != pp.ch) {
+                if (pp.mbmp) { SelectObject(pp.mdc, pp.mold); DeleteObject(pp.mbmp); }
+                pp.mbmp = CreateCompatibleBitmap(dc, pp.cw, pp.ch);
+                pp.mold = (HBITMAP)SelectObject(pp.mdc, pp.mbmp);
+                pp.mw = pp.cw; pp.mh = pp.ch;
+            }
+            paint_to(pp.mdc, pp.cw);
+            BitBlt(dc, 0, 0, pp.cw, pp.ch, pp.mdc, 0, 0, SRCCOPY);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_PRINT: case WM_PRINTCLIENT:
+        paint_to((HDC)wp, pp.cw);
+        if (m == WM_PRINT && (lp & PRF_NONCLIENT)) DefWindowProcW(h, m, wp, PRF_NONCLIENT);                                          /* the scroll bar */
+        {   /* the two edit boxes, where they are (the frame's shot prints this window without PRF_CHILDREN) */
+            HWND e[2] = {pp.e_name, pp.e_latin};
+            int k;
+            for (k = 0; k < 2; k++) {
+                RECT r;
+                int saved;
+                if (!e[k] || !IsWindowVisible(e[k])) continue;
+                GetWindowRect(e[k], &r);
+                MapWindowPoints(NULL, h, (POINT *)&r, 2);
+                saved = SaveDC((HDC)wp);
+                IntersectClipRect((HDC)wp, r.left, r.top, r.right, r.bottom);
+                OffsetViewportOrgEx((HDC)wp, r.left, r.top, NULL);
+                SendMessageW(e[k], WM_PRINT, wp, PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND);
+                RestoreDC((HDC)wp, saved);
+            }
+        }
+        return 0;
+    case WM_VSCROLL: {
+        SCROLLINFO si;
+        int pos = pp.scroll;
+        memset(&si, 0, sizeof si);
+        si.cbSize = sizeof si; si.fMask = SIF_ALL;
+        GetScrollInfo(h, SB_VERT, &si);
+        switch (LOWORD(wp)) {
+        case SB_LINEUP: pos -= S(26); break;
+        case SB_LINEDOWN: pos += S(26); break;
+        case SB_PAGEUP: pos -= (int)si.nPage; break;
+        case SB_PAGEDOWN: pos += (int)si.nPage; break;
+        case SB_THUMBTRACK: case SB_THUMBPOSITION: pos = si.nTrackPos; break;
+        default: return 0;
+        }
+        pp.scroll = pos; clamp_scroll(); update_bar(); InvalidateRect(h, NULL, FALSE);
+        return 0;
+    }
+    case WM_MOUSEWHEEL: pp.scroll -= (short)HIWORD(wp) * (S(26) * 2) / WHEEL_DELTA; clamp_scroll(); update_bar(); InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_COMMAND:
+        if (HIWORD(wp) == EN_CHANGE) {
+            if ((HWND)lp == pp.e_name) latin_prefill();
+            else if ((HWND)lp == pp.e_latin && !g_latin_self) { wchar_t l[8]; GetWindowTextW(pp.e_latin, l, 8); g_latin_user = l[0] != 0; }       /* typing in the box is the person's own spelling; emptying it gives the box back */
+        }
+        return 0;
+    case WM_GETDLGCODE: return DLGC_WANTARROWS | DLGC_WANTCHARS | DLGC_WANTALLKEYS;
+    case WM_KEYDOWN: on_key((unsigned)wp, app_mods()); return 0;
+    case WM_SYSKEYDOWN: on_key((unsigned)wp, app_mods() | KM_ALT); return 0;
+    case WM_CHAR: return 0;
+    case WM_LBUTTONDOWN: {
+        int x = (short)LOWORD(lp), y = (short)HIWORD(lp), c;
+        app_set_focus(h);
+        layout_ensure();
+        c = control_at(x, y);
+        if (c >= 0) { click_control(c); return 0; }
+        click_row(row_at(y), x);
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == T_PULSE) { canvas_invalidate(); if (app_ms() - pp.pulse_t > 700.0) KillTimer(h, T_PULSE); }
+        else if (wp == T_PROG) pii_tick();
+        return 0;
+    case WM_DESTROY:
+        if (pp.mbmp) { SelectObject(pp.mdc, pp.mold); DeleteObject(pp.mbmp); pp.mbmp = NULL; }
+        if (pp.mdc) { DeleteDC(pp.mdc); pp.mdc = NULL; }
+        break;
+    default: break;
+    }
+    return DefWindowProcW(h, m, wp, lp);
+}
+
+static LRESULT CALLBACK panel_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)         /* WP-4.9 (R21): the cost of every handler of the panel, as the frame measures its own */
+{
+    double t0 = app_ms(), ms;
+    LRESULT r = panel_proc_inner(h, m, wp, lp);
+    ms = app_ms() - t0;
+    hp.n++;
+    if (ms > hp.worst_ms) { hp.worst_ms = ms; hp.worst_msg = m; }
+    if (m == WM_PAINT && ms > hp.paint_ms) hp.paint_ms = ms;
+    else if (m == WM_LBUTTONDOWN && ms > hp.click_ms) hp.click_ms = ms;
+    else if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && ms > hp.key_ms) hp.key_ms = ms;
+    else if (m >= WM_APP && ms > hp.app_ms) hp.app_ms = ms;                          /* the answers of the doc thread (the scan result, the OCR answer) */
+    return r;
+}
+
+/* the two edit boxes: Enter adds the name once (not while a syllable is still being composed), Esc and Tab move on */
+static LRESULT CALLBACK edit_sub(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
+{
+    int *composing = (int *)ref;
+    switch (m) {
+    case WM_IME_STARTCOMPOSITION: *composing = 1; break;
+    case WM_IME_ENDCOMPOSITION: { LRESULT r = DefSubclassProc(h, m, wp, lp); *composing = 0; return r; }
+    case WM_CHAR: if (wp == '\r' || wp == '\n' || wp == 27 || wp == '\t') return 0; break;
+    case WM_KEYDOWN: {
+        unsigned vk = (unsigned)wp;
+        int mods = app_mods();
+        if (vk == VK_PROCESSKEY) break;
+        if (vk == VK_RETURN && !*composing) { name_add_from_boxes(); return 0; }
+        if (vk == VK_ESCAPE && !*composing) { app_set_focus(pp.hwnd); return 0; }
+        if (vk == VK_TAB) { HWND to = h == pp.e_name && !(mods & KM_SHIFT) ? pp.e_latin : h == pp.e_latin && (mods & KM_SHIFT) ? pp.e_name : pp.hwnd; app_set_focus(to); if (to != pp.hwnd) SendMessageW(to, EM_SETSEL, 0, -1); return 0; }
+        if (cmd_key(vk, mods, 1)) return 0;
+        break;
+    }
+    case WM_SYSKEYDOWN: if (cmd_key((unsigned)wp, app_mods() | KM_ALT, 1)) return 0; break;
+    case WM_PAINT: case WM_PRINTCLIENT: case WM_PRINT: {
+        LRESULT r = DefSubclassProc(h, m, wp, lp);
+        if (GetWindowTextLengthW(h) == 0 && app_focus_hwnd() != h) {
+            const wchar_t *cue = h == pp.e_name ? rs(R_NAME_HINT) : rs(R_LATIN_HINT);
+            HDC dc = m == WM_PAINT ? GetDC(h) : (HDC)wp;
+            RECT rc;
+            GetClientRect(h, &rc);
+            rc.left += S(5);
+            if (dc) {
+                HGDIOBJ old = SelectObject(dc, frame_font());
+                SetBkMode(dc, TRANSPARENT); SetTextColor(dc, th(TC_TEXT_OFF));
+                DrawTextW(dc, cue, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(dc, old);
+                if (m == WM_PAINT) ReleaseDC(h, dc);
+            }
+        }
+        return r;
+    }
+    case WM_NCDESTROY: RemoveWindowSubclass(h, edit_sub, id); break;
+    default: break;
+    }
+    return DefSubclassProc(h, m, wp, lp);
+}
+
+static int g_comp[2];
+
+HWND pii_create(HWND parent, int dpi)
+{
+    WNDCLASSEXW wc;
+    char v[16];
+    pp.dpi = dpi;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = panel_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    wc.lpszClassName = PANEL_CLASS;
+    RegisterClassExW(&wc);
+    pp.hwnd = CreateWindowExW(0, PANEL_CLASS, L"", WS_CHILD | WS_VSCROLL | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, S(320), 100, parent, NULL, wc.hInstance, NULL);
+    if (!pp.hwnd) return NULL;
+    ImmAssociateContextEx(pp.hwnd, NULL, 0);                                  // design 6.5: letter keys work in Hangul mode
+    pp.e_name = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 0, 0, 10, 10, pp.hwnd, NULL, wc.hInstance, NULL);
+    pp.e_latin = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 0, 0, 10, 10, pp.hwnd, NULL, wc.hInstance, NULL);
+    { HWND e[2] = {pp.e_name, pp.e_latin}; int i; for (i = 0; i < 2; i++) { SendMessageW(e[i], WM_SETFONT, (WPARAM)frame_font(), TRUE); SendMessageW(e[i], EM_SETLIMITTEXT, 60, 0); SendMessageW(e[i], EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(S(4), S(4))); SetWindowSubclass(e[i], edit_sub, (UINT_PTR)(i + 1), (DWORD_PTR)&g_comp[i]); } }
+    settings_value("RrnMask", v, sizeof v);
+    pp.rrn_mask = !strcmp(v, "back7") ? MK_RRN_BACK7 : !strcmp(v, "full") ? MK_RRN_FULL : MK_RRN_BACK6;
+    pp.rep = settings_num("PhoneRepresentative");
+    settings_value("NamePropagate", v, sizeof v);
+    pp.propagate = strcmp(v, "0") != 0;
+    return pp.hwnd;
+}
+
+HWND pii_hwnd(void) { return pp.hwnd; }
+int pii_visible(void) { return pp.visible; }
+int pii_width(void) { return pp.visible ? S(320) : 0; }
+void pii_move(int x, int y, int w, int h) { if (pp.hwnd) MoveWindow(pp.hwnd, x, y, w, h, TRUE); }
+
+void pii_set_dpi(int dpi)
+{
+    pp.dpi = dpi;
+    pp.where_dirty = 1;                                                                               /* the label widths are in pixels of this DPI */
+    if (pp.e_name) { SendMessageW(pp.e_name, WM_SETFONT, (WPARAM)frame_font(), TRUE); SendMessageW(pp.e_latin, WM_SETFONT, (WPARAM)frame_font(), TRUE); }
+    if (pp.visible) refresh();                              /* WP-3.3 (B17): a panel nobody sees is laid out when it is shown (pii_show calls refresh), not in the handler of the DPI change: it cost 5 to 8 ms there */
+}
+
+void pii_show(int on)
+{
+    if (on == pp.visible || !pp.hwnd) return;
+    pp.visible = on;
+    ShowWindow(pp.hwnd, on ? SW_SHOWNA : SW_HIDE);
+    frame_relayout();
+    if (on) { refresh(); app_set_focus(pp.hwnd); }
+    else { app_set_focus(canvas_hwnd()); canvas_invalidate(); frame_status_changed(); }
+}
+
+void pii_doc_loading(void)
+{
+    if (pp.scanning && pp.prog) pp.prog->abort = 1;
+    pp.scanning = 0;
+    hits_free(pp.h, pp.nh);
+    free(pp.scanned); free(pp.unrel); free(pp.picture);
+    pp.h = NULL; pp.nh = 0; pp.scanned = pp.unrel = pp.picture = NULL; pp.n_scanned = pp.n_unrel = pp.n_picture = 0;
+    index_rebuild();                                                                                  /* (no hits: the index is emptied) */
+    cn.valid = 0;
+    pp.have_scan = 0; pp.nwarn = 0; pp.cur = -1; pp.scroll = 0; pp.all_sel = 0; pp.propagated_names = 0;
+    free(pp.ocr_pages); pp.ocr_pages = NULL; pp.n_ocr_pages = 0; pp.ocr_busy = 0; ++pp.ocr_serial;                    /* WP-2.5: the OCR index belongs to the document as it was */
+    pp.status[0] = 0;
+    ++pp.serial;
+    if (pp.visible) pii_show(0);
+    rebuild_rows();
+}
+
+/* ------------------------------------------------------------------ the self-test's hands and the state file */
+
+int pii_row_point(int row, int *x, int *y)
+{
+    if (!pp.visible || row < 0 || row >= pp.nrows) return 0;
+    layout_ensure();
+    ensure_visible(row);
+    update_bar();
+    *x = S(36) + (pp.rows[row].kind == PR_HIT && is_child(&pp.h[pp.rows[row].idx]) ? S(16) : 0);        // the middle of the row's check box
+    *y = pp.list.top + pp.rows[row].y - pp.scroll + pp.rows[row].h / 2;
+    return 1;
+}
+
+int pii_button_point(const char *which, int *x, int *y)
+{
+    int c = !strcmp(which, "find") ? C_FIND : !strcmp(which, "apply") ? C_APPLY : !strcmp(which, "area") ? C_AREA : !strcmp(which, "ocr") ? C_OCR : !strcmp(which, "plus") ? C_PLUS : !strcmp(which, "close") ? C_CLOSE :
+            !strcmp(which, "t_name") ? C_T_NAME : !strcmp(which, "t_rrn") ? C_T_RRN : !strcmp(which, "t_phone") ? C_T_PHONE : !strcmp(which, "rrn6") ? C_RRN6 :
+            !strcmp(which, "rrn7") ? C_RRN7 : !strcmp(which, "rrnf") ? C_RRNF : !strcmp(which, "rep") ? C_REP : -1;
+    if (c < 0 || !pp.visible) return 0;
+    layout_ensure();
+    *x = (pp.c[c].left + pp.c[c].right) / 2; *y = (pp.c[c].top + pp.c[c].bottom) / 2;
+    if (c == C_T_NAME || c == C_T_RRN || c == C_T_PHONE || c == C_RRN6 || c == C_RRN7 || c == C_RRNF || c == C_REP) *x = pp.c[c].left + S(6);
+    return pp.c[c].right > pp.c[c].left;
+}
+
+int pii_key_test(const char *what, int arg)
+{
+    if (!strcmp(what, "name_focus")) { HWND e = arg ? pp.e_latin : pp.e_name; app_set_focus(e); SendMessageW(e, EM_SETSEL, 0, -1); return 1; }          /* as Tab does: the text is selected, so typing replaces a pre-filled spelling */
+    if (!strcmp(what, "list_focus")) { app_set_focus(pp.hwnd); return 1; }
+    if (!strcmp(what, "collapse")) { if (arg >= 0 && arg < G__COUNT) { pp.collapsed[arg] = 0; refresh(); } return 1; }
+    return 0;
+}
+
+void pii_dump(mk_json_out *j)
+{
+    int i, g, nm, shown = 0;
+    char *u;
+    const RMark *mk = red_marks(&nm);
+    static const char *const gk[G__COUNT] = {"rrn", "phone", "name", "maybe", "other", "nonpage", "manual"};
+    mk_json_begin_object(j);
+    mk_json_kbool(j, "visible", pp.visible);
+    mk_json_kbool(j, "scanning", pp.scanning);
+    mk_json_kbool(j, "have_scan", pp.have_scan);
+    mk_json_kstr(j, "status", pp.status);
+    mk_json_kint(j, "width", pii_width());
+    mk_json_kint(j, "hits", pp.nh);
+    mk_json_kint(j, "selected", pii_selected());
+    mk_json_key(j, "handlers");                                                       /* WP-4.9 (R21): the panel's own handler times on the UI thread, and the work a paint does */
+    mk_json_begin_object(j);
+    mk_json_kint(j, "n", hp.n); mk_json_knum(j, "worst_ms", hp.worst_ms); mk_json_kint(j, "worst_msg", (long long)hp.worst_msg);
+    mk_json_knum(j, "paint_worst_ms", hp.paint_ms); mk_json_knum(j, "click_worst_ms", hp.click_ms); mk_json_knum(j, "key_worst_ms", hp.key_ms); mk_json_knum(j, "answer_worst_ms", hp.app_ms);
+    mk_json_kint(j, "paints", hp.paints); mk_json_kint(j, "layouts_in_paint", hp.layouts_in_paint); mk_json_kint(j, "stale_layouts", hp.stale_layouts); mk_json_kint(j, "recounts_in_paint", hp.counts_in_paint);
+    mk_json_end_object(j);
+    mk_json_kint(j, "propagated_names", pp.propagated_names);
+    mk_json_knum(j, "scan_ms", pp.scan_ms);
+    mk_json_kbool(j, "apply_enabled", red_en_apply());
+    mk_json_kint(j, "cursor_row", pp.cur);
+    mk_json_kint(j, "list_top", pp.list.top); mk_json_kint(j, "list_bottom", pp.list.bottom); mk_json_kint(j, "total_h", pp.total_h); mk_json_kint(j, "client_h", pp.ch); mk_json_kint(j, "client_w", pp.cw);
+    mk_json_kbool(j, "all_selected", pp.all_sel);
+    mk_json_kint(j, "scroll", pp.scroll);
+    mk_json_kint(j, "rrn_mask", pp.rrn_mask);
+    mk_json_kbool(j, "representative", pp.rep);
+    mk_json_kbool(j, "type_name", pp.t_name); mk_json_kbool(j, "type_rrn", pp.t_rrn); mk_json_kbool(j, "type_phone", pp.t_phone);
+    mk_json_kbool(j, "has_focus", app_focus_hwnd() == pp.hwnd);
+    mk_json_kstr(j, "focus_edit", app_focus_hwnd() == pp.e_name ? "name" : app_focus_hwnd() == pp.e_latin ? "latin" : "");
+    mk_json_kint(j, "name_count", pp.nnames);
+    mk_json_key(j, "names");
+    mk_json_begin_array(j);
+    for (i = 0; i < pp.nnames; i++) { mk_json_begin_object(j); mk_json_kstr(j, "name", pp.names[i].name); mk_json_kstr(j, "latin", pp.names[i].latin); mk_json_end_object(j); }
+    mk_json_end_array(j);
+    mk_json_key(j, "scanned_pages");
+    mk_json_begin_array(j);
+    for (i = 0; i < pp.n_scanned; i++) mk_json_int(j, pp.scanned[i] + 1);
+    mk_json_end_array(j);
+    mk_json_key(j, "ocr_pages");
+    mk_json_begin_array(j);
+    for (i = 0; i < pp.n_ocr_pages; i++) mk_json_int(j, pp.ocr_pages[i] + 1);
+    mk_json_end_array(j);
+    mk_json_key(j, "picture_pages");                                                  /* WP-2.7 (C50) */
+    mk_json_begin_array(j);
+    for (i = 0; i < pp.n_picture; i++) mk_json_int(j, pp.picture[i] + 1);
+    mk_json_end_array(j);
+    { wchar_t nb[80] = L"", lb[80] = L""; char *un, *ul;                               /* WP-2.7 (C31): what the two boxes hold */
+      if (pp.e_name) GetWindowTextW(pp.e_name, nb, 80);
+      if (pp.e_latin) GetWindowTextW(pp.e_latin, lb, 80);
+      un = app_w_to_utf8(nb); ul = app_w_to_utf8(lb);
+      mk_json_kstr(j, "name_box", un ? un : ""); mk_json_kstr(j, "latin_box", ul ? ul : ""); mk_json_kbool(j, "latin_typed", g_latin_user);
+      free(un); free(ul); }
+    { static const struct { int c; const char *name; } bt[4] = {{C_FIND, "find"}, {C_AREA, "area"}, {C_OCR, "ocr"}, {C_APPLY, "apply"}};            /* WP-2.9c (C82): does the text of each text button fit its rectangle? The find button is
+                                                                                                                                                    * measured with the text it has now and each of the three it can have, so the answer does not depend on the state it is in. */
+      HDC dc = pp.hwnd && pp.visible ? GetDC(pp.hwnd) : NULL;
+      int bad = 0;
+      if (dc) layout();
+      HGDIOBJ old = dc ? SelectObject(dc, frame_font()) : NULL;
+      mk_json_key(j, "buttons");
+      mk_json_begin_array(j);
+      for (i = 0; dc && i < 4; i++) {
+          const RECT *r = &pp.c[bt[i].c];
+          int have = r->right - r->left, need = 0, k;
+          const wchar_t *tx[4];
+          int nt = 1;
+          if (have <= 0) continue;                                          /* no room: the button is left out (a very narrow panel) */
+          tx[0] = btn_text(bt[i].c);                                        /* what is painted now ... */
+          if (bt[i].c == C_FIND) { tx[1] = rs(R_FIND); tx[2] = rs(R_RESCAN); tx[3] = rs(R_SCANNING_BTN); nt = 4; }       /* ... and, for the find button, each of the three texts it can have */
+          for (k = 0; k < nt; k++) { int w = text_w(dc, tx[k], (int)wcslen(tx[k])) + S(8); if (w > need) need = w; }
+          if (need > have) bad++;
+          u = app_w_to_utf8(btn_text(bt[i].c));
+          mk_json_begin_object(j);
+          mk_json_kstr(j, "id", bt[i].name); mk_json_kstr(j, "text", u ? u : ""); mk_json_kint(j, "need", need); mk_json_kint(j, "have", have);
+          mk_json_end_object(j);
+          free(u);
+      }
+      mk_json_end_array(j);
+      mk_json_kint(j, "buttons_clipped", bad);
+      if (dc) { SelectObject(dc, old); ReleaseDC(pp.hwnd, dc); } }
+    { HDC dc = pp.hwnd && pp.visible ? GetDC(pp.hwnd) : NULL;                                         /* WP-2.9c (C83): every location label that is not "p. N" fits the column that is drawn for it */
+      HGDIOBJ old = dc ? SelectObject(dc, frame_font()) : NULL;
+      int bad = 0, k, labels = 0;
+      for (k = 0; dc && k < pp.nh; k++) {
+          wchar_t b[200];
+          if (pp.h[k].loc == MK_LOC_PAGE) continue;
+          row_label(&pp.h[k], b, 200);
+          labels++;
+          if (text_w(dc, b, (int)wcslen(b)) > pp.where_w) bad++;
+      }
+      mk_json_kint(j, "where_w", pp.where_w); mk_json_kint(j, "where_labels", labels); mk_json_kint(j, "where_clipped", bad);
+      if (dc) { SelectObject(dc, old); ReleaseDC(pp.hwnd, dc); } }
+    mk_json_kbool(j, "ocr_busy", pp.ocr_busy);
+    mk_json_kbool(j, "ocr_enabled", ocr_enabled());
+    mk_json_key(j, "unreliable_pages");
+    mk_json_begin_array(j);
+    for (i = 0; i < pp.n_unrel; i++) mk_json_int(j, pp.unrel[i] + 1);
+    mk_json_end_array(j);
+    mk_json_key(j, "warnings");
+    mk_json_begin_array(j);
+    for (i = 0; i < pp.nwarn; i++) { u = app_w_to_utf8(pp.warn[i].text); mk_json_begin_object(j); mk_json_kstr(j, "code", pp.warn[i].code); mk_json_kstr(j, "text", u ? u : ""); mk_json_kint(j, "page", pp.warn[i].page); mk_json_end_object(j); free(u); }
+    mk_json_end_array(j);
+    mk_json_key(j, "groups");
+    mk_json_begin_array(j);
+    for (g = 0; g < G__COUNT; g++) {
+        int sel, n = group_counts(g, &sel);
+        wchar_t cnt[80];
+        count_text(cnt, 80, n, sel);
+        u = app_w_to_utf8(cnt);
+        mk_json_begin_object(j);
+        mk_json_kstr(j, "key", gk[g]);
+        mk_json_kint(j, "total", n); mk_json_kint(j, "selected", sel);
+        mk_json_kbool(j, "collapsed", pp.collapsed[g]);
+        mk_json_kstr(j, "count_text", u ? u : "");
+        mk_json_end_object(j);
+        free(u);
+    }
+    mk_json_end_array(j);
+    mk_json_key(j, "rows");
+    mk_json_begin_array(j);
+    for (i = 0; i < pp.nrows && shown < 400; i++, shown++) {
+        const PRow *pr = &pp.rows[i];
+        mk_json_begin_object(j);
+        mk_json_kstr(j, "kind", pr->kind == PR_GROUP ? "group" : pr->kind == PR_CHIPS ? "chips" : pr->kind == PR_HIT ? "hit" : pr->kind == PR_MARK ? "mark" : "warn");
+        mk_json_kint(j, "y", pr->y);
+        if (pr->g >= 0) mk_json_kstr(j, "group", gk[pr->g]);
+        if (pr->kind == PR_WARN) { u = app_w_to_utf8(pp.warn[pr->idx].text); mk_json_kstr(j, "code", pp.warn[pr->idx].code); mk_json_kstr(j, "text", u ? u : ""); mk_json_kint(j, "page", pp.warn[pr->idx].page); free(u); }
+        if (pr->kind == PR_GROUP) { int sel, n = group_counts(pr->g, &sel); mk_json_kint(j, "total", n); mk_json_kint(j, "selected", sel); }
+        if (pr->kind == PR_HIT) {
+            const RHit *h = &pp.h[pr->idx];
+            mk_json_kint(j, "id", h->id); mk_json_kint(j, "from", h->from);
+            mk_json_kstr(j, "type", mk_pii_type_name((mk_pii_type)h->type));
+            mk_json_kstr(j, "subtype", mk_pii_subtype_name((mk_pii_type)h->type, h->subtype));
+            mk_json_kint(j, "page", h->page + 1);
+            mk_json_kstr(j, "text", h->text ? h->text : "");
+            mk_json_kstr(j, "norm", h->norm ? h->norm : "");
+            mk_json_kstr(j, "where", h->where ? h->where : "");
+            mk_json_kstr(j, "confidence", mk_pii_conf_name((mk_conf)h->conf));
+            mk_json_kbool(j, "checked", h->checked);
+            mk_json_kbool(j, "child", is_child(h));
+            mk_json_kint(j, "nq", h->nq); mk_json_kint(j, "nm", h->nm);
+            if (h->loc == MK_LOC_PAGE && h->nq > 0) {                                  /* what is drawn on the page (the mask when there is one), in page points: a test compares it with PyMuPDF's own boxes */
+                float x0, y0, x1, y1;
+                rd_hit_box(h, &x0, &y0, &x1, &y1);
+                mk_json_key(j, "box");
+                mk_json_begin_array(j); mk_json_num(j, x0); mk_json_num(j, y0); mk_json_num(j, x1); mk_json_num(j, y1); mk_json_end_array(j);
+            }
+            if (h->ctx) mk_json_kstr(j, "context", h->ctx);
+            { const wchar_t *b = badge_of(h); if (b) { u = app_w_to_utf8(b); mk_json_kstr(j, "badge", u ? u : ""); free(u); } }
+        }
+        if (pr->kind == PR_MARK && pr->idx < nm) { mk_json_kint(j, "mark", mk[pr->idx].id); mk_json_kbool(j, "checked", mk[pr->idx].checked); mk_json_kbool(j, "raster", mk[pr->idx].raster); mk_json_kint(j, "page", mk[pr->idx].page + 1); }
+        mk_json_end_object(j);
+    }
+    mk_json_end_array(j);
+    mk_json_end_object(j);
+}

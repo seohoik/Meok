@@ -1,0 +1,17 @@
+# ko_surnames.txt: Korean surnames for the name layers (design 5.3.3, WP-1.5).
+# Format: sections [single] and [compound]; white space separates entries; '#' starts a comment.
+# Source: see SOURCES.md. Compiled, not downloaded: the commonest surnames of the Statistics Korea (KOSIS) 2015 census table
+# "성씨 및 본관", written from memory and NOT compared with the table. Rare surnames are left out on purpose: a longer list only
+# adds false positives to layers (b) and (c). Regenerate the C tables with: python3 tools/gen_tables.py
+[single]
+가 갈 감 강 경 계 고 공 곽 구 국 권 금 기 길 김
+나 남 노 단 도 두 라 류 마 맹 명 모 목 문 민
+박 반 방 배 백 범 변 복 봉 부 빈
+사 상 서 석 선 설 성 소 손 송 승 시 신 심
+아 안 양 어 엄 여 연 염 예 오 옥 왕 용 우 원 위 유 육 윤 은 음 이 인 임
+장 전 정 제 조 좌 주 지 진
+차 채 천 초 최 추
+탁 태 판 팽 편 표 피
+하 한 함 허 현 형 호 홍 화 황
+[compound]
+남궁 황보 제갈 선우 사공 서문 독고 동방

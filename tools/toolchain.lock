@@ -1,0 +1,22 @@
+# Meok toolchain lock (design 7.2, 7.6). Every download is pinned by SHA-256.
+# Format, whitespace separated:  key  sha256  filename  url
+# key "conda:<name>" entries are conda-forge packages installed together into the private prefix
+# by micromamba from these verified local files (no solver, no repodata trust).
+# Hashes were computed on 2026-12-18 from downloads of exactly these URLs; no upstream publishes
+# checksums for llvm-mingw, MuPDF or NSIS, so first-use hashing is the trust root (recorded in docs/build-notes.md).
+# pip packages for the test oracles (pdfminer.six, pikepdf) are deliberately not pinned (design 7.2 step 3, [U]).
+
+llvm-mingw   7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be  llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz  https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz
+mupdf-src    4052527c5064dc15033f8c2d842665afd409be520c9f52945ef703e5dec9d3ea  mupdf-1.28.7-source.tar.gz                           https://mupdf.com/downloads/archive/mupdf-1.28.7-source.tar.gz
+nsis         c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1  nsis-3.11.zip                                        https://sourceforge.net/projects/nsis/files/NSIS%203/3.11/nsis-3.11.zip/download
+micromamba   9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b  micromamba-2.10.0-0.tar.bz2                          https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-0.tar.bz2
+# WP-4.1: 7-Zip 26.06 (conda-forge `7zip`, Igor Pavlov, the official Linux build), the tests' reader of the files inside the NSIS installer. Read-only download on 2026-12-21; its own prefix (prefix-7z), so that
+# the prefix of make and ninja is never recreated under other builds. The conda-forge package `p7zip` is 16.02 (2016): 7zip is its successor and reads NSIS 3 (Unicode, solid LZMA).
+sevenzip     baf9d45d66158ece85bf23c7043e62456d49270e095ec324c1029f74e8d16b4f  7zip-26.06-h4dbf13b_0.conda                          https://conda.anaconda.org/conda-forge/linux-64/7zip-26.06-h4dbf13b_0.conda
+
+conda:_openmp_mutex  1dd3fffd892081df9726d7eb7e0dea6198962ba775bd88842135a4ddb4deb3c9  _openmp_mutex-4.5-20_gnu.conda       https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
+conda:libgcc         95d27d2942f5fc6e381bfd5e3113476aa67e92a79f74c482685fb423cc114618  libgcc-16.2.0-ha9f2e26_8.conda       https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_8.conda
+conda:libgomp        66aa3729152f1bad108959d3000dd2bdb21115cf0a126a74c8b063acc8af5edd  libgomp-16.2.0-he0feb66_8.conda      https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_8.conda
+conda:libstdcxx      c5b1574a8f1a09ef5bd949726861969e096cd6196e28bb423776156c4dc2a399  libstdcxx-16.2.0-h934c35e_8.conda    https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_8.conda
+conda:make           d6a81e5c142d7be6a992f618097351e7996f81a6295045df3f9b4f498e1066a8  make-4.4.1-h1114479_4.conda          https://conda.anaconda.org/conda-forge/linux-64/make-4.4.1-h1114479_4.conda
+conda:ninja          2b5f2e865122f9fc0637f520a7cb22e16b9727b2db6761ee16cb5e6404412c81  ninja-1.13.2-h171cf75_1.conda        https://conda.anaconda.org/conda-forge/linux-64/ninja-1.13.2-h171cf75_1.conda

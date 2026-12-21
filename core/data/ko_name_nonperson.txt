@@ -1,0 +1,27 @@
+# ko_name_nonperson.txt: CLASSES of words that stand where a name could and are not one (WP-2.3c rework, 2026-12-20; the lead's precision probe: 59 decoys, 5 ticked by the number rule, 1 by the grid rule).
+# They are turned away by the two rules that read a name from its PLACE: a word before a number (name.b.number) and a word under a role (name.b.label_above). They do not touch a label with a colon ("성명: 영광" is a
+# person), a typed name, or the other triggers, so a person who happens to be called 강원 or 남원 is still found there.
+# A class, not single words: the members listed here are the ordinary ones. The structural guards of mk_pii_name.c (name likelihood, syllable count, a room or place ending, 후 before a colon, the second form of
+# the grid) come first and need no list. Written like ko_name_stop.txt: white space separates entries, two to eight syllables; a plus (수원+) also stops the name with 시 군 구 읍 면 리 도 (수원시, 강남구, 경기도).
+# Contact channels (a word for the way a person is reached, written in front of a number):
+문자 문자메시지 메시지 메세지 채팅 카톡 카카오톡 알림톡 쪽지 팩스 메일 이메일 단문 장문 통화 화상 음성 영상 대면 방문 서면 공문 서신
+# Change and status markers ("after the change:", "before:", "as amended"):
+변경 변경전 변경후 정정전 정정후 수정전 수정후 개정 개정전 개정후 기존 현행 종전 전환전 전환후 이관 이관전 이관후 현재 신규
+# Service-desk and facility staff, the posts of a building (a three-syllable word that ends in 원 reads like a name that ends in 원 (지원, 재원): only a list can tell, and a list is never complete):
+상담원 안내원 접수원 경비원 주차원 관리원 운영원 당직원 도우미 소방관 배달원 송달원 조사원 연구원 판매원 검사원 심사원 사무원 정비원 수금원 수납원 배송원 접대원 교환원 조합원 검침원 집배원 청소원 배관원 소독원 운전원 계산원 점검원 급식원 조리원 전기원 배식원 보안원 안전원 관제원 방제원 정수원 송전원 설비원 시설원 상담 상황 경비 경리 전산 기계 시설 방재 방송 서무 장비 자재 조달 종합 중앙
+# Facility and room nouns that have no ending a rule could read (the ending 실 소 점 장 전 of three syllables and more is a structural guard): 
+민원실 상황실 경비실 관리실 방재실 전산실 기계실 시설실 상담실
+# Place names: the provinces, the metropolitan cities, the cities and counties and the districts of Seoul (a plus: the bare name and the name with 시 군 구 읍 면 리 도 are stopped: 강남구, 수원시, 경기도), and the business districts and neighbourhoods that a list of contacts names.
+서울+ 부산+ 대구+ 인천+ 광주+ 대전+ 울산+ 세종+ 제주+ 경기+ 강원+ 충북+ 충남+ 전북+ 전남+ 경북+ 경남+ 충청+ 전라+ 경상+
+종로+ 중구+ 용산+ 성동+ 광진+ 동대문+ 중랑+ 성북+ 강북+ 도봉+ 노원+ 은평+ 서대문+ 마포+ 양천+ 강서+ 구로+ 금천+ 영등포+ 동작+ 관악+ 서초+ 강남+ 송파+ 강동+
+수원+ 성남+ 의정부+ 안양+ 부천+ 광명+ 평택+ 동두천+ 안산+ 고양+ 과천+ 구리+ 남양주+ 오산+ 시흥+ 군포+ 의왕+ 하남+ 용인+ 파주+ 이천+ 안성+ 김포+ 화성+ 양주+ 포천+ 여주+ 연천+ 가평+ 양평+
+춘천+ 원주+ 강릉+ 동해+ 태백+ 속초+ 삼척+ 홍천+ 횡성+ 영월+ 평창+ 정선+ 철원+ 화천+ 양구+ 인제+ 고성+ 양양+
+청주+ 충주+ 제천+ 보은+ 옥천+ 영동+ 증평+ 진천+ 괴산+ 음성+ 단양+
+천안+ 공주+ 보령+ 아산+ 서산+ 논산+ 계룡+ 당진+ 금산+ 부여+ 서천+ 청양+ 홍성+ 예산+ 태안+
+전주+ 군산+ 익산+ 정읍+ 남원+ 김제+ 완주+ 진안+ 무주+ 장수+ 임실+ 순창+ 고창+ 부안+
+목포+ 여수+ 순천+ 나주+ 광양+ 담양+ 곡성+ 구례+ 고흥+ 보성+ 화순+ 장흥+ 강진+ 해남+ 영암+ 무안+ 함평+ 영광+ 장성+ 완도+ 진도+ 신안+
+포항+ 경주+ 김천+ 안동+ 구미+ 영주+ 영천+ 상주+ 문경+ 경산+ 군위+ 의성+ 청송+ 영양+ 영덕+ 청도+ 고령+ 성주+ 칠곡+ 예천+ 봉화+ 울진+ 울릉+
+창원+ 진주+ 통영+ 사천+ 김해+ 밀양+ 거제+ 양산+ 의령+ 함안+ 창녕+ 남해+ 하동+ 산청+ 함양+ 거창+ 합천+ 서귀포+
+판교+ 송도+ 여의도+ 잠실+ 광화문+ 마곡+ 상암+ 신도림+ 성수+ 신림+ 신촌+ 신사+ 도곡+ 반포+ 방배+ 문래+ 목동+ 노량진+ 압구정+ 청담+ 논현+ 역삼+ 삼성+ 대치+ 개포+ 수서+ 가락+ 문정+ 천호+ 연희+ 연남+ 상수+ 합정+ 망원+ 이태원+ 한남+ 서래+ 사당+ 봉천+ 구의+ 건대+ 왕십리+ 청량리+
+# Position words (the direction or the side that a line is about):
+아래 위쪽 아래쪽 앞쪽 뒤쪽 안쪽 우측 좌측 상단 하단 상위 하위 하부 상부

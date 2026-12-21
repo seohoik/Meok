@@ -1,0 +1,1232 @@
+/* redact_ui.c: marks, the apply flow and the commands of the redaction screen (design 5.4, 5.5, 6.2, 6.4, 6.7; WP-1.16).
+ *
+ * A mark is the person's own: an area dragged with the rectangle tool (Shift+X), the selected text (the mini-bar's 가림, X) or a whole page to become a
+ * picture (5.4.6). Marks and the hits of the review panel are UI state only; nothing touches the document until [적용]. A rectangle is snapped to whole
+ * glyphs on the doc thread when it is released (mk_redact_snap), and the canvas then shows the snapped shape (5.4.1); the core snaps again when it applies.
+ *
+ * Apply is: the confirmation of 6.7 (counts per type, the sanitise profile, the new file's name), then ONE job on the doc thread that runs the
+ * redaction and the sanitise step inside one journal operation ("redact", one Ctrl+Z), reporting progress through a shared mk_progress, then the save
+ * under the new name with the verifier's plan attached (verify_dlg.c, annot_ui.c's save job). The plan is the one mk_redact_apply_ex returns; this file adds
+ * the hits the person left unchecked as "kept by choice" (mk_verify_plan_add_kept). A redacted document is never saved over its original unless the person
+ * ticks the box in the confirmation; Ctrl+S after an apply goes to the new name (design 4.6). When the verifier refuses the save, the result dialog's
+ * "mark all remaining" asks for the places that still hold a confirmed string (a find job), marks them (or the whole page as a picture when it cannot find
+ * the string) and applies again on the same, extended plan. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#include "red_ui.h"
+#include "annot_ui.h"
+#include "dialogs.h"
+#include "history.h"
+
+#define MAX_MARKS 400
+
+enum { PF_SHARE = 0, PF_FULL, PF_HITS };
+
+typedef struct {
+    unsigned doc;
+    int      n, nt, profile, dpi;
+    mk_mark *m;
+    char   **expect;
+    mk_np_target *t;
+    mk_progress *prog;
+    int      san_only, delay;
+    struct { int page, n; mk_quad *q; char *where, *norm; } *kept;      /* the hits the person left unchecked: the verifier counts them as kept by choice (5.6) */
+    int      nk;
+} ApplyArg;
+
+typedef struct { unsigned doc; int id, page; mk_rect r; } SnapArg;
+typedef struct { unsigned doc; int pages[64], ocr[64], np, nex, nkq; char **ex; int *kpage; mk_quad *kq; } FixArg;
+typedef struct { unsigned doc; int page; char text[200]; } LeakArg;
+
+static struct {
+    RMark   *m;
+    int      n, cap, next_id, sel;
+    int      tool, drag, drag_page, taken;
+    float    d0x, d0y, d1x, d1y;
+    int      applying, san_only, redacted_unsaved, apply_ok, apply_fail;
+    mk_progress *prog;
+    wchar_t  target[1040];
+    int      overwrite, report, profile;
+    double   apply_ms;
+    int      warn_count;
+    char     warn_codes[8][40];
+    char     last_apply[200];
+    int      confirm_counts[8];
+    int      snaps, snap_overflow, test_hold_save, test_delay;
+    int      over_asked, test_over_yes;                  /* WP-4.8 (C152): how often the "overwrite the original" question was put (Save As, the organiser), and a script's answer to it */
+    char   **expect;                                      /* the strings of the first apply of an unsaved redaction, kept so that "mark all remaining" can look for them again */
+    int      nexpect, nkq, *kpage;
+    mk_quad *kq;                                          /* the quads of the hits left unchecked (the page of each in kpage) */
+    int      fixes, fix_marks, layer_words;
+    mk_quad *dq;                                          /* WP-2.7 (C31): the glyph boxes the rectangle being dragged would take, shown while it is dragged */
+    int      dnq, drag_busy, drag_requests, drag_answers;
+    float    dr[4];                                       /* the rectangle of the last request, in page points */
+} rd;
+/* C105 (WP-3.2): zero-initialised, so the state is in .bss and not 'in the file'; its non-zero start values are set by redact_ui_init_state(), the first thing mk_app_main_utf8 does. */
+void redact_ui_init_state(void) { rd.sel = -1; rd.next_id = 1; }
+
+/* ------------------------------------------------------------------ strings and small helpers */
+
+static const wchar_t *const k_ko[R__COUNT] = {
+#define X(id, ko, en) [id] = ko,
+    RSTR(X)
+#undef X
+};
+static const wchar_t *const k_en[R__COUNT] = {
+#define X(id, ko, en) [id] = en,
+    RSTR(X)
+#undef X
+};
+const wchar_t *rs(int id) { return id >= 0 && id < R__COUNT ? (ui_is_ko() ? k_ko[id] : k_en[id]) : L""; }
+
+char *rd_dup(const char *s)
+{
+    size_t n = s ? strlen(s) : 0;
+    char *p = (char *)malloc(n + 1);
+    if (p) { if (n) memcpy(p, s, n); p[n] = 0; }
+    return p;
+}
+
+static void quad_of_rect(const float *r, mk_quad *q)
+{
+    q->ulx = r[0]; q->uly = r[1]; q->urx = r[2]; q->ury = r[1]; q->llx = r[0]; q->lly = r[3]; q->lrx = r[2]; q->lry = r[3];
+}
+
+static void mark_bbox(RMark *m)
+{
+    int k;
+    float a, b, c, d;
+    if (m->nq <= 0) return;
+    m->rect[0] = m->rect[1] = 1e30f; m->rect[2] = m->rect[3] = -1e30f;
+    for (k = 0; k < m->nq; k++) { rd_quad_rect(&m->q[k], &a, &b, &c, &d); if (a < m->rect[0]) m->rect[0] = a; if (b < m->rect[1]) m->rect[1] = b; if (c > m->rect[2]) m->rect[2] = c; if (d > m->rect[3]) m->rect[3] = d; }
+}
+
+/* ------------------------------------------------------------------ marks */
+
+const RMark *red_marks(int *n) { *n = rd.n; return rd.m; }
+int red_mark_selected(void) { return rd.sel; }
+int red_mark_count(void) { return pii_selected(); }
+
+static RMark *mark_new(int page)
+{
+    RMark *m;
+    if (rd.n >= MAX_MARKS) return NULL;
+    if (rd.n == rd.cap) {
+        int nc = rd.cap ? rd.cap * 2 : 16;
+        RMark *nm = (RMark *)realloc(rd.m, (size_t)nc * sizeof *nm);
+        if (!nm) return NULL;
+        rd.m = nm; rd.cap = nc;
+    }
+    m = &rd.m[rd.n++];
+    memset(m, 0, sizeof *m);
+    m->id = rd.next_id++; m->page = page; m->checked = 1;
+    return m;
+}
+
+static void marks_clear(void)
+{
+    int i;
+    for (i = 0; i < rd.n; i++) free(rd.m[i].q);
+    free(rd.m);
+    rd.m = NULL; rd.n = rd.cap = 0; rd.sel = -1;
+}
+
+void red_mark_set_checked(int i, int on) { if (i >= 0 && i < rd.n) rd.m[i].checked = on != 0; }
+
+void red_mark_remove(int i)
+{
+    if (i < 0 || i >= rd.n) return;
+    free(rd.m[i].q);
+    memmove(&rd.m[i], &rd.m[i + 1], (size_t)(rd.n - i - 1) * sizeof rd.m[0]);
+    rd.n--;
+    if (rd.sel == i) rd.sel = -1; else if (rd.sel > i) rd.sel--;
+    frame_notice(rs(R_N_UNMARKED));
+    pii_changed();
+}
+
+void red_mark_select(int i, int navigate)
+{
+    if (i < 0 || i >= rd.n) return;
+    rd.sel = i;
+    pii_select_mark(i);
+    if (navigate) {
+        const RMark *m = &rd.m[i];
+        nav_jump(m->page + 1);
+        if (!m->raster) canvas_reveal(m->page, m->rect[0], m->rect[1], m->rect[2], m->rect[3]);
+    }
+    canvas_invalidate();
+}
+
+int red_en_delete(void) { return canvas_state() == 2 && rd.sel >= 0; }
+int red_delete_mark(void) { if (rd.sel < 0) return 0; red_mark_remove(rd.sel); return 1; }
+
+int red_page_marked(int page0)
+{
+    int i, n;
+    const RHit *h = pii_hits(&n);
+    for (i = 0; i < rd.n; i++) if (rd.m[i].page == page0 && rd.m[i].checked) return 1;
+    for (i = 0; i < n; i++) if (h[i].checked && h[i].loc == MK_LOC_PAGE && h[i].page == page0) return 1;
+    return 0;
+}
+
+void red_raster_page(int page0)
+{
+    int i;
+    RMark *m;
+    if (canvas_state() != 2 || page0 < 0 || page0 >= canvas_pages()) return;
+    for (i = 0; i < rd.n; i++) if (rd.m[i].raster && rd.m[i].page == page0) { wchar_t t[160]; _snwprintf(t, 160, rs(R_N_RASTER_OFF), page0 + 1); red_mark_remove(i); frame_notice(t); return; }
+    m = mark_new(page0);
+    if (!m) return;
+    m->raster = 1;
+    {
+        wchar_t t[200];
+        _snwprintf(t, 200, rs(R_N_RASTER), page0 + 1);
+        pii_show(1);
+        pii_changed();
+        frame_notice(t);
+    }
+    canvas_invalidate();
+}
+
+/* the selection mini-bar's 가림 (and X): the selected text becomes a mark */
+static void mark_selection(void)
+{
+    int page0, n;
+    const mk_quad *q;
+    RMark *m;
+    if (!sel_quads(&page0, &q, &n) || n <= 0) { frame_notice(rs(R_N_NOSEL)); return; }
+    m = mark_new(page0);
+    if (!m) return;
+    m->q = (mk_quad *)malloc((size_t)n * sizeof(mk_quad));
+    if (!m->q) { rd.n--; return; }
+    memcpy(m->q, q, (size_t)n * sizeof(mk_quad));
+    m->nq = n; m->snapped = 1; m->from_sel = 1;
+    mark_bbox(m);
+    sel_clear();
+    pii_show(1);
+    pii_changed();
+    frame_notice(rs(R_N_MARKED));
+}
+
+/* ------------------------------------------------------------------ the rectangle tool and the snap job */
+
+static int snap_job(mk_session *s, void *arg)
+{
+    SnapArg *a = (SnapArg *)arg;
+    RMsg *m = (RMsg *)calloc(1, sizeof *m);
+    mk_quad out[256];
+    int n = 0;
+    if (!m) { free(a); return 0; }
+    m->kind = RM_SNAP; m->doc = a->doc; m->id = a->id;
+    if (s && a->doc == dt_job_doc() && mk_redact_snap(s, a->page, a->r, out, 256, &n) == MK_OK && n > 1) {
+        m->q = (mk_quad *)malloc((size_t)(n - 1) * sizeof(mk_quad));
+        if (m->q) { memcpy(m->q, out + 1, (size_t)(n - 1) * sizeof(mk_quad)); m->nq = n - 1; }
+        m->ok = 1;
+    } else if (s && a->doc == dt_job_doc()) m->ok = n >= 1;
+    free(a);
+    if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { free(m->q); free(m); }
+    return 0;
+}
+
+static void drag_request(void);
+
+static void on_snap(RMsg *m)
+{
+    int i;
+    if (m->id == -1) {                                                       /* the glyph boxes of the rectangle that is being dragged (C31): shown at once, the next one asked for when the pointer moved */
+        rd.drag_busy = 0;
+        if (m->doc == frame_doc() && rd.drag) {
+            free(rd.dq);
+            rd.dq = m->q; rd.dnq = m->nq; m->q = NULL;
+            rd.drag_answers++;
+            canvas_invalidate();
+            drag_request();
+        }
+        free(m->q);
+        free(m);
+        return;
+    }
+    if (m->doc == frame_doc()) {
+        for (i = 0; i < rd.n; i++) if (rd.m[i].id == m->id) {
+            if (m->q && m->nq > 0) { free(rd.m[i].q); rd.m[i].q = m->q; rd.m[i].nq = m->nq; m->q = NULL; }
+            rd.m[i].snapped = 1;
+            rd.snaps++;
+            break;
+        }
+        canvas_invalidate();
+        pii_changed();
+    }
+    free(m->q);
+    free(m);
+}
+
+/* While the rectangle is dragged the doc thread snaps it to whole glyphs, one request at a time and only when the pointer has moved by 3 device pixels since the last one, so the boxes that
+ * the mark will really take are on the page before the button is released (design 5.4.1). The answer is RM_SNAP with id -1. */
+static void drag_request(void)
+{
+    SnapArg *a;
+    float x0 = rd.d0x < rd.d1x ? rd.d0x : rd.d1x, x1 = rd.d0x < rd.d1x ? rd.d1x : rd.d0x, y0 = rd.d0y < rd.d1y ? rd.d0y : rd.d1y, y1 = rd.d0y < rd.d1y ? rd.d1y : rd.d0y, pw = 0, ph = 0, sc = canvas_scale();
+    if (!rd.drag || rd.drag_busy) return;
+    if (canvas_page_size(rd.drag_page, &pw, &ph)) { if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > pw) x1 = pw; if (y1 > ph) y1 = ph; }
+    if ((x1 - x0) * sc < 4 || (y1 - y0) * sc < 4) return;
+    if (rd.drag_requests > 0 && fabsf(x0 - rd.dr[0]) * sc < 3 && fabsf(y0 - rd.dr[1]) * sc < 3 && fabsf(x1 - rd.dr[2]) * sc < 3 && fabsf(y1 - rd.dr[3]) * sc < 3) return;
+    a = (SnapArg *)calloc(1, sizeof *a);
+    if (!a) return;
+    a->doc = frame_doc(); a->id = -1; a->page = rd.drag_page; a->r.x0 = x0; a->r.y0 = y0; a->r.x1 = x1; a->r.y1 = y1;
+    rd.dr[0] = x0; rd.dr[1] = y0; rd.dr[2] = x1; rd.dr[3] = y1;
+    rd.drag_busy = 1; rd.drag_requests++;
+    dt_job(snap_job, a);
+}
+
+static void add_area(int page0, float x0, float y0, float x1, float y1)
+{
+    RMark *m;
+    SnapArg *a;
+    float pw = 0, ph = 0, t;
+    if (x0 > x1) { t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { t = y0; y0 = y1; y1 = t; }
+    if (canvas_page_size(page0, &pw, &ph)) { if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > pw) x1 = pw; if (y1 > ph) y1 = ph; }
+    if ((x1 - x0) * canvas_scale() < 4 || (y1 - y0) * canvas_scale() < 4) return;
+    m = mark_new(page0);
+    if (!m) return;
+    m->rect[0] = x0; m->rect[1] = y0; m->rect[2] = x1; m->rect[3] = y1;
+    a = (SnapArg *)calloc(1, sizeof *a);
+    if (a) { a->doc = frame_doc(); a->id = m->id; a->page = page0; a->r.x0 = x0; a->r.y0 = y0; a->r.x1 = x1; a->r.y1 = y1; dt_job(snap_job, a); }
+    rd.sel = rd.n - 1;
+    pii_show(1);
+    pii_changed();
+    pii_select_mark(rd.sel);
+}
+
+static int mark_hit(int page0, float x, float y)
+{
+    int i, k;
+    for (i = rd.n - 1; i >= 0; i--) {
+        const RMark *m = &rd.m[i];
+        if (m->page != page0 || m->raster) continue;
+        if (x >= m->rect[0] - 2 && x <= m->rect[2] + 2 && y >= m->rect[1] - 2 && y <= m->rect[3] + 2) return i;
+        for (k = 0; k < m->nq; k++) { float a, b, c, d; rd_quad_rect(&m->q[k], &a, &b, &c, &d); if (x >= a && x <= c && y >= b && y <= d) return i; }
+    }
+    return -1;
+}
+
+int red_mouse(UINT msg, WPARAM wp, LPARAM lp)
+{
+    int x = (short)LOWORD(lp), y = (short)HIWORD(lp), pg = 0, inside;
+    float xp = 0, yp = 0;
+    (void)wp;
+    if (canvas_state() != 2) return 0;
+    switch (msg) {
+    case WM_LBUTTONDOWN:
+        inside = canvas_client_to_page(x, y, &pg, &xp, &yp);
+        rd.taken = 0;
+        if (rd.tool) {
+            if (!inside) { rd.taken = 1; return 1; }
+            rd.drag = 1; rd.drag_page = pg; rd.d0x = rd.d1x = xp; rd.d0y = rd.d1y = yp; rd.taken = 1;
+            free(rd.dq); rd.dq = NULL; rd.dnq = 0; rd.drag_requests = rd.drag_answers = 0;
+            if (!st_active()) SetCapture(canvas_hwnd());
+            return 1;
+        }
+        if (inside && (pii_visible() || pii_selected() > 0)) {
+            int h = pii_hit_at(pg, xp, yp), nh, mk;
+            if (h >= 0) { const RHit *hh = pii_hits(&nh); pii_set_checked(h, !hh[h].checked); pii_select_hit(h, 0); pii_changed(); rd.taken = 1; return 1; }
+            mk = mark_hit(pg, xp, yp);
+            if (mk >= 0) { red_mark_select(mk, 0); rd.taken = 1; return 1; }
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+        if (rd.drag) {
+            int ox, oy;
+            float sc = canvas_scale();
+            if (canvas_page_origin(rd.drag_page, &ox, &oy) && sc > 0) { rd.d1x = (float)(x - ox) / sc; rd.d1y = (float)(y - oy) / sc; }
+            drag_request();
+            canvas_invalidate();
+            return 1;
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (rd.drag) {
+            rd.drag = 0;
+            free(rd.dq); rd.dq = NULL; rd.dnq = 0;
+            if (!st_active() && GetCapture() == canvas_hwnd()) ReleaseCapture();
+            add_area(rd.drag_page, rd.d0x, rd.d0y, rd.d1x, rd.d1y);                   // the tool stays armed until Esc, so several areas can be drawn
+            canvas_invalidate();
+            return 1;
+        }
+        if (rd.taken) { rd.taken = 0; return 1; }
+        return 0;
+    case WM_CAPTURECHANGED: rd.drag = 0; return 0;
+    default: return 0;
+    }
+}
+
+HCURSOR red_cursor(void) { return rd.tool ? LoadCursorW(NULL, IDC_CROSS) : NULL; }
+
+int red_esc(void)
+{
+    if (pii_scanning()) { pii_scan_cancel(); return 1; }
+    if (rd.applying && rd.prog) { rd.prog->abort = 1; return 1; }
+    if (vd_open()) { vd_close(); return 1; }
+    if (rd.drag) { rd.drag = 0; free(rd.dq); rd.dq = NULL; rd.dnq = 0; if (!st_active() && GetCapture() == canvas_hwnd()) ReleaseCapture(); canvas_invalidate(); return 1; }
+    if (rd.tool) { rd.tool = 0; frame_notice(rs(R_N_AREA_OFF)); return 1; }
+    if (rd.sel >= 0) { rd.sel = -1; canvas_invalidate(); return 1; }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ painting */
+
+void red_paint_page(HDC dc, int page0, int px, int py, float scale)
+{
+    int i, k;
+    pii_paint_page(dc, page0, px, py, scale);
+    for (i = 0; i < rd.n; i++) {
+        const RMark *m = &rd.m[i];
+        int sel = i == rd.sel;
+        if (m->page != page0) continue;
+        if (m->raster) {
+            float pw = 0, ph = 0;
+            if (canvas_page_size(page0, &pw, &ph) && m->checked) {
+                mk_quad q;
+                float r[4] = {0, 0, pw, ph};
+                RECT t = {px, py, px + (int)(pw * scale), py + (int)(ph * scale)};
+                quad_of_rect(r, &q);
+                ov_quad(dc, &q, px, py, scale, RGB(0xFF, 0x50, 0x50), 45);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, RGB(0x90, 0x10, 0x10));
+                SelectObject(dc, frame_font());
+                DrawTextW(dc, rs(R_M_RASTER_NOTE), -1, &t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            continue;
+        }
+        {
+            int nq = m->snapped && m->nq > 0 ? m->nq : 1;
+            for (k = 0; k < nq; k++) {
+                mk_quad q;
+                RECT r;
+                float x0, y0, x1, y1;
+                if (m->snapped && m->nq > 0) q = m->q[k]; else quad_of_rect(m->rect, &q);
+                rd_quad_rect(&q, &x0, &y0, &x1, &y1);
+                r.left = px + (int)floorf(x0 * scale); r.top = py + (int)floorf(y0 * scale); r.right = px + (int)ceilf(x1 * scale); r.bottom = py + (int)ceilf(y1 * scale);
+                if (m->checked) {
+                    HBRUSH b = CreateSolidBrush(sel ? RGB(0x2A, 0x6F, 0xDB) : RGB(0xD0, 0x20, 0x20));
+                    RECT t = r;
+                    ov_quad(dc, &q, px, py, scale, RGB(0xFF, 0x50, 0x50), 80);
+                    FrameRect(dc, &t, b); InflateRect(&t, -1, -1); FrameRect(dc, &t, b);
+                    DeleteObject(b);
+                } else {
+                    HPEN pen = CreatePen(PS_DASH, 1, RGB(0x70, 0x70, 0x70)), old = (HPEN)SelectObject(dc, pen);
+                    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                    Rectangle(dc, r.left, r.top, r.right, r.bottom);
+                    SelectObject(dc, ob); SelectObject(dc, old); DeleteObject(pen);
+                }
+            }
+            if (m->snapped && m->nq > 0 && !m->from_sel) {            /* the person's rectangle itself, thin, over its snapped glyphs */
+                RECT r = {px + (int)floorf(m->rect[0] * scale), py + (int)floorf(m->rect[1] * scale), px + (int)ceilf(m->rect[2] * scale), py + (int)ceilf(m->rect[3] * scale)};
+                HPEN pen = CreatePen(PS_DOT, 1, RGB(0xD0, 0x20, 0x20)), old = (HPEN)SelectObject(dc, pen);
+                HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                Rectangle(dc, r.left, r.top, r.right, r.bottom);
+                SelectObject(dc, ob); SelectObject(dc, old); DeleteObject(pen);
+            }
+        }
+    }
+    if (rd.drag && rd.drag_page == page0 && rd.dq && rd.dnq > 0) {                    /* C31: the glyph boxes the rectangle snaps to, while it is dragged */
+        for (k = 0; k < rd.dnq; k++) ov_quad(dc, &rd.dq[k], px, py, scale, RGB(0xFF, 0x50, 0x50), 70);
+    }
+    if (rd.drag && rd.drag_page == page0) {
+        float x0 = rd.d0x < rd.d1x ? rd.d0x : rd.d1x, x1 = rd.d0x < rd.d1x ? rd.d1x : rd.d0x, y0 = rd.d0y < rd.d1y ? rd.d0y : rd.d1y, y1 = rd.d0y < rd.d1y ? rd.d1y : rd.d0y;
+        RECT r = {px + (int)(x0 * scale), py + (int)(y0 * scale), px + (int)(x1 * scale), py + (int)(y1 * scale)};
+        HPEN pen = CreatePen(PS_DASH, 1, RGB(0xD0, 0x20, 0x20)), old = (HPEN)SelectObject(dc, pen);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        SetBkMode(dc, TRANSPARENT);
+        Rectangle(dc, r.left, r.top, r.right, r.bottom);
+        SelectObject(dc, ob); SelectObject(dc, old); DeleteObject(pen);
+    }
+}
+
+/* ------------------------------------------------------------------ the status bar */
+
+const wchar_t *red_status_text(void)
+{
+    static wchar_t t[240];
+    int n = pii_selected();
+    const wchar_t *last = vd_last_word();
+    t[0] = 0;
+    if (n > 0 && canvas_state() == 2) _snwprintf(t, 240, rs(R_ST_MARKS), n);
+    if (last && last[0]) { size_t l = wcslen(t); _snwprintf(t + l, 240 - l, L"%ls%ls", l ? L"  ·  " : L"", last); }
+    return t;
+}
+
+int red_redacted_unsaved(void) { return rd.redacted_unsaved && canvas_state() == 2; }
+
+/* ------------------------------------------------------------------ apply */
+
+static int apply_job(mk_session *s, void *arg)
+{
+    ApplyArg *a = (ApplyArg *)arg;
+    RMsg *m = (RMsg *)calloc(1, sizeof *m);
+    int i;
+    if (!m) { free(a); return 0; }
+    m->kind = RM_APPLY; m->doc = a->doc; m->prog = a->prog;
+    if (!s || a->doc != dt_job_doc()) { snprintf(m->code, sizeof m->code, "STALE"); snprintf(m->msg, sizeof m->msg, "the document changed"); }
+    else {
+        mk_sanitize_opts san;
+        mk_redact_opts ro;
+        mk_json_out red, rep, all;
+        mk_status st;
+        struct mk_verify_plan *plan = a->n > 0 ? red_plan_take() : NULL;      /* the plan of an earlier apply that is still unsaved is extended, so that its strings are still proved */
+        double t0 = app_ms();
+        while (a->delay > 0 && !a->prog->abort) { Sleep(10); a->delay -= 10; }          /* a test makes an apply long enough to cancel */
+        mk_json_init(&red); mk_json_init(&rep); mk_json_init(&all);
+        mk_sanitize_opts_init(&san, a->profile == PF_FULL ? MK_SAN_FULL : a->profile == PF_HITS ? MK_SAN_HITS : MK_SAN_SHARE);
+        san.targets = a->t; san.n_targets = a->nt;
+        memset(&ro, 0, sizeof ro);
+        ro.raster_dpi = a->dpi; ro.san = &san; ro.san_report = &rep;
+        struct mk_verify_plan *kp = plan;                                  /* the kept entries must be in a plan before the sweep runs, which leaves what the person unchecked (WP-2.2) */
+        int k, fresh;
+        if (!kp && a->nk > 0) kp = mk_verify_plan_new();
+        fresh = kp != plan;
+        for (k = 0; kp && k < a->nk; k++) mk_verify_plan_add_kept(kp, a->kept[k].page, a->kept[k].q, a->kept[k].n, a->kept[k].where, a->kept[k].norm);
+        if (a->n > 0) { ro.plan_out = &kp; san.plan = kp; }
+        else san.plan = kp;
+        if (a->prog->abort) st = MK_E_CANCELLED;
+        else if (a->n > 0) st = mk_redact_apply_ex(s, a->m, a->n, &ro, &red, a->prog);
+        else st = mk_sanitize(s, &san, &rep);
+        if (a->n > 0 && !(st != MK_OK && fresh)) plan = kp;
+        else if (kp && (a->n == 0 || fresh)) mk_verify_plan_free(kp);        /* a sanitise without marks has no plan to prove (reported as not verified); a failed apply keeps no plan of its own */
+        if (st != MK_OK) {
+            if (plan) red_plan_hold(plan);
+            err_split(a->prog->abort ? "APPLY_CANCELLED: cancelled" : mk_last_error(s), m->code, sizeof m->code, m->msg, sizeof m->msg);
+            if (!strcmp(m->code, "CANCELLED")) snprintf(m->code, sizeof m->code, "APPLY_CANCELLED");
+        } else {
+            m->ok = 1;
+            red_report_sanitise(mk_json_complete(&rep) ? mk_json_cstr(&rep) : NULL);
+            red_plan_hold(plan);                                       /* NULL for a sanitise without marks: that save is reported as not verified */
+            mk_json_begin_object(&all);
+            mk_json_key(&all, "red");
+            if (a->n > 0 && mk_json_complete(&red)) mk_json_raw(&all, mk_json_cstr(&red)); else mk_json_null(&all);
+            mk_json_key(&all, "san");
+            if (mk_json_complete(&rep)) mk_json_raw(&all, mk_json_cstr(&rep)); else mk_json_null(&all);
+            mk_json_end_object(&all);
+            m->json = rd_dup(mk_json_cstr(&all));
+        }
+        m->ms = app_ms() - t0;
+        mk_json_free(&red); mk_json_free(&rep); mk_json_free(&all);
+    }
+    for (i = 0; i < a->n; i++) { free((void *)a->m[i].quads); free(a->expect[i]); }
+    for (i = 0; i < a->nt; i++) { free((void *)a->t[i].where); free((void *)a->t[i].text); free((void *)a->t[i].normalized); }
+    for (i = 0; i < a->nk; i++) { free(a->kept[i].q); free(a->kept[i].where); free(a->kept[i].norm); }
+    free(a->kept);
+    free(a->m); free(a->expect); free(a->t);
+    free(a);
+    if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { free(m->json); if (m->prog) free(m->prog); free(m); }
+    return 0;
+}
+
+static void expect_of(const RHit *h, int rrn_mask, char *out, size_t cap)        /* what the verifier looks for: the digits the mask removes, else the whole value */
+{
+    const char *v = h->norm ? h->norm : (h->text ? h->text : "");
+    size_t n = strlen(v), take = n;
+    if (h->type == MK_PII_RRN && h->subtype != MK_RRN_SUB_MASKED) take = rrn_mask == MK_RRN_BACK6 ? 6 : rrn_mask == MK_RRN_BACK7 ? 7 : n;
+    if (take > n) take = n;
+    snprintf(out, cap, "%s", v + (n - take));
+}
+
+static void keep_free(void)
+{
+    int i;
+    for (i = 0; i < rd.nexpect; i++) free(rd.expect[i]);
+    free(rd.expect); free(rd.kpage); free(rd.kq);
+    rd.expect = NULL; rd.kpage = NULL; rd.kq = NULL; rd.nexpect = rd.nkq = 0;
+}
+
+static int build_and_submit(void)
+{
+    int nh, i, nm = 0, nt = 0, nu = 0, n = 0, rrn_mask, rep, first = !rd.redacted_unsaved;
+    const RHit *h = pii_hits(&nh);
+    ApplyArg *a = (ApplyArg *)calloc(1, sizeof *a);
+    pii_options(&rrn_mask, &rep);
+    if (!a) return 0;
+    for (i = 0; i < nh; i++) {
+        int on_page = h[i].loc == MK_LOC_PAGE && h[i].page >= 0 && h[i].nq > 0;
+        if (rd.san_only && on_page) continue;                        // the sanitise command leaves the pages alone
+        if (h[i].checked) { if (on_page) nm++; else nt++; }
+        else nu++;
+    }
+    if (!rd.san_only) for (i = 0; i < rd.n; i++) if (rd.m[i].checked) nm++;
+    a->m = (mk_mark *)calloc((size_t)(nm > 0 ? nm : 1), sizeof *a->m);
+    a->expect = (char **)calloc((size_t)(nm > 0 ? nm : 1), sizeof(char *));
+    a->t = (mk_np_target *)calloc((size_t)(nt > 0 ? nt : 1), sizeof *a->t);
+    a->kept = calloc((size_t)(nu > 0 ? nu : 1), sizeof *a->kept);
+    if (!a->m || !a->expect || !a->t || !a->kept) { free(a->m); free(a->expect); free(a->t); free(a->kept); free(a); return 0; }
+    if (first) keep_free();                                          // a new redaction: what the fix needs is this one's strings and kept places
+    for (i = 0; i < nh; i++) {
+        if (rd.san_only && h[i].loc == MK_LOC_PAGE && h[i].page >= 0 && h[i].nq > 0) continue;
+        if (!h[i].checked) {                                          // left on purpose: the verifier counts it and does not fail on it
+            int pg = h[i].loc == MK_LOC_PAGE && h[i].page >= 0 && h[i].nq > 0 ? h[i].page : -1;
+            if (pg >= 0 || h[i].loc != MK_LOC_PAGE) {
+                int k = a->nk++;
+                a->kept[k].page = pg;
+                if (pg >= 0) { a->kept[k].n = h[i].nq; a->kept[k].q = (mk_quad *)malloc((size_t)h[i].nq * sizeof(mk_quad)); if (a->kept[k].q) memcpy(a->kept[k].q, h[i].q, (size_t)h[i].nq * sizeof(mk_quad)); else a->nk--; }
+                if (a->nk > k) {
+                    a->kept[k].where = rd_dup(pg >= 0 ? "page" : (h[i].where ? h[i].where : ""));
+                    a->kept[k].norm = rd_dup(h[i].norm && h[i].norm[0] ? h[i].norm : (h[i].text ? h[i].text : ""));
+                    if (pg >= 0 && first) {
+                        mk_quad *nq = (mk_quad *)realloc(rd.kq, (size_t)(rd.nkq + h[i].nq) * sizeof(mk_quad));
+                        int *np = (int *)realloc(rd.kpage, (size_t)(rd.nkq + h[i].nq) * sizeof(int)), k2;
+                        if (nq) rd.kq = nq;
+                        if (np) rd.kpage = np;
+                        if (nq && np) { for (k2 = 0; k2 < h[i].nq; k2++) { rd.kq[rd.nkq] = h[i].q[k2]; rd.kpage[rd.nkq] = pg; rd.nkq++; } }
+                    }
+                }
+            }
+            continue;
+        }
+        if (h[i].loc == MK_LOC_PAGE && h[i].page >= 0 && h[i].nq > 0) {
+            int cnt = h[i].nm > 0 ? h[i].nm : h[i].nq;
+            const mk_quad *src = h[i].nm > 0 ? h[i].m : h[i].q;
+            mk_quad *q = (mk_quad *)malloc((size_t)cnt * sizeof *q);
+            char ex[64];
+            if (!q) continue;
+            memcpy(q, src, (size_t)cnt * sizeof *q);
+            expect_of(&h[i], rrn_mask, ex, sizeof ex);
+            a->expect[n] = rd_dup(ex);
+            a->m[n].page = h[i].page; a->m[n].n_quads = cnt; a->m[n].quads = q; a->m[n].source_hit = h[i].id; a->m[n].vector_mode = MK_VEC_COVERED;
+            a->m[n].expect_gone = a->expect[n];
+            if (first && ex[0]) {
+                int k, dup = 0;
+                for (k = 0; k < rd.nexpect; k++) if (!strcmp(rd.expect[k], ex)) dup = 1;
+                if (!dup) { char **ne = (char **)realloc(rd.expect, (size_t)(rd.nexpect + 1) * sizeof(char *)); if (ne) { rd.expect = ne; rd.expect[rd.nexpect++] = rd_dup(ex); } }
+            }
+            n++;
+        } else {
+            mk_np_target *t = &a->t[a->nt++];
+            t->location = h[i].loc; t->page = h[i].page; t->where = rd_dup(h[i].where); t->text = rd_dup(h[i].text); t->normalized = rd_dup(h[i].norm);
+        }
+    }
+    for (i = 0; i < rd.n && !rd.san_only; i++) {
+        const RMark *m = &rd.m[i];
+        if (!m->checked) continue;
+        a->m[n].page = m->page; a->m[n].source_hit = -1; a->m[n].vector_mode = MK_VEC_COVERED;
+        if (m->raster) a->m[n].rasterise = 1;
+        else if (m->from_sel && m->nq > 0) {
+            mk_quad *q = (mk_quad *)malloc((size_t)m->nq * sizeof *q);
+            if (!q) continue;
+            memcpy(q, m->q, (size_t)m->nq * sizeof *q);
+            a->m[n].n_quads = m->nq; a->m[n].quads = q;
+        } else {
+            mk_quad *q = (mk_quad *)malloc(sizeof *q);
+            if (!q) continue;
+            quad_of_rect(m->rect, q);
+            a->m[n].n_quads = 1; a->m[n].quads = q;
+        }
+        n++;
+    }
+    a->n = n;
+    a->doc = frame_doc();
+    a->profile = rd.profile;
+    a->dpi = settings_num("RasterDpi");
+    a->prog = (mk_progress *)calloc(1, sizeof *a->prog);
+    if (!a->prog) return 0;
+    a->delay = rd.test_delay;
+    rd.prog = a->prog;
+    rd.applying = 1;
+    rd.apply_ok = rd.apply_fail = 0;
+    if (!st_active()) SetTimer(pii_hwnd(), T_PROG, 120, NULL);
+    frame_notice(rs(R_N_APPLYING_SHORT));
+    dt_job(apply_job, a);
+    return 1;
+}
+
+static void warn_summary(const char *json)
+{
+    mk_jv *root;
+    const mk_jv *red, *san, *w;
+    size_t i;
+    int not_found = 0;
+    rd.warn_count = 0;
+    rd.layer_words = 0;
+    if (!json || !(root = mk_json_parse(json, strlen(json), NULL, 0))) return;
+    red = mk_jv_get(root, "red"); san = mk_jv_get(root, "san");
+    w = red ? mk_jv_get(red, "warnings") : NULL;
+    for (i = 0; w && i < mk_jv_size(w); i++) {
+        const mk_jv *e = mk_jv_at(w, i), *c = mk_jv_get(e, "code"), *pg = mk_jv_get(e, "page"), *pgs = mk_jv_get(e, "pages");
+        const char *code = c ? mk_jv_str(c) : NULL;
+        char subj[200] = "", osubj[200] = "";
+        if (!code) continue;
+        if (pg) snprintf(subj, sizeof subj, "%d", (int)mk_jv_num(pg));
+        else if (pgs) { size_t k; for (k = 0; k < mk_jv_size(pgs) && k < 12; k++) { char one[16]; snprintf(one, sizeof one, "%s%d", k ? ", " : "", (int)mk_jv_num(mk_jv_at(pgs, k))); strcat(subj, one); } }
+        if (!strcmp(code, "SCANNED_PAGE")) {                                                    // C59: a scan that was read by text recognition is not told to be marked by hand: the pages are told apart
+            int pgn[16], np = 0, k;
+            if (pg) pgn[np++] = (int)mk_jv_num(pg);
+            else for (k = 0; pgs && k < (int)mk_jv_size(pgs) && np < 16; k++) pgn[np++] = (int)mk_jv_num(mk_jv_at(pgs, (size_t)k));
+            subj[0] = 0;
+            for (k = 0; k < np; k++) {
+                char one[16];
+                char *dst = pii_page_ocr(pgn[k] - 1) ? osubj : subj;
+                snprintf(one, sizeof one, "%s%d", dst[0] ? ", " : "", pgn[k]);
+                strcat(dst, one);
+            }
+        }
+        if (!err_text(code)) continue;                                                         // a code the table has no sentence for is not shown as an error
+        if (subj[0] || strcmp(code, "SCANNED_PAGE")) {
+            err_show(code, "", subj, ERR_STATUS);
+            { wchar_t *su = app_utf8_to_w(subj), t[400]; const wchar_t *fmt = err_text(code); _snwprintf(t, 400, fmt, su ? su : L""); vd_note_warning(0, t); free(su); }
+            if (rd.warn_count < 8) snprintf(rd.warn_codes[rd.warn_count++], 40, "%s", code);
+        }
+        if (osubj[0]) {
+            err_show("SCANNED_PAGE_OCR", "", osubj, ERR_STATUS);
+            { wchar_t *su = app_utf8_to_w(osubj), t[400]; _snwprintf(t, 400, err_text("SCANNED_PAGE_OCR"), su ? su : L""); vd_note_warning(0, t); free(su); }
+            if (rd.warn_count < 8) snprintf(rd.warn_codes[rd.warn_count++], 40, "SCANNED_PAGE_OCR");
+        }
+    }
+    if (red && mk_jv_get(red, "invisible_words") && (int)mk_jv_num(mk_jv_get(red, "invisible_words")) > 0) {          // C53: words of a hidden text layer that a marked area touched were removed whole
+        wchar_t t[300];
+        _snwprintf(t, 300, rs(R_C_PICNOTE), (int)mk_jv_num(mk_jv_get(red, "invisible_words")));
+        vd_note_warning(0, t);
+        rd.layer_words = (int)mk_jv_num(mk_jv_get(red, "invisible_words"));
+    }
+    if (san) {
+        const mk_jv *tg = mk_jv_get(san, "targets"), *nf = tg ? mk_jv_get(tg, "not_found") : NULL;
+        not_found = nf ? (int)mk_jv_num(nf) : 0;
+    }
+    if (not_found > 0) {
+        char subj[24];
+        wchar_t t[400], *su;
+        snprintf(subj, sizeof subj, "%d", not_found);
+        err_show("NONPAGE_NOT_APPLIED", "", subj, ERR_STATUS);
+        su = app_utf8_to_w(subj);
+        _snwprintf(t, 400, err_text("NONPAGE_NOT_APPLIED"), su ? su : L"");
+        vd_note_warning(0, t);
+        free(su);
+        if (rd.warn_count < 8) snprintf(rd.warn_codes[rd.warn_count++], 40, "NONPAGE_NOT_APPLIED");
+    }
+    mk_jv_free(root);
+}
+
+static void on_apply(RMsg *m)
+{
+    wchar_t *tgt = NULL;
+    rd.applying = 0;
+    if (!st_active() && pii_hwnd()) KillTimer(pii_hwnd(), T_PROG);
+    if (m->prog == rd.prog) rd.prog = NULL;
+    free(m->prog);
+    if (m->doc != frame_doc()) { free(m->json); free(m); return; }
+    if (!m->ok) {
+        rd.apply_fail++;
+        snprintf(rd.last_apply, sizeof rd.last_apply, "failed: %s", m->code);
+        err_show(m->code, m->msg, NULL, ERR_STATUS);
+        free(m->json); free(m);
+        return;
+    }
+    rd.apply_ok++;
+    rd.apply_ms = m->ms;
+    snprintf(rd.last_apply, sizeof rd.last_apply, "ok");
+    vd_reset_result();
+    warn_summary(m->json);
+    rd.redacted_unsaved = 1;
+    marks_clear();
+    pii_doc_loading();                                    // the hits belong to the file as it was; the list is empty now
+    annot_sync(-1, -1, 1);                                // the journal now has the "redact" step: Ctrl+Z undoes it until the save
+    frame_notice(rs(R_N_APPLIED));
+    tgt = _wcsdup(rd.target);
+    if (tgt && !rd.test_hold_save) annot_save_to(tgt, rd.overwrite, 0);    // the verifier's plan is attached by annot_ui.c's save job (red_save_plan)
+    free(tgt);
+    free(m->json);
+    free(m);
+}
+
+/* ------------------------------------------------------------------ "mark all remaining": what the verifier named, found again and marked */
+
+static int fix_job(mk_session *s, void *arg)
+{
+    FixArg *a = (FixArg *)arg;
+    RMsg *m = (RMsg *)calloc(1, sizeof *m);
+    int pi, ei, k, cap = 0;
+    if (!m) goto done;
+    m->kind = RM_FIX; m->doc = a->doc;
+    if (s && a->doc == dt_job_doc()) {
+        for (pi = 0; pi < a->np; pi++) {
+            int found = 0, page0 = a->pages[pi] - 1;
+            if (a->ocr[pi]) mk_ocr_page(s, page0, NULL, NULL);               // C54: after the redaction there is no text index of a picture: the module reads it again, and the find below reads what it says (a recognised page is searched through its OCR index)
+            for (ei = 0; ei < a->nex; ei++) {
+                mk_hit *hits = (mk_hit *)calloc(400, sizeof *hits);
+                int nh = 0;
+                if (!hits) continue;
+                if (mk_text_find(s, a->ex[ei], MK_FIND_NO_ALT, page0, hits, 400, &nh, NULL) == MK_OK) {
+                    for (k = 0; k < nh; k++) {
+                        int j, kept = 0;
+                        float cx, cy, x0, y0, x1, y1;
+                        if (hits[k].page != page0 || hits[k].n_quads < 1) continue;
+                        rd_quad_rect(&hits[k].quads[0], &x0, &y0, &x1, &y1);
+                        cx = (x0 + x1) / 2; cy = (y0 + y1) / 2;
+                        for (j = 0; j < a->nkq; j++) {
+                            float kx0, ky0, kx1, ky1;
+                            if (a->kpage[j] != page0) continue;
+                            rd_quad_rect(&a->kq[j], &kx0, &ky0, &kx1, &ky1);
+                            if (cx >= kx0 && cx <= kx1 && cy >= ky0 && cy <= ky1) { kept = 1; break; }       // the person left this one on purpose
+                        }
+                        if (kept) continue;
+                        if (m->nfm == cap) { RMark *nf = (RMark *)realloc(m->fm, (size_t)(cap = cap ? cap * 2 : 8) * sizeof *nf); if (!nf) break; m->fm = nf; }
+                        memset(&m->fm[m->nfm], 0, sizeof m->fm[0]);
+                        m->fm[m->nfm].page = page0;
+                        m->fm[m->nfm].nq = hits[k].n_quads;
+                        m->fm[m->nfm].q = (mk_quad *)malloc((size_t)hits[k].n_quads * sizeof(mk_quad));
+                        if (!m->fm[m->nfm].q) break;
+                        memcpy(m->fm[m->nfm].q, hits[k].quads, (size_t)hits[k].n_quads * sizeof(mk_quad));
+                        m->nfm++; found++;
+                    }
+                }
+                mk_text_hits_free(hits, nh);
+                free(hits);
+            }
+            if (!found) {                                                      // nothing to mark by text (a pattern, a picture, glyphs without a map): the whole page becomes a picture (5.4.6)
+                if (m->nfm == cap) { RMark *nf = (RMark *)realloc(m->fm, (size_t)(cap = cap ? cap * 2 : 8) * sizeof *nf); if (nf) m->fm = nf; }
+                if (m->nfm < cap) { memset(&m->fm[m->nfm], 0, sizeof m->fm[0]); m->fm[m->nfm].page = page0; m->fm[m->nfm].raster = 1; m->nfm++; }
+            }
+        }
+        m->ok = 1;
+    }
+    if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { for (k = 0; k < m->nfm; k++) free(m->fm[k].q); free(m->fm); free(m); }
+done:
+    for (k = 0; k < a->nex; k++) free(a->ex[k]);
+    free(a->ex); free(a->kpage); free(a->kq); free(a);
+    return 0;
+}
+
+void red_fix_pages(const int *pages1, const int *ocr, int n)
+{
+    FixArg *a = (FixArg *)calloc(1, sizeof *a);
+    int i;
+    if (!a) return;
+    a->doc = frame_doc();
+    for (i = 0; i < n && i < 64; i++) { a->ocr[a->np] = ocr ? ocr[i] : 0; a->pages[a->np++] = pages1[i]; }
+    a->ex = (char **)calloc((size_t)(rd.nexpect > 0 ? rd.nexpect : 1), sizeof(char *));
+    for (i = 0; a->ex && i < rd.nexpect; i++) a->ex[a->nex++] = rd_dup(rd.expect[i]);
+    if (rd.nkq > 0) {
+        a->kq = (mk_quad *)malloc((size_t)rd.nkq * sizeof(mk_quad));
+        a->kpage = (int *)malloc((size_t)rd.nkq * sizeof(int));
+        if (a->kq && a->kpage) { memcpy(a->kq, rd.kq, (size_t)rd.nkq * sizeof(mk_quad)); memcpy(a->kpage, rd.kpage, (size_t)rd.nkq * sizeof(int)); a->nkq = rd.nkq; }
+    }
+    rd.fixes++;
+    dt_job(fix_job, a);
+}
+
+static void on_fix(RMsg *m)
+{
+    int i;
+    if (m->doc == frame_doc() && m->ok) {
+        wchar_t t[160];
+        for (i = 0; i < m->nfm; i++) {
+            RMark *k = mark_new(m->fm[i].page);
+            if (!k) break;
+            if (m->fm[i].raster) k->raster = 1;
+            else { k->q = m->fm[i].q; k->nq = m->fm[i].nq; m->fm[i].q = NULL; k->snapped = 1; k->from_sel = 1; mark_bbox(k); }
+            rd.fix_marks++;
+        }
+        _snwprintf(t, 160, rs(R_V_MARKED_N), m->nfm);
+        frame_notice(t);
+        pii_changed();
+        if (m->nfm > 0 && !rd.applying) red_reapply();                         // the same apply again, with the marks that were just made
+    }
+    for (i = 0; i < m->nfm; i++) free(m->fm[i].q);
+    free(m->fm);
+    free(m);
+}
+
+void red_on_msg(RMsg *m)
+{
+    dt_result_handled();
+    switch (m->kind) {
+    case RM_SCAN: pii_on_scan(m); break;
+    case RM_APPLY: on_apply(m); break;
+    case RM_SNAP: on_snap(m); break;
+    case RM_FIX: on_fix(m); break;
+    case RM_SAVE:
+        if (m->ok) { rd.redacted_unsaved = 0; keep_free(); }
+        vd_on_save(m);
+        break;
+    default: free(m); break;
+    }
+}
+
+void red_confirm_done(const wchar_t *target, int profile, int report, int overwrite)
+{
+    wchar_t *dir = _wcsdup(frame_path()), *sl;
+    sl = dir ? wcsrchr(dir, L'\\') : NULL;
+    if (sl) *sl = 0;
+    if (overwrite) _snwprintf(rd.target, 1040, L"%ls", frame_path());
+    else _snwprintf(rd.target, 1040, L"%ls\\%ls", dir && sl ? dir : L".", target);
+    free(dir);
+    rd.overwrite = overwrite; rd.report = report; rd.profile = profile;
+    { char *in = app_w_to_utf8(frame_path()); red_report_request(report, in); free(in); }
+    if (!build_and_submit()) frame_notice(rs(R_V_NOMARKS));
+}
+
+static void free_name(wchar_t *out, size_t n)
+{
+    wchar_t base[600], *dot, dir[1040], *sl;
+    int k;
+    _snwprintf(dir, 1040, L"%ls", frame_path());
+    sl = wcsrchr(dir, L'\\');
+    _snwprintf(base, 600, L"%ls", sl ? sl + 1 : dir);
+    dot = wcsrchr(base, L'.');
+    if (dot) *dot = 0;
+    for (k = 1; k < 100; k++) {
+        wchar_t cand[1100];
+        if (k == 1) _snwprintf(out, n, L"%ls%ls.pdf", base, rs(R_SFX_REDACTED)); else _snwprintf(out, n, L"%ls%ls(%d).pdf", base, rs(R_SFX_REDACTED), k);       /* WP-2.9c (C83): _가림 or _redacted */
+        _snwprintf(cand, 1100, L"%.*ls\\%ls", sl ? (int)(sl - dir) : 1, sl ? dir : L".", out);
+        if (GetFileAttributesW(cand) == INVALID_FILE_ATTRIBUTES) break;
+    }
+}
+
+static void count_checked(int c[8], wchar_t *pages_scan, size_t pn)
+{
+    int i, n;
+    const RHit *h = pii_hits(&n);
+    memset(c, 0, 8 * sizeof(int));
+    for (i = 0; i < n; i++) {
+        if (!h[i].checked) continue;
+        if (h[i].loc != MK_LOC_PAGE || h[i].page < 0 || h[i].nq == 0) c[4]++;
+        else if (h[i].type == MK_PII_RRN) c[0]++;
+        else if (h[i].type == MK_PII_PHONE) c[1]++;
+        else if (h[i].type == MK_PII_NAME) c[2]++;
+        else c[3]++;
+    }
+    for (i = 0; i < rd.n; i++) if (rd.m[i].checked) { if (rd.m[i].raster) c[6]++; else c[5]++; }
+    pages_scan[0] = 0;
+    for (i = 0; i < canvas_pages() && wcslen(pages_scan) + 8 < pn; i++) if (pii_page_is_scan(i)) { wchar_t one[16]; _snwprintf(one, 16, L"%ls%d", pages_scan[0] ? L", " : L"", i + 1); wcscat(pages_scan, one); }
+}
+
+/* What the confirmation says about pictures (C59, C50, C53): the scanned pages that nobody has read yet (mark by hand), the scanned pages that text recognition has read (check the
+ * marks), the mostly-picture pages that have some real text, whether a checked item or mark lies on any of them (a mask on a picture may cover a little more than the number), and
+ * whether an area the person drew lies on a scanned page (the hidden text layer there loses whole words). */
+static void picture_lists(wchar_t plain[120], wchar_t ocr[120], wchar_t pic[120], int *touch, int *layer_area)
+{
+    int i, n, np = canvas_pages();
+    const RHit *h = pii_hits(&n);
+    plain[0] = ocr[0] = pic[0] = 0;
+    *touch = *layer_area = 0;
+    for (i = 0; i < np; i++) {
+        wchar_t one[16];
+        wchar_t *dst = NULL;
+        if (pii_page_is_scan(i)) dst = pii_page_ocr(i) ? ocr : plain;
+        else if (pii_page_picture(i)) dst = pic;
+        if (!dst || wcslen(dst) + 8 >= 120) continue;
+        _snwprintf(one, 16, L"%ls%d", dst[0] ? L", " : L"", i + 1);
+        wcscat(dst, one);
+    }
+    for (i = 0; i < n; i++) if (h[i].checked && h[i].loc == MK_LOC_PAGE && h[i].page >= 0 && (pii_page_is_scan(h[i].page) || pii_page_picture(h[i].page))) *touch = 1;
+    for (i = 0; i < rd.n; i++) {
+        if (!rd.m[i].checked || rd.san_only) continue;
+        if (pii_page_is_scan(rd.m[i].page) || pii_page_picture(rd.m[i].page)) { *touch = 1; if (!rd.m[i].raster && !rd.m[i].from_sel) *layer_area = 1; }
+    }
+}
+
+void red_apply_open(int sanitise_only)
+{
+    int c[8], total, k;
+    wchar_t list[400] = L"", scanp[120], body[600], warn[900] = L"", name[400], ocrp[120], picp[120], plainp[120];
+    int touch = 0, layer = 0;
+    static const int ids[7] = {R_U_RRN, R_U_PHONE, R_U_NAME, R_U_OTHER, R_U_NONPAGE, R_U_AREA, R_U_RASTER};
+    char pv[16];
+    if (canvas_state() != 2 || rd.applying || vd_open()) return;
+    count_checked(c, scanp, 120);
+    for (total = 0, k = 0; k < 7; k++) total += c[k];
+    if (sanitise_only) { c[0] = c[1] = c[2] = c[3] = c[5] = c[6] = 0; }              // only what lies outside the pages is this command's
+    memcpy(rd.confirm_counts, c, sizeof c);
+    if (!sanitise_only && total == 0) { err_show("NOTHING_TO_REDACT", "", NULL, ERR_STATUS); return; }
+    for (k = 0; k < 7; k++) {
+        static const wchar_t *const one_en[7] = {L"%d resident number", L"%d phone number", L"%d name", L"%d other item", L"%d document item", L"%d marked area", L"%d page as an image"};
+        int v = c[k];
+        if (v > 0) { wchar_t one[80]; _snwprintf(one, 80, !ui_is_ko() && v == 1 ? one_en[k] : rs(ids[k]), v); if (list[0]) wcscat(list, rs(R_C_JOIN)); wcscat(list, one); }
+    }
+    if (!list[0]) wcscpy(list, rs(R_U_NONE));
+    if (sanitise_only) _snwprintf(body, 600, rs(R_C_BODY_SAN), list);
+    else _snwprintf(body, 600, rs(R_C_BODY), list, ui_is_ko() ? ui_josa(list, L"을/를") : L"");          /* C30: 5개를, 이름 2개를, 지울 항목 없음을 */
+    picture_lists(plainp, ocrp, picp, &touch, &layer);
+    if (plainp[0] && !sanitise_only) _snwprintf(warn, 900, rs(R_C_SCANWARN), plainp);
+    if (ocrp[0] && !sanitise_only) { wchar_t one[300]; _snwprintf(one, 300, rs(R_C_OCRWARN), ocrp); if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, one); }
+    if (picp[0] && !sanitise_only) { wchar_t one[300]; _snwprintf(one, 300, rs(R_C_PICWARN2), picp); if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, one); }
+    if (touch && !sanitise_only) { if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, rs(R_C_PICWARN)); }            /* C59: one line, a mask on a picture may cover a little more than the number */
+    if (layer && !sanitise_only) { if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, rs(R_C_LAYERWARN)); }          /* C53: the hidden text layer loses whole words */
+    (void)scanp;
+    free_name(name, 400);
+    settings_value("SanitizeProfile", pv, sizeof pv);
+    rd.san_only = sanitise_only;
+    vd_confirm(body, warn, name, !strcmp(pv, "full") ? PF_FULL : PF_SHARE, settings_num("WriteRedactionReport"), sanitise_only);
+}
+
+void red_reapply(void) { if (!build_and_submit()) frame_notice(rs(R_V_NOMARKS)); }
+
+/* The name a redaction is saved under when nobody chose one: "<name>_가림.pdf" (or _redacted), numbered when taken, beside the document (WP-4.8: Ctrl+S, Save As and the organiser share it). */
+void red_new_name_path(wchar_t *full, size_t n)
+{
+    wchar_t name[400], *dir = _wcsdup(frame_path()), *sl;
+    sl = dir ? wcsrchr(dir, L'\\') : NULL;
+    if (sl) *sl = 0;
+    free_name(name, 400);
+    _snwprintf(full, n, L"%ls\\%ls", dir ? dir : L".", name);
+    free(dir);
+}
+
+void red_save_new_name(void)
+{
+    wchar_t full[1040];
+    red_new_name_path(full, 1040);
+    annot_save_to(full, 0, 0);
+}
+
+/* WP-4.8 (C152 / R16): the two names are one file: the same path, or the same volume and file index (another case, a short name, a hard link). */
+int red_same_file(const wchar_t *a, const wchar_t *b)
+{
+    HANDLE ha, hb;
+    BY_HANDLE_FILE_INFORMATION ia, ib;
+    int same = 0;
+    if (!a || !b) return 0;
+    if (!_wcsicmp(a, b)) return 1;
+    ha = CreateFileW(a, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    hb = CreateFileW(b, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (ha != INVALID_HANDLE_VALUE && hb != INVALID_HANDLE_VALUE && GetFileInformationByHandle(ha, &ia) && GetFileInformationByHandle(hb, &ib))
+        same = ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber && ia.nFileIndexHigh == ib.nFileIndexHigh && ia.nFileIndexLow == ib.nFileIndexLow;
+    if (ha != INVALID_HANDLE_VALUE) CloseHandle(ha);
+    if (hb != INVALID_HANDLE_VALUE) CloseHandle(hb);
+    return same;
+}
+
+/* WP-4.8 (C152 / R16): the question before a redacted document is written over its original, from Save As and from the organiser as from the confirmation of the apply (design 6.9,
+ * "Overwrite after redaction"). 1 = the person said yes. A script answers with `red-over-answer yes|no` (no until it says otherwise). */
+int red_confirm_overwrite(HWND owner)
+{
+    rd.over_asked++;
+    if (st_active()) return rd.test_over_yes;
+    return MessageBoxW(owner, rs(R_C_OVERWARN), rs(R_C_OVER), MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+}
+
+/* ------------------------------------------------------------------ commands and their state */
+
+int red_en_doc(void) { return canvas_state() == 2; }
+int red_en_sel(void) { return canvas_state() == 2 && sel_has(); }
+int red_en_apply(void) { return canvas_state() == 2 && !rd.applying && !pii_scanning() && !vd_open() && pii_selected() > 0; }
+
+void red_cmd(int id)
+{
+    switch (id) {
+    case CMD_PII_SCAN: pii_show(1); pii_scan_start(); break;
+    case CMD_MARK_SEL: mark_selection(); break;
+    case CMD_MARK_AREA: rd.tool = 1; pii_show(1); frame_notice(rs(R_N_AREA_ON)); break;
+    case CMD_REDACT_APPLY: red_apply_open(0); break;
+    case CMD_SANITIZE: red_apply_open(1); break;
+    case CMD_RASTER_PAGE: red_raster_page(canvas_page() - 1); break;
+    default: break;
+    }
+}
+
+void pii_tick(void)
+{
+    if (pii_scanning()) InvalidateRect(pii_hwnd(), NULL, FALSE);            /* the panel repaints its own progress line */
+    if (rd.applying && rd.prog) { wchar_t t[160]; _snwprintf(t, 160, rs(R_N_APPLYING), rd.prog->progress, rd.prog->progress_max); frame_notice(t); }
+}
+
+/* ------------------------------------------------------------------ document events */
+
+void red_init(HWND frame, int dpi)
+{
+    pii_create(frame, dpi);
+    vd_init(frame, dpi);
+}
+
+void red_doc_loading(void)
+{
+    if (rd.applying && rd.prog) rd.prog->abort = 1;
+    marks_clear();
+    rd.tool = rd.drag = 0;
+    free(rd.dq); rd.dq = NULL; rd.dnq = 0; rd.drag_busy = 0;
+    rd.redacted_unsaved = 0;
+    keep_free();
+    pii_doc_loading();
+    vd_doc_loading();                                     // the confirmation goes; the result dialog of a save stays (the save reopens the file)
+}
+
+void red_doc_closed(void) { red_doc_loading(); vd_reset_result(); }
+
+/* ------------------------------------------------------------------ the state file and the self-test's script commands */
+
+void red_dump(mk_json_out *j)
+{
+    int i, k;
+    mk_json_begin_object(j);
+    mk_json_key(j, "panel");
+    pii_dump(j);
+    mk_json_kbool(j, "tool_armed", rd.tool);
+    mk_json_kbool(j, "dragging", rd.drag);
+    mk_json_kbool(j, "applying", rd.applying);
+    mk_json_kbool(j, "redacted_unsaved", rd.redacted_unsaved);
+    mk_json_kint(j, "over_asked", rd.over_asked);
+    mk_json_kint(j, "apply_ok", rd.apply_ok);
+    mk_json_kint(j, "apply_fail", rd.apply_fail);
+    mk_json_kstr(j, "last_apply", rd.last_apply);
+    mk_json_knum(j, "apply_ms", rd.apply_ms);
+    mk_json_kint(j, "snaps", rd.snaps);
+    mk_json_kint(j, "fixes", rd.fixes);
+    mk_json_kint(j, "fix_marks", rd.fix_marks);
+    mk_json_kint(j, "layer_words", rd.layer_words);
+    mk_json_kint(j, "drag_snapped", rd.dnq);
+    mk_json_kint(j, "drag_requests", rd.drag_requests);
+    mk_json_kint(j, "drag_answers", rd.drag_answers);
+    mk_json_kint(j, "kept_quads", rd.nkq);
+    mk_json_kint(j, "expect_strings", rd.nexpect);
+    mk_json_kint(j, "selected_mark", rd.sel);
+    { char *u = app_w_to_utf8(rd.target); mk_json_kstr(j, "target", u ? u : ""); free(u); }
+    mk_json_kbool(j, "overwrite", rd.overwrite);
+    mk_json_kint(j, "profile", rd.profile);
+    mk_json_key(j, "confirm_counts");
+    mk_json_begin_object(j);
+    { static const char *const nm[8] = {"rrn", "phone", "name", "other", "nonpage", "area", "raster", "x"}; for (k = 0; k < 7; k++) mk_json_kint(j, nm[k], rd.confirm_counts[k]); }
+    mk_json_end_object(j);
+    mk_json_key(j, "warning_codes");
+    mk_json_begin_array(j);
+    for (k = 0; k < rd.warn_count; k++) mk_json_str(j, rd.warn_codes[k]);
+    mk_json_end_array(j);
+    { const wchar_t *st = red_status_text(); char *u = app_w_to_utf8(st); mk_json_kstr(j, "status_text", u ? u : ""); free(u); }
+    mk_json_key(j, "marks");
+    mk_json_begin_array(j);
+    for (i = 0; i < rd.n; i++) {
+        mk_json_begin_object(j);
+        mk_json_kint(j, "id", rd.m[i].id); mk_json_kint(j, "page", rd.m[i].page + 1);
+        mk_json_kbool(j, "raster", rd.m[i].raster); mk_json_kbool(j, "checked", rd.m[i].checked); mk_json_kbool(j, "snapped", rd.m[i].snapped); mk_json_kbool(j, "from_selection", rd.m[i].from_sel);
+        mk_json_kint(j, "quads", rd.m[i].nq);
+        mk_json_key(j, "rect");
+        mk_json_begin_array(j);
+        for (k = 0; k < 4; k++) mk_json_num(j, rd.m[i].rect[k]);
+        mk_json_end_array(j);
+        mk_json_end_object(j);
+    }
+    mk_json_end_array(j);
+    mk_json_key(j, "dialog");
+    vd_dump(j);
+    mk_json_end_object(j);
+}
+
+static int has(const wchar_t *hay, const char *needle)
+{
+    wchar_t *n = app_utf8_to_w(needle);
+    int r = n && wcsstr(hay, n) != NULL;
+    free(n);
+    return r;
+}
+
+static void click_at(HWND h, int x, int y) { st_send(h, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((short)x, (short)y)); st_send(h, WM_LBUTTONUP, 0, MAKELPARAM((short)x, (short)y)); }
+
+/* A leak, for the verifier's failure path: a header stamp with this text is added to the page, so the saved file holds a confirmed string that no mark covers. */
+static int leak_job(mk_session *s, void *arg)
+{
+    LeakArg *a = (LeakArg *)arg;
+    int changed = 0;
+    if (s && a->doc == dt_job_doc()) {
+        mk_stamp st;
+        char id[32];
+        mk_stamp_init(&st, MK_STAMP_HEADER);
+        snprintf(st.text, sizeof st.text, "%s", a->text);
+        snprintf(st.font_family, sizeof st.font_family, "맑은 고딕");
+        snprintf(st.page_range, sizeof st.page_range, "%d", a->page);
+        st.size = 10.0f;
+        changed = mk_stamp_apply(s, &st, id, sizeof id) == MK_OK;
+    }
+    free(a);
+    return changed;
+}
+
+/* pii-focus list|name|latin   pii-row <n> [box|body|arrow|chip]   pii-button <name>   pii-delay <ms>   pii-collapse <group number>   pii-ghost <where> <text>
+ * assert-pii hits|selected|rows|visible|scanning|apply|name_count <n>   assert-pii-group <key> <total> <selected>   assert-pii-hit <row> <0|1>   assert-pii-row <row> <kind>
+ * assert-pii-text <row> "text"   assert-pii-cursor <row>   assert-red marks|applying|unsaved|tool|apply_ok|fixes|... <n>
+ * red-apply-delay <ms>   red-hold-save <0|1>   red-open-confirm [san]   red-test-leak <page> <text>   (the confirmation and the result dialog: vd_selftest) */
+int red_selftest(char **t, int n, char *err, size_t cap)
+{
+    mk_json_out j;
+    char *js;
+    if (!strcmp(t[0], "pii-focus") && n >= 2) { pii_key_test(!strcmp(t[1], "list") ? "list_focus" : "name_focus", !strcmp(t[1], "latin")); return 1; }
+    if (!strcmp(t[0], "pii-delay") && n >= 2) { pii_test_delay(atoi(t[1])); return 1; }
+    if (!strcmp(t[0], "red-apply-delay") && n >= 2) { rd.test_delay = atoi(t[1]); return 1; }                    /* the apply waits this long, so that Esc can cancel it */
+    if (!strcmp(t[0], "red-over-answer") && n >= 2) { rd.test_over_yes = !strcmp(t[1], "yes"); return 1; }                       /* WP-4.8: the answer to the overwrite question of Save As and the organiser */
+    if (!strcmp(t[0], "red-hold-save") && n >= 2) { rd.test_hold_save = atoi(t[1]); return 1; }                  /* no save after the apply: the redaction waits in memory (undo, Ctrl+S) */
+    if (!strcmp(t[0], "red-open-confirm")) { red_apply_open(n >= 2 && !strcmp(t[1], "san")); return 1; }         /* the confirmation without the button's enabled check */
+    if (!strcmp(t[0], "pii-ghost") && n >= 3) { pii_test_ghost(t[1], t[2]); return 1; }                          /* a checked hit of a place that is not in the file: NONPAGE_NOT_APPLIED */
+    if (!strcmp(t[0], "red-test-leak") && n >= 3) {
+        LeakArg *a = (LeakArg *)calloc(1, sizeof *a);
+        if (!a) return 1;
+        a->doc = frame_doc(); a->page = atoi(t[1]); snprintf(a->text, sizeof a->text, "%s", t[2]);
+        dt_job(leak_job, a);
+        annot_sync(-1, -1, 1);
+        return 1;
+    }
+    if (!strcmp(t[0], "pii-expand") && n >= 2) { pii_key_test("collapse", atoi(t[1])); return 1; }
+    if (!strcmp(t[0], "pii-row") && n >= 2) {
+        int x, y, row = atoi(t[1]);
+        if (!pii_row_point(row, &x, &y)) { snprintf(err, cap, "no row %d in the panel", row); return -1; }
+        if (n >= 3 && !strcmp(t[2], "body")) x = MulDiv(120, frame_dpi(), 96); else if (n >= 3 && !strcmp(t[2], "arrow")) x = MulDiv(10, frame_dpi(), 96); else if (n >= 3 && !strcmp(t[2], "chip")) x = MulDiv(40, frame_dpi(), 96);
+        click_at(pii_hwnd(), x, y);
+        return 1;
+    }
+    if (!strcmp(t[0], "pii-button") && n >= 2) {
+        int x, y;
+        if (!pii_button_point(t[1], &x, &y)) { snprintf(err, cap, "no button %s", t[1]); return -1; }
+        click_at(pii_hwnd(), x, y);
+        return 1;
+    }
+    if (!strncmp(t[0], "assert-pii", 10) || !strncmp(t[0], "assert-red", 10)) {
+        mk_jv *root;
+        const mk_jv *p;
+        mk_json_init(&j);
+        red_dump(&j);
+        js = rd_dup(mk_json_cstr(&j));
+        mk_json_free(&j);
+        root = mk_json_parse(js, strlen(js), NULL, 0);
+        free(js);
+        if (!root) { snprintf(err, cap, "state not readable"); return -1; }
+        p = mk_jv_get(root, "panel");
+        if (!strcmp(t[0], "assert-pii") && n >= 3) {
+            const mk_jv *v = mk_jv_get(p, !strcmp(t[1], "apply") ? "apply_enabled" : t[1]);
+            double want = atof(t[2]), have = v ? (mk_jv_type(v) == MK_JV_BOOL ? mk_jv_bool(v) : mk_jv_num(v)) : -999;
+            if (have != want) { snprintf(err, cap, "panel %s is %g, want %s", t[1], have, t[2]); mk_jv_free(root); return -1; }
+        } else if (!strcmp(t[0], "assert-pii-group") && n >= 4) {
+            const mk_jv *gs = mk_jv_get(p, "groups");
+            size_t i;
+            int ok = 0;
+            for (i = 0; gs && i < mk_jv_size(gs); i++) {
+                const mk_jv *g = mk_jv_at(gs, i);
+                if (!strcmp(mk_jv_str(mk_jv_get(g, "key")), t[1])) ok = (int)mk_jv_num(mk_jv_get(g, "total")) == atoi(t[2]) && (int)mk_jv_num(mk_jv_get(g, "selected")) == atoi(t[3]);
+            }
+            if (!ok) { snprintf(err, cap, "group %s is not %s of %s selected", t[1], t[3], t[2]); mk_jv_free(root); return -1; }
+        } else if (!strcmp(t[0], "assert-pii-hit") && n >= 3) {
+            const mk_jv *rows = mk_jv_get(p, "rows"), *r = rows ? mk_jv_at(rows, (size_t)atoi(t[1])) : NULL, *c = r ? mk_jv_get(r, "checked") : NULL;
+            if (!c || mk_jv_bool(c) != atoi(t[2])) { snprintf(err, cap, "row %s is %s, want checked %s", t[1], c ? (mk_jv_bool(c) ? "checked" : "unchecked") : "not a hit", t[2]); mk_jv_free(root); return -1; }
+        } else if (!strcmp(t[0], "assert-pii-row") && n >= 3) {
+            const mk_jv *rows = mk_jv_get(p, "rows"), *r = rows ? mk_jv_at(rows, (size_t)atoi(t[1])) : NULL, *k = r ? mk_jv_get(r, "kind") : NULL;
+            if (!k || strcmp(mk_jv_str(k), t[2])) { snprintf(err, cap, "row %s is %s, want %s", t[1], k ? mk_jv_str(k) : "missing", t[2]); mk_jv_free(root); return -1; }
+        } else if (!strcmp(t[0], "assert-pii-text") && n >= 3) {
+            const mk_jv *rows = mk_jv_get(p, "rows"), *r = rows ? mk_jv_at(rows, (size_t)atoi(t[1])) : NULL, *tx = r ? mk_jv_get(r, "text") : NULL;
+            if (!tx || !strstr(mk_jv_str(tx), t[2])) { snprintf(err, cap, "row %s text is %s, want it to contain %s", t[1], tx ? mk_jv_str(tx) : "(none)", t[2]); mk_jv_free(root); return -1; }
+        } else if (!strcmp(t[0], "assert-pii-cursor") && n >= 2) {
+            if ((int)mk_jv_num(mk_jv_get(p, "cursor_row")) != atoi(t[1])) { snprintf(err, cap, "the cursor is on row %d, want %s", (int)mk_jv_num(mk_jv_get(p, "cursor_row")), t[1]); mk_jv_free(root); return -1; }
+        } else if (!strcmp(t[0], "assert-red") && n >= 3) {
+            const char *key = !strcmp(t[1], "marks") ? NULL : !strcmp(t[1], "unsaved") ? "redacted_unsaved" : !strcmp(t[1], "tool") ? "tool_armed" : t[1];
+            double have = -999;
+            if (!key) { const mk_jv *ms = mk_jv_get(root, "marks"); have = ms ? (double)mk_jv_size(ms) : 0; }
+            else { const mk_jv *v = mk_jv_get(root, key); if (v) have = mk_jv_type(v) == MK_JV_BOOL ? mk_jv_bool(v) : mk_jv_num(v); }
+            if (have != atof(t[2])) { snprintf(err, cap, "red %s is %g, want %s", t[1], have, t[2]); mk_jv_free(root); return -1; }
+        } else { mk_jv_free(root); return 0; }
+        mk_jv_free(root);
+        return 1;
+    }
+    if (!strcmp(t[0], "assert-red-notice") && n >= 2) {
+        wchar_t left[512], right[512];
+        frame_status_texts(left, right, 512);
+        if (!has(left, t[1])) { char *u = app_w_to_utf8(left); snprintf(err, cap, "status is \"%.200s\", want it to contain \"%s\"", u ? u : "", t[1]); free(u); return -1; }
+        return 1;
+    }
+    return vd_selftest(t, n, err, cap);
+}

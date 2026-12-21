@@ -1,0 +1,179 @@
+# ko_name_labels.txt: words that label a person's name in a form or letter (design 5.3.3 layer (b), WP-1.5).
+# One label per line. Spaces inside a label are ignored when matching. Latin labels are matched case-insensitively with a word boundary.
+# Seed: the list printed in design 5.3.3 (the Presidio repository holds no Korean label list, see SOURCES.md).
+# Left out on purpose: 귀중 (it addresses organisations). Regenerate the C tables with: python3 tools/gen_tables.py
+성명
+이름
+성함
+담당자
+담당
+대표자
+대표이사
+신청인
+신청자
+작성자
+작성
+고객명
+고객
+예금주
+수신
+수신인
+수신자
+참조
+발신
+발신인
+보내는 사람
+받는 사람
+계약자
+피보험자
+수익자
+위임인
+대리인
+보호자
+보증인
+연대보증인
+채무자
+채권자
+임차인
+임대인
+매도인
+매수인
+근로자
+직원
+사원명
+본인
+서명
+확인자
+검토자
+승인자
+결재
+Name
+Attn
+Attention
+Contact
+Prepared by
+# [wp23] added 2026-12-19: words that stand before a person's name in agreements, forms and mail headers, found as misses on the dev half of the evaluation set
+# (간사, 실소유자, 사용자, 입회인, 문의, 보낸 사람, 공인중개사 ...) and their kin (the same role in the other direction or another document). A job title of two or more
+# syllables from ko_name_suffix.txt is a label too: gen_tables.py adds them (위원장 한상철). Latin: the headers of a printed e-mail.
+간사
+실소유자
+소유자
+사용자
+입회인
+증인
+문의
+책임자
+관리자
+수취인
+송금인
+입금자
+보낸 사람
+보낸이
+받는이
+발신자
+법정대리인
+상속인
+청구인
+신고인
+양도인
+양수인
+명의자
+가입자
+보험계약자
+공인중개사
+중개인
+담당직원
+담당임원
+작성인
+서명인
+서명자
+제출자
+위임자
+수임인
+사업주
+출자자
+대주주
+From
+To
+Cc
+Bcc
+Sender
+Dear
+참석자
+출석자
+배석자
+불참자
+참여자
+수령인
+# [wp23 follow-up] the labels of meeting minutes and circulation lists (a colon label that heads a list of people): 참석, 배석, 출석, 불참, 참관, 서기, 의장, 사회, 기록, 검토, 승인, 배포, 주재, 발표, 심의.
+# 위원 and 간사 are labels already (a title, and the list above); 작성, 결재, 수신, 발신, 참조 are in the first list.
+참석
+배석
+출석
+불참
+참관
+서기
+의장
+사회
+기록
+검토
+승인
+배포
+주재
+발표
+심의
+# [wp23c] added 2026-12-20: the cells of an approval or sign-off grid (결재란, 협조란, 확인란) and the words that stand before a name on the same line. 담당 검토 승인 결재 and every title of two syllables or
+# more (팀장 상무 대표이사 ...) were labels already; these are the roles that were missing (준법감시인 and the like are words for a person by their ending and need no entry). A label is also a stop word, so a role word is never read as a name.
+기안
+기안자
+협조
+협조자
+합의
+합의자
+확인
+결재자
+파트장
+부문장
+지점장
+팀원
+국장
+처장
+단장
+소장
+감사
+이사장
+상임이사
+사외이사
+전결
+대결
+부서장
+결재권자
+# [wp23c] the roles of an English sign-off block next to Korean names
+Reviewed by
+Approved by
+Checked by
+Verified by
+# [wp23c] the qualifier of a person label: "신청인 정보:", "고객 성명:", "계약자 인적사항:", "대리인(성명):", "피보험자 명:". A person label followed by one of these words (attached, after a space or in brackets)
+# and then the colon, a bracket, a cell gap or a line break is a label itself; the qualifier must be the last word before the colon ("고객 정보 보호 정책:" is no label). The words 한글 국문 한자 영문 실명 are the
+# usual brackets after 성명 ("성명(한글):"). Not labels on their own, and not stop words. One qualifier per line, as the labels.
+[qualifier]
+정보
+성명
+성함
+이름
+명
+인적사항
+인적정보
+신상
+신상정보
+신원
+신원정보
+개인정보
+기본정보
+내역
+사항
+한글
+국문
+한자
+영문
+실명

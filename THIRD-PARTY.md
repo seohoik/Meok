@@ -1,0 +1,79 @@
+# Third-party components
+
+Made from [LICENSES/NOTICE.txt](LICENSES/NOTICE.txt). The full licence texts are in the [LICENSES](LICENSES) folder.
+
+- **Meok**
+  - Licence: AGPL-3.0-or-later
+  - Files: [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt), [NOTICE.txt](LICENSES/NOTICE.txt)
+- **MuPDF 1.28.7 (Artifex Software), with Meok's two patches**
+  - Licence: AGPL-3.0-or-later
+  - Files: [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt), [MuPDF-README.txt](LICENSES/MuPDF-README.txt), [MuPDF-modifications.txt](LICENSES/MuPDF-modifications.txt)
+- **Adobe CMap resources (the character-code tables for Japanese, Chinese and Korean fonts), compiled into MuPDF**
+  - Licence: BSD-3-Clause (Adobe)
+  - Files: [Adobe-CMaps-BSD-3.txt](LICENSES/Adobe-CMaps-BSD-3.txt)
+- **UCDN, Unicode database access (Grigori Goronzy)**
+  - Licence: ISC
+  - Files: [UCDN-ISC.txt](LICENSES/UCDN-ISC.txt)
+- **Grisu2, number to text (Florian Loitsch)**
+  - Licence: MIT
+  - Files: [Grisu2-MIT.txt](LICENSES/Grisu2-MIT.txt)
+- **strverscmp from musl (Rich Felker and others)**
+  - Licence: MIT
+  - Files: [musl-strverscmp-MIT.txt](LICENSES/musl-strverscmp-MIT.txt)
+- **Open Iconic annotation icons (Waybury)**
+  - Licence: MIT
+  - Files: [Open-Iconic-MIT.txt](LICENSES/Open-Iconic-MIT.txt)
+- **Jam icons for annotations (Michael Amprimo)**
+  - Licence: MIT
+  - Files: [Jam-icons-MIT.txt](LICENSES/Jam-icons-MIT.txt)
+- **Arcfour (RC4) sample implementation (Kalle Kaukonen)**
+  - Licence: permissive; the notice must be kept (see the file)
+  - Files: [ARC4-Kaukonen.txt](LICENSES/ARC4-Kaukonen.txt)
+- **AES implementation (Christophe Devine, XySSL)**
+  - Licence: BSD-3-Clause style
+  - Files: [AES-Devine-BSD.txt](LICENSES/AES-Devine-BSD.txt)
+- **MD5 implementation (Alexander Peslyak)**
+  - Licence: public domain, or a minimal permissive licence (see the file)
+  - Files: [MD5-Peslyak.txt](LICENSES/MD5-Peslyak.txt)
+- **SHA-2 implementation (from 7-Zip and Crypto++)**
+  - Licence: public domain
+  - Files: [SHA2-public-domain.txt](LICENSES/SHA2-public-domain.txt)
+- **ICC profile header definitions (SunSoft)**
+  - Licence: MIT-style permission notice
+  - Files: [ICC-header-SunSoft.txt](LICENSES/ICC-header-SunSoft.txt)
+- **Splitting of TrueType collections, after stripttc (extract_ttc)**
+  - Licence: BSD-3-Clause, as named in the MuPDF source
+  - Files: [stripttc-note.txt](LICENSES/stripttc-note.txt)
+- **FreeType**
+  - Licence: FreeType Project License (FTL), or GPL-2.0
+  - Files: [freetype-LICENSE.txt](LICENSES/freetype-LICENSE.txt), [freetype-FTL.txt](LICENSES/freetype-FTL.txt)
+- **jbig2dec**
+  - Licence: AGPL-3.0-or-later
+  - Files: [jbig2dec-LICENSE.txt](LICENSES/jbig2dec-LICENSE.txt), [jbig2dec-COPYING.txt](LICENSES/jbig2dec-COPYING.txt)
+- **Little CMS 2**
+  - Licence: MIT
+  - Files: [lcms2-LICENSE.txt](LICENSES/lcms2-LICENSE.txt)
+- **Independent JPEG Group's libjpeg**
+  - Licence: IJG licence
+  - Files: [libjpeg-README.txt](LICENSES/libjpeg-README.txt)
+- **OpenJPEG**
+  - Licence: BSD-2-Clause
+  - Files: [openjpeg-LICENSE.txt](LICENSES/openjpeg-LICENSE.txt)
+- **zlib**
+  - Licence: zlib licence
+  - Files: [zlib-LICENSE.txt](LICENSES/zlib-LICENSE.txt)
+- **URW++ base-35 fonts (Nimbus Roman, Sans and Mono, Dingbats, Standard Symbols), compiled into the program**
+  - Licence: SIL Open Font License 1.1
+  - Files: [urw-fonts-OFL.txt](LICENSES/urw-fonts-OFL.txt)
+- **mingw-w64 C runtime and import libraries (llvm-mingw)**
+  - Licence: ZPL-2.1, public domain, BSD (see the files)
+  - Files: [mingw-w64-runtime-COPYING.txt](LICENSES/mingw-w64-runtime-COPYING.txt), [mingw-w64-COPYING.txt](LICENSES/mingw-w64-COPYING.txt)
+- **LLVM compiler-rt builtins (llvm-mingw)**
+  - Licence: Apache-2.0 with LLVM exception
+  - Files: [llvm-LICENSE.txt](LICENSES/llvm-LICENSE.txt)
+- **NSIS installer stub (in the installer and in uninstall.exe)**
+  - Licence: zlib/libpng
+  - Files: [nsis-COPYING.txt](LICENSES/nsis-COPYING.txt)
+- **Attribution for the Korean recogniser data (nothing was copied; see the file)**
+  - Licence: MIT
+  - Files: [data-SOURCES.md](LICENSES/data-SOURCES.md)

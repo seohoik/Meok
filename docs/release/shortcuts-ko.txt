@@ -1,0 +1,78 @@
+﻿Meok 단축키 카드
+================
+Meok의 명령표에서 자동으로 만든 카드입니다.
+
+[파일 열기와 저장]
+  Ctrl+O                  열기…
+  Ctrl+Shift+O            기록 없이 열기…
+  Ctrl+S                  저장
+  Ctrl+Shift+S            다른 이름으로 저장…
+  Ctrl+P                  인쇄…
+  Ctrl+D                  문서 정보
+  Ctrl+E                  SumatraPDF에서 보기
+  Ctrl+W, Q               닫기
+  Ctrl+Q                  끝내기
+
+[쪽 이동]
+  N                       다음 쪽
+  P                       이전 쪽
+  Home                    처음으로
+  End                     끝으로
+  Ctrl+G, G               쪽으로 이동…
+  Alt+Left                뒤로
+  Alt+Right               앞으로
+  PgDn, Space             한 화면 아래로
+  PgUp, Shift+Space       한 화면 위로
+  Down, J                 아래로 스크롤
+  Up, K                   위로 스크롤
+  Left, H                 왼쪽으로 스크롤
+  Right, L                오른쪽으로 스크롤
+
+[크기와 화면]
+  Ctrl+0                  쪽 맞춤
+  Ctrl+2                  폭 맞춤
+  Ctrl+1                  실제 크기
+  Z                       맞춤 방식 바꾸기
+  +, Ctrl++               확대
+  -, Ctrl+-               축소
+  F11, F                  전체 화면
+  F12                     옆 창
+  F8                      도구 모음
+  F9                      메뉴
+  F7                      주석 목록
+  R                       다시 읽기
+
+[찾기와 복사]
+  Ctrl+F, /               찾기…
+  F3                      다음 찾기
+  Shift+F3                이전 찾기
+  Ctrl+C                  복사
+  Ctrl+A                  모두 선택
+
+[글자 고치기와 주석]
+  E                       글자 고치기
+  A                       형광펜
+  U                       밑줄
+  S                       취소선
+  T                       글상자
+  D                       메모
+  B                       사각형
+  Del                     주석 지우기
+  Ctrl+Z                  실행 취소
+  Ctrl+Shift+Z            다시 실행
+
+[개인정보 가림]
+  Ctrl+Shift+P            개인정보 찾기
+  X                       선택한 글자 가림 표시
+  Shift+X                 영역 가림 표시
+  Ctrl+Shift+F            이 글자 모두 찾기
+  Ctrl+Shift+Enter        가림 적용 후 저장
+  Ctrl+Shift+D            공유용 정리
+
+[쪽 정리]
+  F4                      쪽 정리
+
+[명령과 설정]
+  Ctrl+K                  명령 팔레트
+  Ctrl+,                  설정
+  F1                      단축키

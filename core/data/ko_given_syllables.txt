@@ -1,0 +1,196 @@
+# ko_given_syllables.txt: common syllables of Korean given names (design 5.3.3, WP-1.5; the design says about 250).
+# Syllables that are rare in given names today (and the case-particle syllables 을 만 로 의, which would make every noun with a particle look like a name) are left
+# out on purpose: precision matters more than reaching the design's "about 250". One syllable per line, optionally followed by Latin spellings that are used besides the Revised Romanization (the generator of the Latin
+# forms in core/src/mk_pii_name.c computes the Revised Romanization of every syllable itself, so only the common alternatives are listed).
+# Compiled, not downloaded: written from general knowledge of the syllables found in Korean given names (the Supreme Court of Korea's
+# yearly statistics of newborns' names are the public reference to check against); not compared with that table, see SOURCES.md.
+# Regenerate the C tables with: python3 tools/gen_tables.py
+가 ga ka
+강 kang gang
+건 gun kun
+겸
+경 kyung gyeong
+계 kye gye
+고 ko go
+곤 gon kon
+관 kwan gwan
+광 kwang gwang
+교 kyo gyo
+구 koo ku gu
+국 kook guk
+군 kun gun
+규 kyu gyu
+균 kyun gyun
+근 geun keun
+금 keum geum
+기 ki gi
+길 kil gil
+나 na nah
+남 nam
+낙 nak
+난 nan
+내 nae
+녕 nyeong nyung
+노 no noh
+누 nu
+다 da ta
+단 dan tan
+달 dal
+담 dam
+대 dae tae
+덕 duk deok
+도 do doh to
+돈 don
+동 dong tong
+두 doo du
+득 deuk
+라 ra la
+란 ran lan
+래 rae lae
+량 ryang yang
+려 ryeo yeo
+련 ryeon yeon
+령 ryeong young
+례 rye ye
+록 rok nok
+루 ru lu
+류 ryu yu
+률 ryul yul
+리 ri lee
+린 rin lin
+림 rim lim
+마 ma
+매 mae
+명 myung myeong
+모 mo
+목 mok
+묵 muk
+문 moon mun
+미 mi me
+민 min
+바 ba pa
+박 park bak pak
+반 ban pan
+범 beom bum
+병 byung byeong
+보 bo po
+복 bok pok
+봉 bong
+부 boo bu
+비 bi pi
+빈 bin
+사 sa
+산 san
+상 sang
+새 sae
+샘 saem
+서 seo suh sur
+석 seok suk sok
+선 seon sun
+설 seol sul
+섭 seop sup
+성 sung seong
+세 se sae
+소 so soh
+솔 sol
+송 song
+수 soo su
+숙 sook suk
+순 soon sun
+슬 seul sul
+승 seung sung
+시 si shi
+신 shin sin
+실 sil shil
+심 sim shim
+아 a ah
+안 an ahn
+애 ae e
+양 yang
+언 eon un
+얼 eol ul
+여 yeo yo
+연 yeon yun
+영 young yung
+예 ye yea
+오 o oh
+온 on
+완 wan
+용 yong
+우 woo u
+운 un woon
+원 won
+위 wi we
+유 yu you yoo
+윤 yoon yun
+율 yul
+은 eun un
+음 eum
+이 lee yi i
+인 in
+일 il
+임 im lim yim
+자 ja cha
+재 jae chae
+전 jeon jun chun
+정 jung jeong chung
+제 je jae
+조 jo cho
+종 jong chong
+주 ju joo chu
+준 jun joon
+중 jung jung
+지 ji chi
+진 jin chin
+찬 chan
+창 chang
+채 chae
+천 cheon chun
+철 cheol chul
+청 cheong chung
+초 cho
+춘 chun
+충 chung
+태 tae
+택 taek
+평 pyeong pyung
+포 po
+표 pyo
+풍 pung
+필 pil
+하 ha
+한 han
+해 hae
+향 hyang
+헌 heon hun
+혁 hyuk hyeok
+현 hyun hyeon
+형 hyung hyeong
+혜 hye hae
+호 ho
+홍 hong
+화 hwa
+환 hwan
+효 hyo
+훈 hoon hun
+휘 hwi hui
+희 hee hui hi
+결 gyeol kyul
+방 bang
+배 bae pae
+백 baek paek
+별 byeol
+빛 bit
+옥 ok
+욱 uk wook
+울 ul
+웅 ung woong
+장 jang chang
+탁 tak
+탄 tan
+학 hak
+후 hu hoo
+# [wp23] common in current given names and missing from the first list (found on the dev half of the evaluation set: 보람, 하늘, 아름)
+늘 neul
+람 ram lam
+름 reum

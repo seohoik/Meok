@@ -1,0 +1,18 @@
+# ko_name_suffix.txt: what may follow a name (design 5.3.3 boundary rule, WP-1.5).
+# Sections: [verbal] endings of 하다 verbs and adjectives, used only to decide that a word is a stop word plus an ending (유효한, 지원하는), never after a name (WP-2.3: also that a surname syllable plus such an ending is a verb form, 한하여); [noun] noun-forming suffixes (일 률 란 장 자 처 ...), used only after an OPEN stop stem written with a star in ko_name_stop.txt (기준* stops 기준일); [honorific] honorifics and closings (a name followed by one is a trigger of layer (b)); [title] job titles (a trigger when the
+# name has three common syllables); [particle] case particles. Entries beginning with '(' are closing marks written next to a signature.
+# One entry per line or several separated by white space. Seed: the lists printed in design 5.3.3. Regenerate: python3 tools/gen_tables.py
+[honorific]
+님 씨 군 양 옹 귀하 선생 선생님 드림 올림 배상 (인) (서명)
+[title]
+대표 대표이사 사장 회장 부회장 부사장 전무 상무 이사 본부장 실장 센터장 팀장 부장 차장 과장 대리 주임 사원 매니저
+변호사 회계사 세무사 박사 교수 위원 위원장 심사역 운용역
+[particle]
+은 는 이 가 을 를 의 에 에게 께 께서 와 과 도 만 로 으로 이며 이고
+[verbal]
+하 한 할 함 해 히 하는 하며 하고 하여 하게 하다 하지 합 합니다 했 했다 한다 하면 하도록 하므로 해서 하였다 하였으며 한하
+[noun]
+일 률 율 문 란 장 자 처 액 금 료 권 증 표 안 서 부 도 성 적 형 화 별 제 비 세 점 용 물 원 기 력 량 건 소 실 과 상 분
+[place]
+# WP-2.3c rework: the suffix of a place name, used only after a place stem written with a plus in ko_name_stop.txt (수원+ stops 수원시, 강남+ stops 강남구, 경기+ stops 경기도). 동 is left out on purpose: 김제 + 동 is a person.
+시 군 구 읍 면 리 도

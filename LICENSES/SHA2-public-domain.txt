@@ -1,0 +1,8 @@
+This code is based on the code found from 7-Zip, which has a modified
+version of the SHA-256 found from Crypto++ <http://www.cryptopp.com/>.
+The code was modified a little to fit into liblzma and fitz.
+
+This file has been put into the public domain.
+You can do whatever you want with this file.
+
+SHA-384 and SHA-512 were also taken from Crypto++ and adapted for fitz.

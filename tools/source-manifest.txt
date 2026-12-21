@@ -1,0 +1,34 @@
+# tools/source-manifest.txt: exactly what goes into Meok-source-<ver>.zip (WP-4.2, decision 0022).
+# One path per line (a leading ? says it may be absent), relative to the repository root; `dir/**` is every file below dir; a name with * matches files in that folder. A line that matches nothing stops tools/mkdist.py.
+# This is an include list on purpose: a new folder is not shipped until someone puts it here. NOT in the archive: docs/ (except the guide and the shortcut card of docs/release), tests/, tools/bench, build output,
+# research notes, test reports, benchmark results, anything that carries a machine's data.
+VERSION
+app/**
+cli/**
+core/**
+installer/meok.nsi
+installer/licenses.json
+installer/extract_ttc-LICENSE.adoc
+third_party/patches/*.patch
+# what ships with the program (the guide and the shortcut card); the other files of docs/release (the checklist of the acceptance run at gate G4) are not part of the source offer
+docs/release/README-ko.txt
+docs/release/shortcuts-ko.txt
+docs/release/shortcuts-ko.html
+tools/bootstrap.sh
+tools/build.sh
+tools/build_mupdf.sh
+tools/check_imports.sh
+tools/configure.py
+tools/gen_tables.py
+tools/linkmap.py
+tools/mkdist.py
+tools/package.sh
+tools/scan_export.py
+tools/source-manifest.txt
+tools/toolchain.lock
+tools/lockhold.c
+tools/fakeviewer.c
+# the MuPDF 1.28.7 source archive as it was downloaded (checked against tools/toolchain.lock): the Corresponding Source includes the library, patched at build time by third_party/patches
+@mupdf-tarball third_party/mupdf-1.28.7-source.tar.gz
+# BUILDING.md is written by tools/mkdist.py from tools/toolchain.lock, so that the hashes it names are the ones that were used
+@generated BUILDING.md

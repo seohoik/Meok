@@ -1,0 +1,125 @@
+# ko_name_stop.txt: common words that begin with a surname syllable and must never be read as a name (design 5.3.3, WP-1.5).
+# A word is stopped when it, or the part before a case particle or title, is listed here. White space separates entries.
+# [seed]  the list printed in design 5.3.3, copied unchanged.
+# [added] words added by WP-1.5 on general vocabulary (finance and office language), chosen before any measurement on names-prose.pdf.
+# The user's own "항상 제외" words come from settings.ini and are merged at run time (mk_pii_run.stop_words); they are not stored here.
+# Regenerate the C tables with: python3 tools/gen_tables.py
+[seed]
+이사 이사회 이사장 이자 이자율 이익 이상 이하 이후 이전 이번 이용 이메일
+전무 전체 전액 전화 전자 전환
+차장 차입 차주
+박사
+원장 원금 원리금 임원 임직원 임대인 임차인
+신청인 신청서 신규 신용 신탁
+채권 채권자 채무자
+고객 고객님
+고정 고려
+변호사 변경 변동
+정부 정보 정산 정기 정상화
+조건 조합 조항 조정
+강조 강화
+최대 최소 최종 최근
+한국 한도 한편
+오전 오후
+서류 서면 서명 서울
+권리 권한
+안내 안전
+송금 송부
+유효 유지 유동성
+홍보
+문서 문의
+양도 양수
+손실 손익
+배당 배분
+백만
+허가
+남은
+심사
+하기 하단
+성명 성과
+주식 주주 주소
+우선 우선주
+구분 구성
+민간
+진행
+지급 지분 지연
+현금 현재 현황
+여부 여신
+추가 추정
+선순위 선임 설정 설명
+연체 연장
+위험 위탁 위임
+표준
+기준 기간 기타 기한
+금액 금리 금융
+인수 인출
+제공 제한 제출
+[added]
+신용도 신용등급 신고 신청 신속 신뢰
+전환율 전환가 전월 전년 전일 전반 전망 전략 전문 전담 전용 전체적 전혀
+상환 상환율 상환일 상한 상한가 상품 상태 상위 상반기 상대 상당 상세
+최대한 최소한 최초 최고 최저 최상 최적
+하한 하한가 하락 하반기 하위 하향
+조기 조기상환 조회 조사 조치 조율 조달 조직 조만간 조속
+정정 정리 정책 정확 정도 정당 정립 정의 정직
+주요 주간 주관 주의 주가 주당 주택 주문 주변 주체
+지정 지침 지표 지시 지원 지출 지속 지난 지금
+고유 고용 고의 고지 고액
+한정 한계 한층 한시
+이행 이유 이견 이월 이해 이동 이내 이의 이체
+유예 유의 유사 유입 유출 유형
+서비스 서식 서로 서약 서한
+성격 성립 성실 성장 성공
+안정 안건 안정적 안정성
+양식 양호 양쪽
+오류 오해 오히려
+원인 원칙 원본 원가 원화
+위반 위원 위원회 위치
+인건비 인정 인증 인상 인하 인가
+임의 임시 임무 임금
+장기 장점 장소 장부 장애
+채무 채용 채택
+천천히
+차이 차량 차후 차례
+추후 추진 추가적 추산
+현저 현실 현장 현물
+홍수
+공정 공정성 공시 공급 공모 공동 공개 공사 공제 공고 공유 공통
+장래 장외 장내 방법 방식 방향 방안 배경 배제 백분율 허용 허위
+[general]
+# words added after the first measurement on names-prose.pdf (WP-1.5): header cells of a form that follow a label, ordinary words of finance
+# letters and reports that begin with a surname syllable, and the verb stems that take 하다. Titles and labels are stopped by the generator.
+소속 부서 성별 소재지 상호 소재 소유
+가능 가능성 가치 가격 가산 가산금리 가입 가정 가압
+계좌 계약 계약서 계산 계획 계속 계정 계열
+모형 모델 모집 모든
+선진 선진국 선택 선언 선정 선물 선수
+신재생 신설 신주 신청일
+초안 초과 초기 초과분
+유동 유가 유상 유지보수
+주시기 주식회사 주주총회
+지급일 지속가능
+부채 부동산 부분 부족 부담
+송달
+
+
+# [lead] added 2026-12-18 after a held-out test: "신청인 명의로" was read as a name (label + surname 명).
+명의 명의자 명단 명세 명세서 명칭 명시 명령 명예 명함
+
+# [wp23] added 2026-12-19 from the findings on the dev half of the evaluation set (tools/mkeval_pii.py, tools/eval_pii.py); the held half was not read when these were chosen.
+# A star marks an open stem: 기준* also stops 기준일, 서명* 서명란, 연락* 연락처 (a noun-forming suffix from [noun] in ko_name_suffix.txt may follow).
+기준* 가동* 안내* 서명* 위임* 사용* 연락* 신청* 지정* 제출* 공지* 정산* 계산* 기재*
+민원 연수 신원 정원 하자 노동 인원 이수 국적 사업자
+# [wp23 follow-up] common nouns that begin like a compound surname: 서문 (preface), 동방 (east). A compound surname that is a stop word reads a spaced name only when the second word is not a stop word.
+서문 동방
+
+# [wp23c] words that stand in front of a phone number as its label or place and begin like a name: "사무실 010-1234-5678" would read 사무실 as a name next to its own number (a stop word is never promoted by a number).
+사무 사무실 사무소 사무국 모바일 자택 직통 지점 지사 본점 본사
+
+# [wp23c rework 2026-12-20] Approval states and placeholders: words that are never a person in a form, so a stop word for every rule (a status cell next to a label such as 승인 must not be read as its name). The other classes
+# of words that stand where a name could (channels, markers, staff, places) collide with real names and are in ko_name_nonperson.txt: only the rules that read a name from its place turn them away.
+# Placeholders in a field that wants a person ("same as above", "to be decided", "not applicable", "none", "attached", the system or program that wrote it, the company itself, the person themself):
+상동 동상 동일 좌동 상기 상기인 위동 미정 미상 불명 불상 없음 해당없음 해당무 별첨 첨부 별지 시스템 프로그램 자동 자동화 서버 전산 자사 당사 귀사 본인 자신 법인 회사 개인 본건 무기명 공란
+# Approval states, delegation forms, seals and signs, done / pending / rejected / normal / checked / open (grid cells hold them where the signer's name goes):
+승인 반려 가결 부결 보류 유보 계류 연기 예정 확정 미확정 대기 접수 처리 취소 철회 종결 종료 완료 완결 미결 정상 양호 불량 적합 부적합 해당 비해당 통과 합격 불합격 점검 필요 불필요 불요
+위임 전결 대결 협의 서명 날인 직인 사인 도장 인감 오픈 개방 폐쇄 열림 닫힘 무효 유효 가능 불가 해제 결정 결재 의결 의견 찬성 반대 기각 인용 각하 수리 공란 연장 구비 상정 공람 상신 배정 열람 회람 발송 송부 보관 폐기 상환 구매

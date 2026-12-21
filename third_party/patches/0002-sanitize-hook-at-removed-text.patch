@@ -1,0 +1,269 @@
+Meok addition for MuPDF 1.28.7: a hook at the place where removed text was.
+
+pdf_redact_page() (and the sanitize filter under it) removes glyphs from a
+text showing operator and closes the gap with a kerning number or a new
+segment. A caller that wants to put something else at that place (Meok's
+text replacement, design 5.7) has no way to do so: after_text_object runs
+only at ET, and a page whose body is one BT .. ET (k-embed.pdf, most word
+processor output) puts the new content after the whole body.
+
+This patch adds, at the end of pdf_sanitize_filter_options, at_removed_text
+and at_removed_opaque. When the first character of a run of removed characters
+is met inside a text showing operator, the filter sends what it had built (a
+TJ array so far), ends the text object (ET), calls the hook between q and Q
+on the chain with the exact current matrix and the resource dictionary of the
+stream being written, and arranges for the next kept character to start a new
+text object (BT, then the Tm or Td that the filter already knows how to write).
+It does nothing while a text clipping render mode (4 to 7) is set, and nothing
+when the hook is NULL (every existing caller). pdf_redact_page_with_hook()
+passes the hook through the redaction path; pdf_redact_page() is unchanged.
+This is a Meok change, not a backport: there is no upstream reference.
+Decision 0015.
+Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-20.
+
+--- a/include/mupdf/pdf/interpret.h
++++ b/include/mupdf/pdf/interpret.h
+@@ -375,6 +375,20 @@
+ 
+ 	culler: A function called to see whether each object should
+ 	be culled or not.
++
++	at_removed_text (Meok, decision 0015): A function called when the
++	first character of a run of characters removed by text_filter is
++	met inside a text showing operator, with at_removed_opaque as its
++	opaque value. What was kept before the character has been sent, the
++	text object has been ended (ET) and the call is made between q and
++	Q on the chain, so the caller can insert graphics operators (a Do)
++	at the place of the removed text. The next character that is kept
++	starts a new text object. ctm maps the space of the stream being
++	written to the default user space of the page (it includes the
++	transform of the filter), and resources is the resource dictionary
++	of that stream: names the caller uses in operators it sends must be
++	added to it. Not called while a text clipping render mode (4 to 7)
++	is set.
+ */
+ typedef struct
+ {
+@@ -383,6 +397,8 @@
+ 	int (*text_filter)(fz_context *ctx, void *opaque, int *ucsbuf, int ucslen, fz_matrix trm, fz_matrix ctm, fz_rect bbox, int tr, float ca, float CA);
+ 	void (*after_text_object)(fz_context *ctx, void *opaque, pdf_document *doc, pdf_processor *chain, fz_matrix ctm);
+ 	int (*culler)(fz_context *ctx, void *opaque, fz_rect bbox, fz_cull_type type);
++	void (*at_removed_text)(fz_context *ctx, void *opaque, pdf_document *doc, pdf_processor *chain, fz_matrix ctm, pdf_obj *resources);
++	void *at_removed_opaque;
+ }
+ pdf_sanitize_filter_options;
+ 
+--- a/include/mupdf/pdf/page.h
++++ b/include/mupdf/pdf/page.h
+@@ -299,6 +299,16 @@
+ 
+ int pdf_redact_page(fz_context *ctx, pdf_document *doc, pdf_page *page, pdf_redact_options *opts);
+ 
++/*
++	Meok (decision 0015): pdf_redact_page with a hook. at_removed_text is
++	called as described for pdf_sanitize_filter_options, in the content
++	stream that holds the first removed character (the page's, or that of
++	a Form XObject instance).
++*/
++int pdf_redact_page_with_hook(fz_context *ctx, pdf_document *doc, pdf_page *page, pdf_redact_options *opts,
++	void (*at_removed_text)(fz_context *ctx, void *opaque, pdf_document *doc, pdf_processor *chain, fz_matrix ctm, pdf_obj *resources),
++	void *at_removed_opaque);
++
+ fz_transition *pdf_page_presentation(fz_context *ctx, pdf_page *page, fz_transition *transition, float *duration);
+ 
+ fz_default_colorspaces *pdf_load_default_colorspaces(fz_context *ctx, pdf_document *doc, pdf_page *page);
+--- a/source/pdf/pdf-clean.c
++++ b/source/pdf/pdf-clean.c
+@@ -468,6 +468,8 @@
+ /* REDACTIONS */
+ 
+ struct redact_filter_state {
++	void (*at_removed_text)(fz_context *ctx, void *opaque, pdf_document *doc, pdf_processor *chain, fz_matrix ctm, pdf_obj *resources);
++	void *at_removed_opaque;
+ 	pdf_filter_options filter_opts;
+ 	pdf_sanitize_filter_options sanitize_opts;
+ 	pdf_filter_factory filter_list[2];
+@@ -1146,6 +1148,8 @@
+ 	if (image_method == PDF_REDACT_IMAGE_REMOVE_UNLESS_INVISIBLE)
+ 		red->sanitize_opts.image_filter = pdf_redact_image_filter_remove_invisible;
+ 	red->sanitize_opts.culler = culler;
++	red->sanitize_opts.at_removed_text = red->at_removed_text;
++	red->sanitize_opts.at_removed_opaque = red->at_removed_opaque;
+ 
+ 	red->filter_list[0].filter = pdf_new_sanitize_filter;
+ 	red->filter_list[0].options = &red->sanitize_opts;
+@@ -1157,7 +1161,8 @@
+ }
+ 
+ static int
+-pdf_apply_redaction_imp(fz_context *ctx, pdf_page *page, pdf_annot *target, pdf_redact_options *redact_opts)
++pdf_apply_redaction_imp(fz_context *ctx, pdf_page *page, pdf_annot *target, pdf_redact_options *redact_opts,
++	void (*at_removed_text)(fz_context *ctx, void *opaque, pdf_document *doc, pdf_processor *chain, fz_matrix ctm, pdf_obj *resources), void *at_removed_opaque)
+ {
+ 	pdf_annot *annot;
+ 	int has_redactions = 0;
+@@ -1174,6 +1179,8 @@
+ 	if (!has_redactions)
+ 		return 0;
+ 
++	red.at_removed_text = at_removed_text;
++	red.at_removed_opaque = at_removed_opaque;
+ 	init_redact_filter(ctx, redact_opts, &red, page, target);
+ 
+ 	if (target)
+@@ -1218,13 +1225,22 @@
+ {
+ 	if (page == NULL || page->doc != doc)
+ 		fz_throw(ctx, FZ_ERROR_ARGUMENT, "Can't redact a page not from the doc");
+-	return pdf_apply_redaction_imp(ctx, page, NULL, redact_opts);
++	return pdf_apply_redaction_imp(ctx, page, NULL, redact_opts, NULL, NULL);
++}
++
++int
++pdf_redact_page_with_hook(fz_context *ctx, pdf_document *doc, pdf_page *page, pdf_redact_options *redact_opts,
++	void (*at_removed_text)(fz_context *ctx, void *opaque, pdf_document *doc, pdf_processor *chain, fz_matrix ctm, pdf_obj *resources), void *at_removed_opaque)
++{
++	if (page == NULL || page->doc != doc)
++		fz_throw(ctx, FZ_ERROR_ARGUMENT, "Can't redact a page not from the doc");
++	return pdf_apply_redaction_imp(ctx, page, NULL, redact_opts, at_removed_text, at_removed_opaque);
+ }
+ 
+ int
+ pdf_apply_redaction(fz_context *ctx, pdf_annot *annot, pdf_redact_options *redact_opts)
+ {
+-	return pdf_apply_redaction_imp(ctx, annot->page, annot, redact_opts);
++	return pdf_apply_redaction_imp(ctx, annot->page, annot, redact_opts, NULL, NULL);
+ }
+ 
+ /* Hard clipping of pages */
+--- a/source/pdf/pdf-op-filter.c
++++ b/source/pdf/pdf-op-filter.c
+@@ -142,6 +142,11 @@
+ 	int text_removed;
+ 	pdf_filter_options *global_options;
+ 	fz_path *path;
++	/* Meok: the TJ array that filter_show_text is building, and whether the
++	 * last character met by the text showing operators was removed. Both
++	 * serve at_removed_text (see split_at_removed_text). */
++	pdf_obj **cur_arr;
++	int last_removed;
+ } pdf_sanitize_processor;
+ 
+ static void
+@@ -986,6 +991,69 @@
+ 	return p->tos.tm;
+ }
+ 
++/* Meok (decision 0015): a run of removed characters begins inside a text
++ * showing operator. If the caller asked for it (at_removed_text), send what
++ * has been built so far, end the text object, let the caller insert graphics
++ * operators (inside q ... Q) and make the next kept character start a new text
++ * object, so that the inserted content sits in the stream where the removed
++ * characters were. Returns 1 if it did so (the caller must then flush all
++ * state before the next segment), 0 if there was nothing to do. */
++static int
++split_at_removed_text(fz_context *ctx, pdf_sanitize_processor *p)
++{
++	pdf_resource_stack *rs = p->new_rstack;
++	fz_matrix ctm;
++
++	if (!p->options->at_removed_text || !rs || fz_is_empty_rect(p->gstate->clip_rect))
++		return 0;
++	/* Text that clips (render modes 4 to 7) adds up its clip path until ET. */
++	if (p->gstate->pending.text.render >= 4)
++		return 0;
++
++	/* What the caller has built of a TJ array so far goes first. */
++	if (p->cur_arr && *p->cur_arr && pdf_array_len(ctx, *p->cur_arr))
++	{
++		pdf_obj *arr = *p->cur_arr;
++		*p->cur_arr = pdf_new_array(ctx, p->doc, 4);
++		fz_try(ctx)
++		{
++			if (p->super.chain->op_TJ)
++				p->super.chain->op_TJ(ctx, p->super.chain, arr);
++		}
++		fz_always(ctx)
++			pdf_drop_obj(ctx, arr);
++		fz_catch(ctx)
++			fz_rethrow(ctx);
++	}
++
++	/* End the text object if one is open; make the pending matrix real so that
++	 * ctm is what the output stream has. */
++	if (!p->BT_pending)
++	{
++		filter_flush(ctx, p, FLUSH_OP);
++		if (p->super.chain->op_ET)
++			p->super.chain->op_ET(ctx, p->super.chain);
++		p->in_BT = 0;
++	}
++	filter_flush(ctx, p, FLUSH_CTM);
++	ctm = fz_concat(p->gstate->sent.ctm, p->transform);
++
++	if (p->super.chain->op_q)
++		p->super.chain->op_q(ctx, p->super.chain);
++	p->options->at_removed_text(ctx, p->options->at_removed_opaque, p->doc, p->super.chain, ctm, rs->resources);
++	if (p->super.chain->op_Q)
++		p->super.chain->op_Q(ctx, p->super.chain);
++
++	/* The next kept character starts a new text object (as pdf_filter_BT does;
++	 * tos.tm and tos.tlm, where the text is, stay as they are). */
++	p->BT_pending = 1;
++	p->sent_tm = fz_identity;
++	p->sent_tlm = fz_identity;
++	p->text_sent = 0;
++	p->text_removed = 0;
++	return 1;
++}
++
+ static int
+ filter_string_in_segments(fz_context *ctx, pdf_sanitize_processor *p, unsigned char *buf, size_t len,
+ 	void (*send_segment)(fz_context *ctx, pdf_sanitize_processor *p, unsigned char *seg, size_t len, pdf_obj *obj),
+@@ -1018,6 +1086,18 @@
+ 			p->sent_tm = seg_end;
+ 			/* p->tos.tm is updated to be where our caller thinks we reached. */
+ 			p->tos.tm = new_tm;
++			p->last_removed = 0;
++		}
++		if (inc)
++		{
++			/* A character is removed here: the first of a run asks for the split. */
++			if (!p->last_removed && split_at_removed_text(ctx, p))
++			{
++				first = 1;
++				if (p->cur_arr)
++					obj = *p->cur_arr;
++			}
++			p->last_removed = 1;
+ 		}
+ 		j += inc;
+ 	}
+@@ -1103,9 +1183,11 @@
+ 	n = pdf_array_len(ctx, text);
+ 	doc = pdf_get_bound_document(ctx, text);
+ 	new_arr = pdf_new_array(ctx, doc, 4);
++	fz_var(new_arr);
+ 	fz_try(ctx)
+ 	{
+ 		int first = 1;
++		p->cur_arr = &new_arr;
+ 		for (i = 0; i < n; i++)
+ 		{
+ 			pdf_obj *item = pdf_array_get(ctx, text, i);
+@@ -1124,11 +1206,15 @@
+ 					p->tos.tm = fz_pre_translate(p->tos.tm, 0, tadj);
+ 			}
+ 		}
++		p->cur_arr = NULL;
+ 		if (p->super.chain->op_TJ && pdf_array_len(ctx, new_arr))
+ 			p->super.chain->op_TJ(ctx, p->super.chain, new_arr);
+ 	}
+ 	fz_always(ctx)
++	{
++		p->cur_arr = NULL;
+ 		pdf_drop_obj(ctx, new_arr);
++	}
+ 	fz_catch(ctx)
+ 		fz_rethrow(ctx);
+ }

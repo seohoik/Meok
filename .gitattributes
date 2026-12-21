@@ -1,0 +1,2 @@
+# every file keeps its bytes: the build compares hashes
+* -text

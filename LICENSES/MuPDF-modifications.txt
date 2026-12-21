@@ -1,0 +1,16 @@
+MuPDF 1.28.7 as shipped in Meok is modified.
+
+Meok applies the patches below, in this order, to the unmodified MuPDF 1.28.7 source (patch -p1) before it builds the library that is linked into Meok.exe.
+This is the notice that section 5(a) of the GNU Affero General Public License asks for: the files named below were changed for Meok, on the date each patch gives.
+Each patch carries the same notice in its own header. The patches themselves are in the source archive, third_party/patches/.
+
+  0001-filter-text-gap-after-removed-glyph.patch  (SHA-256 62232aa26f1b48553740cd44565e33063f189fb1a632069a71b718921ecbac3c)
+      Backport for MuPDF 1.28.7: text after a removed glyph shifted left by one glyph.
+      files changed: source/pdf/pdf-op-filter.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-18.
+  0002-sanitize-hook-at-removed-text.patch  (SHA-256 07ffc2e36485886f23550855c2b854b90d7a4040be44d5e8732dd24935717621)
+      Meok addition for MuPDF 1.28.7: a hook at the place where removed text was.
+      files changed: include/mupdf/pdf/interpret.h, include/mupdf/pdf/page.h, source/pdf/pdf-clean.c, source/pdf/pdf-op-filter.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-20.
+
+No other change is made to MuPDF. The Producer field of a document is not altered by Meok.
