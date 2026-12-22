@@ -17,7 +17,7 @@
  *
  * The font-loader rule of WP-1.2: the pages are read first, then mk_fonts_require() is called before any count is printed; a failed
  * loader gives exit 3 FONT_LOADER_UNAVAILABLE and no counts at all. Exit codes: 0, 1 usage, 2 cannot open, 3 failed, 5 warnings
- * (TEXT_UNRELIABLE, SCANNED_PAGE or a repaired file) with --strict. Pages are 1-based on the command line and in the output. */
+ * (TEXT_UNRELIABLE, SCANNED_PAGE, PICTURE_PAGE or a repaired file) with --strict. Pages are 1-based on the command line and in the output. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

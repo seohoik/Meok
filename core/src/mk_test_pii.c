@@ -1076,6 +1076,60 @@ static void t_pdf_rows(mk_test *t)
     mk_close(s);
 }
 
+/* 1.0.1: a page that holds something and hardly any text is said to be so, whatever part of it the picture covers: a scan with margins, the copy of an identity card on an empty page,
+ * letters drawn as shapes. A page with some text that is half a picture or more says that too. */
+static void t_pdf_pictures(mk_test *t)
+{
+#define PIC(w, h, x, y) "q " #w " 0 0 " #h " " #x " " #y " cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q "
+#define HEAD "BT /F1 10 Tf 20 185 Td (Application form, page 3 of 12) Tj ET "
+    static const struct { const char *what, *content, *code; } c[] = {
+        { "scan with margins", PIC(240, 150, 30, 25), "SCANNED_PAGE" },                                      /* 60 % of the page */
+        { "scan with margins and a page number", PIC(240, 150, 30, 25) "BT /F1 10 Tf 140 10 Td (- 3 -) Tj ET", "SCANNED_PAGE" },
+        { "identity card", PIC(86, 54, 100, 70), "SCANNED_PAGE" },                                           /* 8 % */
+        { "scan under a heading", HEAD PIC(240, 150, 30, 25), "PICTURE_PAGE" },
+        { "full page with text", HEAD PIC(300, 200, 0, 0), "PICTURE_PAGE" },                                 /* the window said so already, the command line did not */
+        { "logo beside text", HEAD PIC(40, 20, 240, 170), NULL },
+        { "small logo alone", PIC(20, 10, 20, 180), NULL },
+        { "rules and boxes", "0 0 200 1 re f 0 20 200 1 re f 0 40 200 1 re f 10 60 m 200 60 l S 20 80 50 30 re S", NULL },
+        { "empty", "", NULL },
+    };
+    static char buf[32768], shapes[12000];
+    int i, k;
+    size_t at = 0;
+    for (k = 0; k < 14; k++) {                                                                               /* fourteen characters as outlines: a ring of eight curves each */
+        int x = 20 + 15 * k, m;
+        at += (size_t)snprintf(shapes + at, sizeof shapes - at, "%d 100 m ", x);
+        for (m = 0; m < 2; m++) at += (size_t)snprintf(shapes + at, sizeof shapes - at, "%d 104 %d 108 %d 108 c %d 108 %d 104 %d 100 c %d 96 %d 92 %d 92 c %d 92 %d 96 %d 100 c ",
+                                                        x, x + 2, x + 5, x + 8, x + 10, x + 10, x + 10, x + 8, x + 5, x + 2, x, x);
+        at += (size_t)snprintf(shapes + at, sizeof shapes - at, "f ");
+    }
+    for (i = 0; i <= (int)(sizeof c / sizeof c[0]); i++) {
+        int last = i == (int)(sizeof c / sizeof c[0]), n = 0, scan, pic;
+        const char *what = last ? "letters as shapes" : c[i].what, *code = last ? "SCANNED_PAGE" : c[i].code, *w;
+        size_t len = build(buf, sizeof buf, last ? shapes : c[i].content, 0);
+        mk_session *s = NULL;
+        mk_pii_opts o;
+        mk_pii_run run;
+        mk_hit *h = NULL;
+        mk_json_out wj;
+        MK_CHECK_INT(t, mk_open_memory(buf, len, NULL, NULL, &s), MK_OK);
+        if (!s) continue;
+        mk_pii_opts_init(&o);
+        memset(&run, 0, sizeof run);
+        mk_json_init(&wj);
+        mk_json_begin_array(&wj);
+        MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, &run, &h, NULL, &n, &wj, NULL), MK_OK);
+        mk_json_end_array(&wj);
+        w = mk_json_cstr(&wj); scan = run.n_scanned; pic = run.n_picture;
+        ckf(t, code ? strstr(w, code) != NULL && scan == !strcmp(code, "SCANNED_PAGE") && pic == !strcmp(code, "PICTURE_PAGE") : !strcmp(w, "[]") && !scan && !pic,
+            "%s: want %s, got scanned %d picture %d %s", what, code ? code : "nothing", scan, pic, w);
+        mk_json_free(&wj); mk_pii_free(h, n); mk_pii_run_free(&run);
+        mk_close(s);
+    }
+#undef PIC
+#undef HEAD
+}
+
 /* The second pass (ActualText ignored) reads the number the first pass replaced, and must not report the plain line twice. */
 static void t_pdf_alt(mk_test *t)
 {
@@ -1151,6 +1205,7 @@ const mk_test_case mk_tests_pii[] = {
     { "pii.allow", t_allow },
     { "pii.pdf", t_pdf },
     { "pii.pdf.rows", t_pdf_rows },
+    { "pii.pdf.pictures", t_pdf_pictures },
     { "pii.pdf.alt", t_pdf_alt },
     { "pii.rrn.old", t_old },
     { NULL, NULL } };

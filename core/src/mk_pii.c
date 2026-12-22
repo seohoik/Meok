@@ -1028,7 +1028,7 @@ mk_status mk_pii_scan_ex(mk_session *s, const mk_pii_opts *o, mk_pii_run *run, m
         t0 = mk_os_now_ms();
         if ((st = mk_text_page(s, pg, flags, &t)) != MK_OK) break;
         t1 = mk_os_now_ms();
-        if ((t->unreliable || t->scanned) && warnings) mk_text_warnings_json(t, warnings);
+        if ((t->unreliable || t->scanned || t->picture) && warnings) mk_text_warnings_json(t, warnings);
         if (run && t->unreliable && push_page(&run->unreliable, &run->n_unreliable, pg) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
         if (run && t->scanned && push_page(&run->scanned, &run->n_scanned, pg) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
         if (run && t->picture && !t->scanned && push_page(&run->picture, &run->n_picture, pg) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");    /* WP-2.7 (C50) */

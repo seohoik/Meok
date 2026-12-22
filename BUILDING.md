@@ -39,6 +39,6 @@ tools/build.sh release                               # Meok.exe, meok-cli.exe, m
 tools/package.sh                                     # builds twice in clean caches, compares, writes dist/ with SHA256SUMS
 ```
 
-`python3 tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` drives the built window through a save under another name and checks that the original file does not change (`--runner wine` on Linux).
+`python3 tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` drives the built window through a save under another name and checks that the original file does not change (`--runner wine` on Linux). `python3 tests/regress/t_redact_cli.py --exe build/out/release/meok-cli.exe` checks what `redact` answers about pages it could not read and about a scan result of another file.
 
 `tools/package.sh` builds the release twice, each time from a clean cache with MuPDF compiled from the tarball, and refuses to write `dist/` unless every file of the two builds has the same SHA-256.

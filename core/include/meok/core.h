@@ -382,7 +382,7 @@ mk_status   mk_write_png_bgra(const char *path_utf8, const unsigned char *bgra, 
  * (MK_TAG_LANDLINE or MK_TAG_VOIP), as decision 0002 rules.
  *
  * The font rule of WP-1.2 holds: the pages are read first, then mk_fonts_require() is called, and a failed loader returns
- * MK_E_UNSUPPORTED with no hits at all. TEXT_UNRELIABLE and SCANNED_PAGE (5.2) are written into `warnings`, which the caller opens
+ * MK_E_UNSUPPORTED with no hits at all. TEXT_UNRELIABLE, SCANNED_PAGE and PICTURE_PAGE (5.2) are written into `warnings`, which the caller opens
  * as a JSON array first (mk_text_warnings_json does the same); a page with either warning is never silently "0 found".
  *
  * Non-page locations (5.3.5, WP-1.4): annotation contents and authors, link URIs, form field names and values, outline titles, the
@@ -597,7 +597,7 @@ mk_status   mk_page_label(mk_session *s, int page, char *buf, int cap);
  * FONT_LOADER_UNAVAILABLE with nothing changed. `san` (mk_redact_apply) or mk_redact_opts.san (mk_redact_apply_ex) runs the sanitise step of WP-1.7 inside the same operation, after the clean-up; *plan_out is filled as the WP-1.8 block says.
  * mk_redact_apply_ex writes one JSON object into `result` (caller-initialised; may be NULL): marks, pages (1-based), passes, annots_created,
  * removed {annotations, widgets, links, items}, images [{object, blanked_pages, other_pages}] (V6 data: other pages that still draw the image),
- * rasterised, cleanup {...} and warnings (SCANNED_PAGE, TEXT_UNRELIABLE, IMAGE_SHARED, FORM_VALUE_SHARED, EXISTING_REDACT_ANNOTS).
+ * rasterised, cleanup {...} and warnings (SCANNED_PAGE, PICTURE_PAGE, TEXT_UNRELIABLE, IMAGE_SHARED, FORM_VALUE_SHARED, EXISTING_REDACT_ANNOTS).
  * mk_redact_snap: out[0] is the rectangle, out[1..] the quads of the touched characters; MK_E_ARG SNAP_OVERFLOW when max is too small. */
 enum { MK_VEC_COVERED = 0, MK_VEC_TOUCHED = 1 };
 typedef struct {

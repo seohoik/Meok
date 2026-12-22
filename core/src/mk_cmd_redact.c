@@ -5,7 +5,7 @@
  *                            --rect PAGE:x0,y0,x1,y1 ...  a rectangle in page points (page 1-based, origin top left), snapped to whole glyphs
  *                            --auto [--types rrn,phone] [--rrn-mask back6|back7|full] [--phone-representative] [--accept high,medium,low]
  *                            --pii TYPES               = --auto --types TYPES
- *                            --from-scan FILE [--only high,medium,low]   the document `pii-scan` printed; default: the items it checked
+ *                            --from-scan FILE [--only high,medium,low]   the document `pii-scan` printed from this very file (SCAN_OTHER_FILE otherwise, 1.0.1); default: the items it checked
  *                            --plan FILE               {"marks":[{"page":N,"quads":[[8 numbers]..] | "rect":[x0,y0,x1,y1],"vector":"touched","rasterise":true,
  *                                                      "expect_gone":"..."}]}; a pii-scan document is accepted too
  *                            --rasterise R [--raster-dpi N]   whole pages replaced by a picture with the marks black (5.4.6)
@@ -206,7 +206,20 @@ static const char *type_name(int t)
 }
 
 /* A pii-scan document (items) or a plan ({"marks":[...]}). only: confidence mask, 0 = the items the scan checked. Pages are 1-based in the file. */
-static int load_json(mk_cli *cli, const char *path, unsigned only, int vec, int npages, mlist *l, int src, int *skipped_nonpage, mk_np_list *np)
+/* 1.0.1: the items of a scan are places on a page. Used on another file, or on the same one after a change, they would remove whatever stands there now. 0: the scan is this file's, or does not
+ * say whose it is (*unbound: a scan of 1.0.0, which the caller warns about; NULL for a plan, which may name its file or not). */
+static int scan_is_of(mk_cli *cli, const mk_jv *doc, const char *path, const char *in, int *unbound)
+{
+    const mk_jv *v = mk_jv_get(doc, "file_sha256");
+    const char *want = v ? mk_jv_str(v) : NULL;
+    char have[65];
+    if (!want || !want[0]) { if (unbound) *unbound = 1; return 0; }
+    if (mk_sha256_file(in, have) != 0) return mk_cli_fail(cli, MK_EXIT_FAILED, "CANNOT_READ", "'%s' could not be read again to compare it with '%s'", in, path);
+    if (strcmp(want, have) == 0) return 0;
+    return mk_cli_fail(cli, MK_EXIT_FAILED, "SCAN_OTHER_FILE", "'%s' was made from another file, or from this one before it changed: its marks would fall on the wrong text. Nothing was written. Run pii-scan on this file and use that result.", path);
+}
+
+static int load_json(mk_cli *cli, const char *path, const char *in, int *unbound, unsigned only, int vec, int npages, mlist *l, int src, int *skipped_nonpage, mk_np_list *np)
 {
     char *data = NULL, err[200];
     size_t len = 0;
@@ -220,6 +233,7 @@ static int load_json(mk_cli *cli, const char *path, unsigned only, int vec, int 
     items = mk_jv_get(doc, "items");
     marks = mk_jv_get(doc, "marks");
     if (!items && !marks) { mk_jv_free(doc); return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "'%s' has neither \"items\" (a pii-scan document) nor \"marks\" (a plan)", path); }
+    { int rc = scan_is_of(cli, doc, path, in, unbound); if (rc != 0) { mk_jv_free(doc); return rc; } }
     {                                                                                   /* WP-2.2: the names that the person typed to pii-scan are confirmed even where the scan found nothing */
         const mk_jv *opt = mk_jv_get(doc, "options"), *tn = opt ? mk_jv_get(opt, "typed_names") : NULL;
         for (i = 0; tn && i < mk_jv_size(tn); i++) {
@@ -339,7 +353,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     const char *in = NULL, *out = NULL, *password = NULL, *from_scan = NULL, *plan = NULL, *only_s = NULL, *accept_s = "high,medium", *rr_s = NULL, *raster_s = NULL;
     const char *lines_s = "covered", *sanitize_s = "share", *types_s = NULL, *report_f = NULL;
     const char **texts = NULL, **rects = NULL;
-    int nt = 0, nrc = 0, i, rc = 0, auto_ = 0, no_prop = 0, overwrite = 0, strict = 0, phone_rep = 0, test_undo = 0, raster_dpi = 0, npages, vec, no_verify = 0, crash_at = 0;
+    int nt = 0, nrc = 0, i, rc = 0, auto_ = 0, no_prop = 0, overwrite = 0, strict = 0, phone_rep = 0, test_undo = 0, raster_dpi = 0, npages, vec, no_verify = 0, crash_at = 0, unbound = 0;
     struct mk_verify_plan *vplan = NULL;
     char *vjson = NULL;
     unsigned only = 0, accept = 0, types = 0;
@@ -520,8 +534,8 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
         free(info);
         mk_pii_run_free(&run);
     }
-    if (from_scan && (rc = load_json(cli, from_scan, only, vec, npages, &ml, SRC_SCAN, &skipped_nonpage, &np)) != 0) goto done;
-    if (plan && (rc = load_json(cli, plan, only, vec, npages, &ml, SRC_PLAN, &skipped_nonpage, &np)) != 0) goto done;
+    if (from_scan && (rc = load_json(cli, from_scan, in, &unbound, only, vec, npages, &ml, SRC_SCAN, &skipped_nonpage, &np)) != 0) goto done;
+    if (plan && (rc = load_json(cli, plan, in, NULL, only, vec, npages, &ml, SRC_PLAN, &skipped_nonpage, &np)) != 0) goto done;
     if (raster_s) {
         int *pg = NULL, cnt = parse_pages(raster_s, npages, &pg);
         if (cnt < 0) { rc = mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--rasterise takes pages such as 3 or 1-5,9 (document has %d pages)", npages); goto done; }
@@ -611,6 +625,12 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
         mk_json_kstr(j, "message", "The text you gave was not found on any page, so no mark was made for it. It is still checked everywhere in the saved file.");
         mk_json_end_object(j);
     }
+    if (unbound) {
+        mk_json_begin_object(j);
+        mk_json_kstr(j, "code", "SCAN_NOT_BOUND");
+        mk_json_kstr(j, "message", "The scan document does not say which file it was made from (an older pii-scan wrote it), so nobody checked that its marks belong to this file.");
+        mk_json_end_object(j);
+    }
     if (np_unapplied > 0) {
         mk_json_begin_object(j);
         mk_json_kstr(j, "code", "NONPAGE_NOT_APPLIED");
@@ -631,7 +651,8 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     {
         mk_jv *rv = mk_json_parse(mk_json_cstr(&red), strlen(mk_json_cstr(&red)), NULL, 0);
         const mk_jv *w = rv ? mk_jv_get(rv, "warnings") : NULL;
-        warned = (w && mk_jv_size(w) > 0) || np_unapplied > 0 || ml.nomatch.n > 0 || s->repaired;
+        warned = (w && mk_jv_size(w) > 0) || np_unapplied > 0 || ml.nomatch.n > 0 || s->repaired || unbound ||
+                 strlen(mk_json_cstr(&scanw)) > 2 || strlen(mk_json_cstr(&ocrw)) > 2;       /* 1.0.1: a page that the search could not read is a warning, whether or not it was marked; "[]" is none */
         mk_jv_free(rv);
     }
     rc = strict && warned ? MK_EXIT_WARN : MK_EXIT_OK;

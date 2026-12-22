@@ -58,7 +58,7 @@
     X(R_C_REPORT, L"보고서 파일 남기기", L"Write a report file") \
     X(R_C_OVER, L"원본 덮어쓰기", L"Overwrite the original") \
     X(R_C_OVERWARN, L"원본을 덮어쓰면 지운 내용을 되돌릴 수 없고 백업도 남기지 않습니다. 계속할까요?", L"Overwriting is irreversible and keeps no backup.") \
-    X(R_C_SCANWARN, L"%ls쪽은 스캔 이미지입니다. 글자를 자동으로 찾을 수 없습니다. 영역을 직접 지정하세요.", L"Page %ls is a scan. The text cannot be found automatically. Mark areas by hand.") \
+    X(R_C_SCANWARN, L"%ls쪽은 스캔이나 그림입니다. 글자를 자동으로 찾을 수 없습니다. 영역을 직접 지정하세요.", L"Page %ls is a scan or a picture. The text cannot be found automatically. Mark areas by hand.") \
     X(R_C_OCRWARN, L"%ls쪽은 스캔 이미지라 글자 인식으로 읽은 글자에서 찾았습니다. 표시한 자리를 눈으로 확인하세요.", L"Page %ls is a scan: the items were found by text recognition. Check each mark by eye.") \
     X(R_C_PICWARN, L"그림 위의 가림 상자는 글자 수보다 조금 더 넓게 덮일 수 있습니다. 옆 글자가 함께 가려져도 안전한 쪽입니다.", L"A mask on a picture may cover a little more than the characters. It errs on the side of hiding too much.") \
     X(R_C_LAYERWARN, L"스캔 쪽의 보이지 않는 글자 층은 가림 영역에 닿은 낱말 전체가 지워집니다. 영역보다 넓게 지워질 수 있습니다.", L"On a scanned page the hidden text layer loses every word that a marked area touches, so more than the area itself may go.") \

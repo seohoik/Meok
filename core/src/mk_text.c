@@ -268,6 +268,7 @@ typedef struct {
     seg_t *seg; int nseg, segcap;
     char **fonts; void **fontp; int nfonts;
     float x0, y0, w, h, image_cover;
+    int drawn;
     int oom;
 } raw_t;
 
@@ -285,6 +286,7 @@ static void raw_free(raw_t *r)
  * would eat B12's whole 3 ms a page. It is left out; raw_dedupe() below does the overstrike detection in linear time. Its other products
  * (underline and strike-out flags) are not used by anything in the design. Bold still comes from the font's own flag. */
 #define STEXT_FLAGS_PASS (FZ_STEXT_USE_CID_FOR_UNKNOWN_UNICODE)
+enum { SPARSE_CHARS = 20 };                                     /* a page with fewer visible characters than this holds hardly any text (a page number, a stamp) */
 
 static int raw_font(raw_t *r, fz_context *ctx, fz_font *f)
 {
@@ -846,7 +848,7 @@ static mk_textpage *index_build(raw_t *r, int pageno)
     int ng, i, k, nrow = 0, ok = 0, out = 0;
     mk_norm_init(&nm);
     if (!t) return NULL;
-    t->page = pageno; t->width = r->w; t->height = r->h; t->image_cover = r->image_cover;
+    t->page = pageno; t->width = r->w; t->height = r->h; t->image_cover = r->image_cover; t->drawn = r->drawn;
     ord = (skey *)malloc((size_t)(r->nseg ? r->nseg : 1) * sizeof *ord);
     rowof = (int *)malloc((size_t)(r->nseg ? r->nseg : 1) * sizeof *rowof);
     t->ch = (mk_char *)malloc((size_t)(r->n ? r->n : 1) * sizeof *t->ch);
@@ -1003,8 +1005,9 @@ static mk_textpage *index_build(raw_t *r, int pageno)
         }
         if (sd) { t->unreliable = 1; t->unreliable_why |= MK_UNREL_SCRIPT_DIGITS; }
     }
-    t->scanned = t->image_cover >= 0.85f && t->visible_chars < 20;
-    t->picture = t->image_cover >= 0.85f && t->visible_chars >= 20;
+    if (t->visible_chars >= SPARSE_CHARS) t->drawn = 0;
+    t->scanned = t->visible_chars < SPARSE_CHARS && (t->image_cover >= 0.05f || t->drawn);      /* 5 %: a copy of an identity card is 7 % of an A4 page, a letterhead's logo about 1 % */
+    t->picture = t->visible_chars >= SPARSE_CHARS && t->image_cover >= 0.50f;
     t->n_norm = nm.n; t->norm = nm.cp; t->norm_lc = nm.lc; t->norm_src = nm.src; t->norm_len = nm.len;
     nm.cp = nm.lc = NULL; nm.src = nm.len = NULL;
     t->n_fonts = r->nfonts; t->font_names = r->fonts;
@@ -1264,6 +1267,62 @@ static int list_has_actualtext(fz_context *ctx, fz_display_list *dl)
     return found;
 }
 
+/* 1.0.1: letters drawn as shapes (a program that turns fonts into outlines, a CAD drawing) leave no character and no picture behind. On a page with hardly any text the segments of its paths are
+ * counted: curves and polygons, not straight rules and boxes. A digit has about ten, so a hundred are more than a number would need and less than any drawing has; a chart or a large
+ * logo on an otherwise empty page counts too, and the page is then said to need a look, which it does. */
+enum { DRAWN_SEGMENTS = 100 };
+typedef struct { fz_device super; int total; } dr_dev;
+typedef struct { int seg, curves, total; } dr_walk;
+static void dr_flush(dr_walk *w) { if (w->curves > 0 || w->seg > 4) w->total += w->seg; w->seg = w->curves = 0; }
+static void dr_move(fz_context *ctx, void *a, float x, float y) { (void)ctx; (void)x; (void)y; dr_flush((dr_walk *)a); }
+static void dr_line(fz_context *ctx, void *a, float x, float y) { (void)ctx; (void)x; (void)y; ((dr_walk *)a)->seg++; }
+static void dr_close(fz_context *ctx, void *a) { (void)ctx; (void)a; }
+static void dr_curve(fz_context *ctx, void *a, float x1, float y1, float x2, float y2, float x3, float y3)
+{
+    (void)ctx; (void)x1; (void)y1; (void)x2; (void)y2; (void)x3; (void)y3;
+    ((dr_walk *)a)->seg++; ((dr_walk *)a)->curves++;
+}
+
+static void dr_path(fz_context *ctx, fz_device *dev, const fz_path *path)
+{
+    static const fz_path_walker k_walk = { dr_move, dr_line, dr_curve, dr_close, NULL, NULL, NULL, NULL };      /* a rectangle arrives as three lines */
+    dr_dev *d = (dr_dev *)dev;
+    dr_walk w = { 0, 0, 0 };
+    if (d->total >= DRAWN_SEGMENTS) return;
+    fz_walk_path(ctx, path, &k_walk, &w);
+    dr_flush(&w);
+    d->total += w.total;
+}
+static void dr_fill(fz_context *ctx, fz_device *dev, const fz_path *path, int even_odd, fz_matrix ctm, fz_colorspace *cs, const float *color, float alpha, fz_color_params cp)
+{
+    (void)even_odd; (void)ctm; (void)cs; (void)color; (void)cp;
+    if (alpha > 0) dr_path(ctx, dev, path);
+}
+static void dr_stroke(fz_context *ctx, fz_device *dev, const fz_path *path, const fz_stroke_state *st, fz_matrix ctm, fz_colorspace *cs, const float *color, float alpha, fz_color_params cp)
+{
+    (void)st; (void)ctm; (void)cs; (void)color; (void)cp;
+    if (alpha > 0) dr_path(ctx, dev, path);
+}
+
+static int page_is_drawn(fz_context *ctx, fz_page *pg, const raw_t *r)       /* the page itself is run: the list of build_unclipped_list() has no paths */
+{
+    fz_device *dev = NULL;
+    int i, n = 0, drawn = 0;
+    for (i = 0; i < r->n; i++) if (!(r->ch[i].flags & MK_CH_INVISIBLE) && r->ch[i].cp > ' ' && ++n >= 3 * SPARSE_CHARS) return 0;      /* 3: a glyph may have been drawn more than once; index_build() has the last word */
+    fz_var(dev); fz_var(drawn);
+    fz_try(ctx) {
+        dr_dev *d = (dr_dev *)fz_new_derived_device(ctx, dr_dev);
+        dev = &d->super;
+        d->super.fill_path = dr_fill; d->super.stroke_path = dr_stroke;
+        fz_run_page(ctx, pg, dev, fz_identity, NULL);
+        fz_close_device(ctx, dev);
+        drawn = d->total >= DRAWN_SEGMENTS;
+    }
+    fz_always(ctx) fz_drop_device(ctx, dev);
+    fz_catch(ctx) fz_report_error(ctx);                                    /* the text was read before; only this hint is missing */
+    return drawn;
+}
+
 mk_status mk_text_page(mk_session *s, int page, int flags, mk_textpage **out)
 {
     fz_context *ctx;
@@ -1310,6 +1369,7 @@ mk_status mk_text_page(mk_session *s, int page, int flags, mk_textpage **out)
             raw_extract(ctx, pg, dl, STEXT_FLAGS_PASS | FZ_STEXT_PRESERVE_IMAGES, &r1);
             if ((flags & MK_TEXT_FORCE_ALT) || list_has_actualtext(ctx, dl)) { alt_ran = 1; raw_extract(ctx, pg, dl, STEXT_FLAGS_PASS | FZ_STEXT_IGNORE_ACTUALTEXT, &r2); }
         }
+        r1.drawn = page_is_drawn(ctx, pg, &r1);
     }
     fz_always(ctx) {
         fz_drop_display_list(ctx, dl);
@@ -1474,7 +1534,7 @@ int mk_text_word_gap(const mk_textpage *t, int i)
 int mk_text_warnings_json(const mk_textpage *t, mk_json_out *j)
 {
     int n = 0;
-    char en[96], ko[256];
+    char en[160], ko[320];
     if (t->unreliable) {
         char why[48];
         why[0] = '\0';
@@ -1497,10 +1557,23 @@ int mk_text_warnings_json(const mk_textpage *t, mk_json_out *j)
         n++;
     }
     if (t->scanned) {
-        snprintf(en, sizeof en, "Page %d is a scan. Mark areas by hand.", t->page + 1);
-        snprintf(ko, sizeof ko, "%d쪽은 스캔 이미지입니다. 글자를 자동으로 찾을 수 없으니 영역을 직접 지정하세요.", t->page + 1);
+        snprintf(en, sizeof en, "Page %d is a scan or a picture. Mark areas by hand.", t->page + 1);
+        snprintf(ko, sizeof ko, "%d쪽은 스캔이나 그림입니다. 글자를 자동으로 찾을 수 없으니 영역을 직접 지정하세요.", t->page + 1);
         mk_json_begin_object(j);
         mk_json_kstr(j, "code", "SCANNED_PAGE");
+        mk_json_kint(j, "page", t->page + 1);
+        mk_json_knum(j, "image_cover", floor((double)t->image_cover * 10000.0 + 0.5) / 10000.0);
+        mk_json_kint(j, "visible_chars", t->visible_chars);
+        mk_json_kbool(j, "drawn", t->drawn);
+        mk_json_kstr(j, "message", en);
+        mk_json_kstr(j, "message_ko", ko);
+        mk_json_end_object(j);
+        n++;
+    } else if (t->picture) {                                                /* 1.0.1: only the window said this */
+        snprintf(en, sizeof en, "Page %d is mostly a picture. Text inside the picture may have been missed: read it by OCR or mark areas by hand.", t->page + 1);
+        snprintf(ko, sizeof ko, "%d쪽은 대부분 그림입니다. 그림 속 글자는 찾지 못했을 수 있습니다. 글자 인식으로 읽거나 영역을 직접 지정하세요.", t->page + 1);
+        mk_json_begin_object(j);
+        mk_json_kstr(j, "code", "PICTURE_PAGE");
         mk_json_kint(j, "page", t->page + 1);
         mk_json_knum(j, "image_cover", floor((double)t->image_cover * 10000.0 + 0.5) / 10000.0);
         mk_json_kint(j, "visible_chars", t->visible_chars);

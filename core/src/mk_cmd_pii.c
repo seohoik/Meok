@@ -15,7 +15,7 @@
  * cover its title or honorific; --stop adds words to the stop list (the user's "항상 제외"). --name needs the type name.
  * Decision 0008: a name that layer (b) confirmed (a checked hit) is looked for everywhere, pages and non-page locations; its hits are Medium, checked,
  * subtype propagated, with "from" naming the hit that confirmed it. --no-name-propagate (the setting NamePropagate = 0) gives the earlier scan.
- * Exit codes: 0, 1 usage, 2 cannot open, 3 failed, 5 warnings (TEXT_UNRELIABLE, SCANNED_PAGE, a type that is not built, a repaired file) with --strict. */
+ * Exit codes: 0, 1 usage, 2 cannot open, 3 failed, 5 warnings (TEXT_UNRELIABLE, SCANNED_PAGE, PICTURE_PAGE, a type that is not built, a repaired file) with --strict. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +24,7 @@
 #include "mk_priv.h"
 #include "mk_pii.h"
 #include "mk_ocr.h"
+#include "mk_verify.h"
 
 static const char *k_usage = "pii-scan <in> [--types name,rrn,phone,...] [--name N [--name-latin L] [--alias A]...]... [--given-only] [--surname-title] [--mark-title] "
                              "[--no-name-context] [--no-name-sweep] [--no-name-propagate] [--stop WORD[,WORD]]... [--rrn-mask back6|back7|full] [--phone-representative] [--no-phone-ext] "
@@ -332,6 +333,7 @@ int mk_cmd_pii(mk_cli *cli, int argc, char **argv)
     mk_cli_begin_ok(cli, "pii-scan");
     mk_json_kint(j, "version", 1);
     mk_json_kstr(j, "file", in);
+    { char sha[65]; if (mk_sha256_file(in, sha) == 0) mk_json_kstr(j, "file_sha256", sha); }       /* 1.0.1: the places below are this file's and no other's; `redact --from-scan` compares it */
     mk_json_kint(j, "pages", np);
     mk_json_kint(j, "pages_scanned", run.pages_scanned);
     mk_json_key(j, "options");

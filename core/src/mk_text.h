@@ -50,8 +50,10 @@ struct mk_textpage {
     int       visible_chars;                     /* real, non-blank, not invisible */
     int       unreliable;                        /* TEXT_UNRELIABLE (design 5.2, 6.9): the text layer cannot be trusted; unreliable_why says why */
     int       unreliable_why;                    /* WP-4.G (RR-3), a mask of MK_UNREL_*: unmapped_ratio above 5 %; a /ToUnicode that contradicts the font's encoding; digits of another script */
-    int       scanned;                           /* image_cover >= 0.85 and fewer than 20 visible characters: SCANNED_PAGE (WP-2.7: also a picture page that the person had read by OCR, see picture) */
-    int       picture;                           /* WP-2.7 (C50): image_cover >= 0.85 and 20 or more visible characters: mostly a picture with some real text (a stamped number, a footer) */
+    int       scanned;                           /* fewer than 20 visible characters, and something else is there: a picture (image_cover >= 0.05) or shapes (drawn): SCANNED_PAGE (WP-2.7: also a picture page
+                                                  * that the person had read by OCR, see picture). 1.0.1: it took 85 % of the page before, so a scan with margins passed as an empty page */
+    int       picture;                           /* WP-2.7 (C50): 20 or more visible characters and image_cover >= 0.50 (0.85 before 1.0.1): mostly a picture with some real text (a stamped number, a footer): PICTURE_PAGE */
+    int       drawn;                             /* 1.0.1: few characters and many path segments that no rule, box or table has: letters may be drawn as shapes */
     int       loader_failed;                     /* CJK font requests failed while this page was read (mk_fonts_require has the details) */
     int       layers_forced;                     /* optional-content layers that were off in the document and were switched on for this index */
     int       n_fonts; char **font_names;        /* font_id indexes this table */
@@ -113,7 +115,7 @@ int  mk_text_word_gap(const mk_textpage *t, int i);
  * quad arrays are malloc'd; free them with mk_text_hits_free(). *hits grows by realloc; both functions return 0, or -1 when out of memory. */
 int  mk_text_hit_from_span(const mk_textpage *t, mk_span sp, mk_hit *h);
 int  mk_text_find_in_page(const mk_textpage *t, const char *needle_utf8, int flags, mk_hit **hits, int *n, int *cap);
-/* Writes one JSON object into an open array for each condition of the page: TEXT_UNRELIABLE, SCANNED_PAGE (codes, ratio,
+/* Writes one JSON object into an open array for each condition of the page: TEXT_UNRELIABLE, SCANNED_PAGE, PICTURE_PAGE (codes, ratio,
  * English text and the Korean text of design 6.9). Returns how many it wrote. PII scans and the CLI share this. */
 int  mk_text_warnings_json(const mk_textpage *t, mk_json_out *j);
 

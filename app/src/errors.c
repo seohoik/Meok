@@ -75,7 +75,7 @@ static const ErrRow k_err[] = {
     {"SCAN_CANCELLED", L"찾기를 취소했습니다. 목록은 그대로입니다. 다시 찾으려면 [찾기]를 누르세요.", L"The scan was cancelled. The list is unchanged. Press Find to scan again."},
     {"APPLY_CANCELLED", L"가림 적용을 취소했습니다. 문서는 그대로입니다. 다시 적용하려면 [적용]을 누르세요.", L"The redaction was cancelled. The document is unchanged. Press Apply to try again."},
     {"NOTHING_TO_REDACT", L"가림 표시한 항목이 없어 적용하지 않았습니다. 개인정보를 찾거나 영역을 직접 지정한 뒤 다시 시도하세요.", L"Nothing is marked, so nothing was applied. Find personal data or mark an area, then try again."},
-    {"SCANNED_PAGE", L"%ls쪽은 스캔 이미지입니다. 글자를 자동으로 찾을 수 없으니 영역을 직접 지정하세요.", L"Page %ls is a scan. Text cannot be found automatically, so mark areas by hand."},
+    {"SCANNED_PAGE", L"%ls쪽은 스캔이나 그림입니다. 글자를 자동으로 찾을 수 없으니 영역을 직접 지정하세요.", L"Page %ls is a scan or a picture. Text cannot be found automatically, so mark areas by hand."},
     {"TEXT_UNRELIABLE", L"%ls쪽은 글자 정보가 깨져 있어 자동 탐지를 믿을 수 없습니다. 영역을 직접 지정하거나 쪽 전체를 이미지로 가리세요.", L"Text on page %ls is broken, so automatic detection cannot be trusted. Mark areas by hand or redact the page as an image."},
     {"IMAGE_SHARED", L"같은 그림이 다른 쪽(%ls)에도 쓰여 그 쪽에는 원래 그림이 남아 있습니다. 그 쪽에도 영역을 표시하세요.", L"The same picture is used on other pages (%ls) and keeps its pixels there. Mark those places too."},
     {"FORM_VALUE_SHARED", L"가린 양식 칸의 값이 다른 쪽(%ls)에도 보여 파일에 그대로 남아 있습니다. 그 쪽에도 영역을 표시하세요.", L"A form field you covered is also shown on other pages (%ls), so its value stays in the file. Mark those places too."},

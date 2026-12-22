@@ -252,7 +252,7 @@ static void free_state(rd_state *st)
     free(st->sh);
 }
 
-/* warn: an open JSON array that receives the page warnings (TEXT_UNRELIABLE, SCANNED_PAGE). Returns MK_OK or the failure of reading a page. */
+/* warn: an open JSON array that receives the page warnings (TEXT_UNRELIABLE, SCANNED_PAGE, PICTURE_PAGE). Returns MK_OK or the failure of reading a page. */
 static mk_status prepare(mk_session *s, const mk_mark *marks, int n, rd_state *st, mk_json_out *warn)
 {
     int npg = mk_page_count(s), i, k, cur = -1;
