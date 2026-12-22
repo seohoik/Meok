@@ -23,7 +23,7 @@ It also missed numbers: resident numbers that break at a line end, that stand af
 - Pages that are scans or mostly pictures are named as not read, also when the picture has margins or is as small as an identity card.
 - Changing the mask searches again, and ticks that were set by hand are kept.
 - `redact --from-scan` refuses a scan result that belongs to another file. `--strict` counts the warnings of the search. `--auto` and `--pii` report low-confidence items that were left in the file.
-- Long documents with many marks are much faster: 1,250 marks on 50 pages took 29 s to apply and now take 0.5 s.
+- Long documents with many marks are much faster: 1,250 marks on 50 pages took 27 s to apply and now take 0.1 s.
 
 ### Your work and your files
 
@@ -45,6 +45,7 @@ It also missed numbers: resident numbers that break at a line end, that stand af
 - Names, and text inside pictures, can still be missed. Read the result before you share it.
 - A resident number that is split over two table cells without a hyphen is not recognised.
 - Saving a document of several thousand pages takes longer than in 1.0.0, because the file is now written from a second copy.
+- As in 1.0.0, a page that is put together from around a hundred parts which all share one resource list can keep a search or a redaction from finishing. Nothing is written in that case.
 
 ### 한국어 요약
 
