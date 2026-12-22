@@ -1,4 +1,4 @@
-Meok 1.0.1
+Meok 1.0.2
 
 Copyright (C) 2026 the Meok author
 MuPDF is Copyright (C) 2006-2026 Artifex Software, Inc.
@@ -7,8 +7,8 @@ Meok is free software: you can redistribute it and modify it under the terms of 
 Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY
 WARRANTY. The full text is in AGPL-3.0.txt.
 
-Source code: the source code of Meok.exe and meok-cli.exe is the file Meok-source-1.0.1.zip, which is distributed beside the installer and the portable zip, in the same place,
-under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the two patches to MuPDF, the MuPDF 1.28.7 source archive as it was
+Source code: the source code of Meok.exe and meok-cli.exe is the file Meok-source-1.0.2.zip, which is distributed beside the installer and the portable zip, in the same place,
+under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the three patches to MuPDF, the MuPDF 1.28.7 source archive as it was
 downloaded, the licence texts and BUILDING.md, which says how to build the same program again.
 
 This software is based in part on the work of the Independent JPEG Group.
@@ -20,7 +20,7 @@ Meok contains the parts below. Each has its licence text in this folder.
   Meok
       licence: AGPL-3.0-or-later
       files:   AGPL-3.0.txt, NOTICE.txt
-  MuPDF 1.28.7 (Artifex Software), with Meok's two patches
+  MuPDF 1.28.7 (Artifex Software), with Meok's three patches
       licence: AGPL-3.0-or-later
       files:   AGPL-3.0.txt, MuPDF-README.txt, MuPDF-modifications.txt
   Adobe CMap resources (the character-code tables for Japanese, Chinese and Korean fonts), compiled into MuPDF

@@ -32,7 +32,7 @@ typedef struct { int abort; int progress; int progress_max; } mk_progress;  /* s
 
 mk_status   mk_global_init(const char *data_dir_utf8);         /* font index is built lazily. WP-4.8: NULL keeps what is set (the default is %LOCALAPPDATA%\\Meok); "" means NO data folder: a save asks for no backup (a run with no profile) */
 void        mk_global_shutdown(void);
-const char *mk_version(void);                                   /* "meok 1.0.1 (mupdf 1.28.7)" */
+const char *mk_version(void);                                   /* "meok 1.0.2 (mupdf 1.28.7)" */
 
 mk_status   mk_open(const char *path_utf8, const char *password_or_null, mk_session **out);
 void        mk_close(mk_session *s);

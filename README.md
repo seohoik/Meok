@@ -21,7 +21,7 @@ Redaction is a tool, not a guarantee. Read the result before you share it.
 - A number that is split between visible and invisible text on the same line is not recognised.
 - The program comes without any warranty (see the licence).
 
-[CHANGELOG.md](CHANGELOG.md) lists what changed in each version. **If you redacted files with 1.0.0, read it first.**
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each version. **If you redacted files with 1.0.0 or 1.0.1, read it first.**
 
 ## Build
 

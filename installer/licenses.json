@@ -34,7 +34,7 @@
  ],
  "components": [
   {"id": "meok", "name": "Meok", "licence": "AGPL-3.0-or-later", "files": ["AGPL-3.0.txt", "NOTICE.txt"]},
-  {"id": "mupdf", "name": "MuPDF 1.28.7 (Artifex Software), with Meok's two patches", "licence": "AGPL-3.0-or-later", "files": ["AGPL-3.0.txt", "MuPDF-README.txt", "MuPDF-modifications.txt"], "sources": ["source/*"]},
+  {"id": "mupdf", "name": "MuPDF 1.28.7 (Artifex Software), with Meok's three patches", "licence": "AGPL-3.0-or-later", "files": ["AGPL-3.0.txt", "MuPDF-README.txt", "MuPDF-modifications.txt"], "sources": ["source/*"]},
   {"id": "adobe-cmaps", "name": "Adobe CMap resources (the character-code tables for Japanese, Chinese and Korean fonts), compiled into MuPDF", "licence": "BSD-3-Clause (Adobe)", "files": ["Adobe-CMaps-BSD-3.txt"], "notices": [{"path": "source/pdf/pdf-cmap-load.c", "contains": "cmaps/"}]},
   {"id": "ucdn", "name": "UCDN, Unicode database access (Grigori Goronzy)", "licence": "ISC", "files": ["UCDN-ISC.txt"], "notices": [{"path": "source/fitz/ucdn.c", "contains": "Goronzy"}]},
   {"id": "grisu2", "name": "Grisu2, number to text (Florian Loitsch)", "licence": "MIT", "files": ["Grisu2-MIT.txt"], "notices": [{"path": "source/fitz/ftoa.c", "contains": "Loitsch"}]},

@@ -1,6 +1,8 @@
 # Changes
 
-## Not released yet
+## 1.0.2 (2026-12-22)
+
+This version corrects faults of 1.0.0 and 1.0.1 in redaction and in the editing of text. It adds no feature.
 
 ### If you redacted files with 1.0.0 or 1.0.1
 

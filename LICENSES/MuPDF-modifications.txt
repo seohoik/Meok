@@ -12,5 +12,9 @@ Each patch carries the same notice in its own header. The patches themselves are
       Meok addition for MuPDF 1.28.7: a hook at the place where removed text was.
       files changed: include/mupdf/pdf/interpret.h, include/mupdf/pdf/page.h, source/pdf/pdf-clean.c, source/pdf/pdf-op-filter.c
       Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-20.
+  0003-stroke-state-of-stroked-text.patch  (SHA-256 b0572eb9f0f622a3e64b29a02a5d4ae39fbb987814898d27259653161c48dc91)
+      MuPDF 1.28.7: stroked text loses its line width when the page is filtered.
+      files changed: source/pdf/pdf-op-filter.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-22.
 
 No other change is made to MuPDF. The Producer field of a document is not altered by Meok.
