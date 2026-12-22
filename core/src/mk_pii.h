@@ -60,6 +60,24 @@ void mk_pii_context(const mk_pii_stream *st, int pos, const mk_pii_label *tab, m
  * a label that makes one weaker, or turns it into something else, has to own it. */
 unsigned mk_pii_owner(const mk_pii_stream *st, int pos, const mk_pii_label *tab, const char *label[4]);
 
+/* 1.0.2: a letter-spaced number. A page has a space, or a cell gap, wherever two characters stand further apart than usual, so a number set with wide spacing has one between all of its characters
+ * or, near the limit, between some ("01 0-23 45-6789"). This is the text from position i on without that white space, as far as digits and the marks of numbers go. A line break stays, and
+ * only beside a hyphen; it ends the text elsewhere. What the white space may mean is for the matcher to say. */
+enum { MK_PII_COMPACT = 26 };
+typedef struct {
+    uint32_t cp[MK_PII_COMPACT], lc[MK_PII_COMPACT];
+    int at[MK_PII_COMPACT];                      /* stream positions */
+    unsigned char gap[MK_PII_COMPACT];           /* before the entry stood 1: a space, 2: a cell gap, 0: nothing */
+    int n, blanks;                               /* entries; white space left out */
+} mk_pii_compact;
+void mk_pii_compact_at(const mk_pii_stream *st, int i, mk_pii_compact *v);
+/* Does the row of single digits that is v [a, b) go on before it (dir -1) or after it (dir 1)? The number of further digits: 0, 1 or 2 (two and more). Where the stream has positions they have to
+ * stand at the same pitch: a word space between two letter-spaced numbers is wider. Elsewhere a digit counts that stands by itself after a space or a cell gap. */
+int  mk_pii_row_beside(const mk_pii_stream *st, const mk_pii_compact *v, int a, int b, int dir);
+/* Do the digits of v in [a, b) stand at even distances on the page? That is letter spacing, whichever of them were far enough apart to get a space; figures side by side ("0 10 20 30 40 50") are not
+ * even. s1, s2: entries that begin a group: the distance before them does not count, and white space there alone is no letter spacing. 0 also where the stream has no positions. */
+int  mk_pii_even_pitch(const mk_pii_stream *st, const mk_pii_compact *v, int a, int b, int s1, int s2);
+
 /* ---- the matchers (mk_pii_rrn.c, mk_pii_phone.c): append to *out, return the number appended ---- */
 int  mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *out);
 int  mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *out);

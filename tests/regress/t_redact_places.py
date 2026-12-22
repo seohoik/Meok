@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""t_redact_places.py: names and numbers outside the page text (bookmarks, comments), a long list of names, and the second search of the saved file (1.0.1).
+"""t_redact_places.py: names and numbers outside the page text (bookmarks, comments), a long list of names, the second search of the saved file (1.0.1), and numbers set with wide
+letter spacing (1.0.2).
 
     python3 tests/regress/t_redact_places.py --exe build/out/release/meok-cli.exe [--runner CMD] [--work DIR] [--keep]
 
@@ -67,6 +68,40 @@ def strings(path: Path):
     return "\n".join(text)
 
 
+SPACED = ["010-2345-6789", "02-345-6789", "(031) 777-8899", "+82-10-9876-5432", "010.3456.7891", "010 4567 8912", "01056789123", "0507-234-5678", "010)6789-1234", "900101-1234568"]
+UNEVEN = [0.3, -0.25, 0.1, -0.3, 0.25, -0.05, 0.2, -0.2, 0.0, -0.15, 0.3, -0.3, 0.15]              # pt, added to the letter spacing in turn
+
+
+ROWS = ["900101-1234568 010-1234-5678", "010-2345-6789 02-345-6789", "1 010-9876-5432", "12 01056789123", "3 900101-1234568", "02 010-3456-7891 7"]      # more than one figure on a row
+FIGURES = ["2026-12-18", "01011010011", "010234567891", "12-2026-0412", "1,234,567", "3.141592653589"]      # none of them a number to remove
+
+
+def spaced(rows, gap, uneven=()):
+    """A page with one row for each text and `gap` pt more than usual after every character."""
+    out, k = ["BT /F1 12 Tf 40 760 Td"], 0
+    for t in rows:
+        out.append("[")
+        for c in t:
+            out.append("(%s) %.1f" % ("\\" + c if c in "()" else c, -(gap + (uneven[k % len(uneven)] if uneven else 0)) / 12 * 1000))
+            k += 1
+        out.append("] TJ 0 -30 Td")
+    return " ".join(out) + " ET"
+
+
+def page_digits(path: Path):
+    """The digits that the page still draws, in the order of the file."""
+    raw, out = path.read_bytes(), ""
+    for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, re.S):
+        try:
+            p = zlib.decompress(m.group(1))
+        except zlib.error:
+            p = m.group(1)
+        if b" Tf" in p:
+            for s in re.finditer(rb"\(((?:\\.|[^\\()])*)\)|<([0-9A-Fa-f\s]+)>", p, re.S):
+                out += (s.group(1) if s.group(1) is not None else bytes.fromhex(re.sub(rb"\s", b"", s.group(2)).decode())).decode("latin-1")
+    return re.sub(r"\D", "", out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", required=True)
@@ -122,6 +157,13 @@ def main():
         n = strings(work / (name + ".out.pdf")).count(NAMES[0]) if (work / (name + ".out.pdf")).exists() else -1
         return name, got[1] + ([] if n == 1 else ["%d bookmarks with the name are left, not 1" % n])
 
+    def spacing(name, content, left):
+        """`left`: the digits that may stay on the page."""
+        make_pdf(work / (name + ".pdf"), content)
+        got = case(name, ["--pii", "rrn,phone", "--rect", "1:1,1,9,9"], 0, second=0)
+        d = page_digits(work / (name + ".out.pdf")) if (work / (name + ".out.pdf")).exists() else ""
+        return name, got[1] + ([] if d == left else ["%d digits are left, not %d: %s" % (len(d), len(left), d[:60])])
+
     box = ["--rect", "1:1,1,9,9"]
     label = lambda n: "성명: " + n
     many = [chr(0xAC00 + 28 * (i % 19) * 21 + 28 * (i % 7)) + chr(0xAC00 + 28 * (100 + i)) for i in range(300)]      # two syllables each, all different
@@ -161,6 +203,13 @@ def main():
             lambda: case("clean", ["--pii", "rrn,phone", "--strict"], 0, ["234568", "1111-2222"], second=0),
             lambda: case("company", ["--pii", "rrn,phone"], 0, ["1111-2222"], second=0),
             lambda: case("layer_name", ["--pii", "rrn", *box], 0, second=1),
+            # a masked resident number keeps its date and the digit after it
+            *[lambda n=n, g=g, u=u: spacing(n, spaced(SPACED, g, u), "9001011") for n, g, u in (
+                ("spaced_0", 0, ()), ("spaced_2", 2, ()), ("spaced_4", 4, ()), ("spaced_9", 9, ()), ("spaced_boxes", 20, ()), ("uneven_1.8", 1.8, UNEVEN), ("uneven_2", 2, UNEVEN),
+                ("uneven_3", 3, [2 * u for u in UNEVEN]))],
+            *[lambda n=n, g=g, u=u: spacing(n, spaced(ROWS, g, u), "9001011" + "1" + "12" + "3" + "9001011" + "02" + "7") for n, g, u in (
+                ("rows_0", 0, ()), ("rows_2", 2, ()), ("rows_4", 4, ()), ("rows_9", 9, ()), ("rows_uneven", 1.8, UNEVEN))],
+            lambda: spacing("spaced_figures", spaced(FIGURES, 4), re.sub(r"\D", "", "".join(FIGURES))),
         ]
         with ThreadPoolExecutor(max_workers=4) as ex:
             for name, bad in ex.map(lambda j: j(), jobs):

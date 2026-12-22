@@ -410,9 +410,20 @@ static void t_rrn_shapes(mk_test *t)
     ck1(t, "9 0 0 1 0 1 - 1 2 3 4 5 6 8", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
     ck1(t, "9 0 0 1 0 1 1 2 3 4 5 6 8", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
     none(t, "9 0 0 1 0 1 1 2 3 4 5 6 8 9", &k_cfg);                      /* a longer letter-spaced chain */
-    none(t, "1 9 0 0 1 0 1 - 1 2 3 4 5 6 8", &k_cfg);
+    ck1(t, "1 9 0 0 1 0 1 - 1 2 3 4 5 6 8", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234568", MK_TAG_LONG_CHAIN);      /* 1.0.2: a row number before it? Its hyphen says enough to list it */
+    none(t, "1 9 0 0 1 0 1 1 2 3 4 5 6 8", &k_cfg);
+    ck1(t, "12 9 0 0 1 0 1 - 1 2 3 4 5 6 8", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
     ck1(t, "9 0 0 1 0 1-1 2 3 4 5 6 8", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);           /* 1.0.1: a hyphen between two spaced groups, or a spaced and a plain one */
     ck1(t, "9 0 0 1 0 1 - 1234568", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
+    ck1(t, "9 001 01-1 234 568", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);                /* 1.0.2: uneven letter spacing, and one digit to a box */
+    ck1(t, "90 01 01 - 1234567", &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9001011234567", 0);
+    ck1(t, "90 0101 -12345 68", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
+    ck1(t, "9\t0\t0\t1\t0\t1\t-\t1\t2\t3\t4\t5\t6\t8", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
+    ck1(t, "9\t0\t0\t1\t0\t1\t1\t2\t3\t4\t5\t6\t8", &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9001011234568", 0);
+    none(t, "9 001 01 1 234 568", &k_cfg); none(t, "9 013 32-1 234 567", &k_cfg); none(t, "9 001 01-1 234 5689", &k_cfg);
+    none(t, "0\t1\t0\t1\t0\t1\t1\t0\t1\t1\t0\t0\t1", &k_cfg);                                       /* a row of flags */
+    ck1(t, "9\t0\t0\t1\t0\t1\t1\t2\t3\t4\t5\t6\t8\t3", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234568", MK_TAG_LONG_CHAIN);      /* one more cell: a column of its own? */
+    none(t, "9\t0\t0\t1\t0\t1\t1\t2\t3\t4\t5\t6\t8\t3\t7", &k_cfg);
     none(t, "900101 1 2 3 4 5 6 8", &k_cfg);                             /* without a hyphen a row of single digits is a row of single digits */
     none(t, "900101\t1234568", &k_cfg);                                  /* a table-cell boundary is not a separator (stated limit) */
     /* boundaries */
@@ -633,6 +644,58 @@ static void t_phone_variants(mk_test *t)
     none(t, "010-3456789", &k_cfg); none(t, "010-345678901", &k_cfg); none(t, "010)123-4567", &k_cfg);
     none(t, "2026 -12 -18", &k_cfg); none(t, "02- 12- 2026", &k_cfg); none(t, "(010) 12-3456", &k_cfg);
     none(t, "080)123-4567", &k_cfg);
+}
+
+/* 1.0.2: letter spacing: the page has a space, or a cell gap ("\t"), between the characters */
+static void t_phone_spaced(mk_test *t)
+{
+    mk_pii_list l;
+    sc x;
+    memset(&l, 0, sizeof l);
+    ck1(t, "0 1 0 - 2 3 4 5 - 6 7 8 9", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "0 1 0-2 3 4 5-6 7 8 9", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "0\t1\t0\t-\t2\t3\t4\t5\t-\t6\t7\t8\t9", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "0 1 0 . 2 3 4 5 . 6 7 8 9", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01023456789", 0);
+    ck1(t, "0 1 0 2 3 4 5 6 7 8 9", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01023456789", 0);
+    ck1(t, "휴 대 폰 : 0 1 0 2 3 4 5 6 7 8 9", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "0\t1\t0\t2\t3\t4\t5\t6\t7\t8\t9", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01023456789", 0);          /* one digit to a box */
+    ck1(t, "0 1 0 ) 2 3 4 5 - 6 7 8 9", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "( 0 3 1 ) 7 7 7 - 8 8 9 9", &k_cfg, "landline", MK_CONF_HIGH, 1, "0317778899", 0);
+    ck1(t, "( 02 ) 345-6789", &k_cfg, "landline", MK_CONF_HIGH, 1, "023456789", 0);
+    ck1(t, "0 2 - 3 4 5 - 6 7 8 9", &k_cfg, "landline", MK_CONF_HIGH, 1, "023456789", 0);
+    ck1(t, "0 2 3 4 5 6 7 8 9", &k_cfg, "landline", MK_CONF_LOW, 0, "023456789", 0);
+    ck1(t, "0 5 0 7 - 2 3 4 - 5 6 7 8", &k_cfg, "safe", MK_CONF_HIGH, 1, "05072345678", 0);
+    ck1(t, "+ 8 2 - 1 0 - 2 3 4 5 - 6 7 8 9", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "8 2 - 1 0 - 2 3 4 5 - 6 7 8 9", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01023456789", 0);
+    ck1(t, "0 1 0 - 2 3 4 5 -\n6 7 8 9", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "팩 스 0 2 - 3 4 5 - 6 7 8 9", &k_cfg, "fax", MK_CONF_HIGH, 1, "023456789", MK_TAG_LANDLINE);
+    /* near the limit only some of the distances become a space: hyphens hold the number together */
+    ck1(t, "01 0-23 45-6789", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "0 10 -2345- 67 8 9.", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "(031) 777-889 9", &k_cfg, "landline", MK_CONF_HIGH, 1, "0317778899", 0);
+    none(t, "0 10 20 30 40 50", &k_cfg);                                                                     /* an axis: eleven digits that begin with 010 */
+    none(t, "01 02 03 04 05 6", &k_cfg); none(t, "0 10 2345 6789", &k_cfg); none(t, "010 23 45 67 89", &k_cfg);
+    /* rows of single digits */
+    none(t, "0 1 0 1 1 0 1 0 0 1 1", &k_cfg); none(t, "0 1 0 2 3 4 5 6 7 8 9 1", &k_cfg); none(t, "3 0 1 0 2 3 4 5 6 7 8 9", &k_cfg);
+    none(t, "0 1 0 - 2 3 4 5 - 6 7 8", &k_cfg); none(t, "0 2 - 1 2 - 2 0 2 6", &k_cfg); none(t, "2 0 2 6 - 1 2 - 1 8", &k_cfg);
+    ck1(t, "0\t1\t6\t2\t3\t4\t5\t6\t7\t8\t9", &k_cfg, "mobile", MK_CONF_LOW, 0, "01623456789", 0);              /* cells, and not 010 */
+    ck1(t, "3\t0\t1\t0\t2\t3\t4\t5\t6\t7\t8\t9", &k_cfg, "mobile", MK_CONF_LOW, 0, "01023456789", MK_TAG_LONG_CHAIN);
+    ck1(t, "12\t0\t1\t0\t2\t3\t4\t5\t6\t7\t8\t9", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01023456789", 0);                 /* a row number of two digits is another column */
+    none(t, "3\t7\t0\t1\t0\t2\t3\t4\t5\t6\t7\t8\t9", &k_cfg);
+    ck1(t, "0 1 0 - 2 3 4 5 - 6 7 8 9 1", &k_cfg, "mobile", MK_CONF_LOW, 0, "01023456789", MK_TAG_LONG_CHAIN);
+    ck1(t, "9 0 1 0 - 2 3 4 5 - 6 7 8 9", &k_cfg, "mobile", MK_CONF_LOW, 0, "01023456789", MK_TAG_LONG_CHAIN);
+    mk_pii_scan_string("0 1 0 - 2 3 4 5 - 6 7 8 9 0 2 - 3 4 5 - 6 7 8 9", &k_cfg, PII_TYPES, 0, MK_LOC_PAGE, "", &l);
+    ckf(t, l.n == 2 && l.a[0].h.conf == MK_CONF_HIGH && l.a[1].h.conf == MK_CONF_HIGH, "two letter-spaced numbers on a row: %d items", l.n);
+    mk_pii_list_free(&l);
+    sc_run(&x, "0 2 - 1 2 3 - 4 5 6 7 내 선 1 2 3", &k_cfg);
+    ckf(t, only(&x) && strcmp(rng(&x, only(&x)->mb, only(&x)->me), "0 2 - 1 2 3 - 4 5 6 7 내 선 1 2 3") == 0, "a letter-spaced extension");
+    sc_free(&x);
+    /* a figure before a number, which looks like an area code */
+    ck1(t, "02 010-2345-6789", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "031 010 2345 6789", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01023456789", 0);
+    ck1(t, "02 031 2345 6789", &k_cfg, "landline", MK_CONF_MEDIUM, 1, "03123456789", 0);
+    ck1(t, "02 070-2345-6789", &k_cfg, "voip", MK_CONF_HIGH, 1, "07023456789", 0);
+    ck1(t, "02-345-6789 010", &k_cfg, "landline", MK_CONF_HIGH, 1, "023456789", 0);
 }
 
 static void t_phone_rows(mk_test *t)
@@ -1197,6 +1260,7 @@ const mk_test_case mk_tests_pii[] = {
     { "pii.rrn.age", t_age_boundary },
     { "pii.phone.forms", t_phone_forms },
     { "pii.phone.variants", t_phone_variants },
+    { "pii.phone.spaced", t_phone_spaced },
     { "pii.phone.rows", t_phone_rows },
     { "pii.phone.near", t_phone_near },
     { "pii.phone.ref", t_phone_ref },

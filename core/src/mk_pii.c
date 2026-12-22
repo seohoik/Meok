@@ -67,6 +67,60 @@ mk_pii_m *mk_pii_ml_add(mk_pii_ml *l)
 
 void mk_pii_ml_free(mk_pii_ml *l) { free(l->a); memset(l, 0, sizeof *l); }
 
+/* ====================================================================== letter-spaced numbers */
+
+static int is_numch(uint32_t c) { return ISD(c) || c == '-' || c == '.' || c == '(' || c == ')' || c == '+' || c == '/' || c == '_' || c == '~' || c == '='; }
+
+void mk_pii_compact_at(const mk_pii_stream *st, int i, mk_pii_compact *v)
+{
+    int p = i, gap = 0;
+    v->n = v->blanks = 0;
+    for (; p < st->n && v->n < MK_PII_COMPACT; p++) {
+        uint32_t c = st->cp[p];
+        if (c == ' ' || c == MK_TOK_GAP) { gap = c == ' ' && gap < 2 ? 1 : 2; continue; }
+        if (c == MK_TOK_LB) { if (v->n == 0 || !(v->cp[v->n - 1] == '-' || (p + 1 < st->n && st->cp[p + 1] == '-'))) break; }
+        else if (!is_numch(c)) break;
+        v->cp[v->n] = c; v->lc[v->n] = st->lc[p]; v->at[v->n] = p; v->gap[v->n] = (unsigned char)gap;
+        v->blanks += gap > 0; v->n++; gap = 0;
+    }
+}
+
+int mk_pii_row_beside(const mk_pii_stream *st, const mk_pii_compact *v, int a, int b, int dir)
+{
+    float pitch = 0;
+    int k, p = dir < 0 ? v->at[a] : v->at[b - 1];
+    if (st->xpos) for (k = a + 1; k < b; k++) if (ISD(v->cp[k]) && ISD(v->cp[k - 1])) {
+        float x0 = st->xpos(st->user, v->at[k - 1]), x1 = st->xpos(st->user, v->at[k]);
+        if (x0 >= 0 && x1 - x0 > pitch) pitch = x1 - x0;                          /* the widest: the spacing may be uneven */
+    }
+    for (k = 0; k < 2; k++, p += 2 * dir) {
+        int g = p + dir, q = p + 2 * dir, o = p + 3 * dir;
+        if (q < 0 || q >= st->n || !(st->cp[g] == ' ' || st->cp[g] == MK_TOK_GAP) || !ISD(st->cp[q])) break;
+        if (pitch > 0) {
+            float d = (st->xpos(st->user, q) - st->xpos(st->user, p)) * (float)dir;
+            if (d <= 0 || d > 1.35f * pitch) break;
+        } else if (o >= 0 && o < st->n && ISD(st->cp[o])) break;                  /* a longer number: another column */
+    }
+    return k;
+}
+
+int mk_pii_even_pitch(const mk_pii_stream *st, const mk_pii_compact *v, int a, int b, int s1, int s2)
+{
+    float lo = 0, hi = 0;
+    int k, n = 0, inside = 0;
+    if (!st->xpos) return 0;
+    for (k = a + 1; k < b; k++) {
+        float x0, x1;
+        if (k == s1 || k == s2 || !ISD(v->cp[k]) || !ISD(v->cp[k - 1])) continue;
+        x0 = st->xpos(st->user, v->at[k - 1]); x1 = st->xpos(st->user, v->at[k]);
+        if (x0 < 0 || x1 <= x0) return 0;
+        if (n == 0 || x1 - x0 < lo) lo = x1 - x0;
+        if (n == 0 || x1 - x0 > hi) hi = x1 - x0;
+        n++; inside += v->gap[k] > 0;
+    }
+    return inside > 0 && hi <= 1.25f * lo;
+}
+
 /* ====================================================================== context labels */
 
 static int is_alpha(uint32_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }

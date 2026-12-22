@@ -10,6 +10,8 @@
  * figures fits by chance in about one row of seven, a column of real numbers in every row: such pairs are reported only when at least a third of those in the same text fit.
  * Mobile number: 010, 011, 016 to 019, or 82 and the same without the 0, then three or four digits and four digits, with up to three marks of any kind between the groups, or none.
  * Landline, 070 and 050: the same with at least one mark at both places and all on one row.
+ * Letter spacing (1.0.2): white space or a cell gap may stand between any two digits of a number whose groups are marked off by something other than white space; and between all digits of a mobile
+ * number that has no such marks, unless it consists of nothing but 0 and 1 (a row of flags).
  *
  * Left out: what lies in a kept entry (the person saw it and left it), and digits with a mark of this redaction between them (the visible start of a masked number beside the next column).
  * Not covered: names (V2 and V3 look for every confirmed name), company numbers such as 1588-0000, pictures, and forms that no page draws. */
@@ -45,6 +47,28 @@ static int groups(const uint32_t *s, int n, int i, const char *pat, char *d)
     return i;
 }
 
+/* 1.0.2: cnt digits from i on with at most one space or cell gap between two of them: the end, or -1. *places and *blanks count the places between them and those that are not empty. */
+static int spread(const uint32_t *s, int n, int i, int cnt, char *d, int *places, int *blanks)
+{
+    int k;
+    for (k = 0; k < cnt; k++, i++) {
+        if (k) { ++*places; if (i < n && (s[i] == ' ' || s[i] == MK_TOK_GAP)) { ++*blanks; i++; } }
+        if (i >= n || !dig(s[i])) return -1;
+        d[k] = (char)s[i];
+    }
+    d[cnt] = '\0';
+    return i;
+}
+
+/* 1.0.2: up to four gap characters from i on: the position after them; *mark: one of them is not white space, *any: there is one at all */
+static int between(const uint32_t *s, int n, int i, int *mark, int *any)
+{
+    int k = 0;
+    for (*mark = 0; i < n && k < 4 && gap(s[i]); i++, k++) if (!blank(s[i])) *mark = 1;
+    *any = k > 0;
+    return i;
+}
+
 static int date_ok(const char *d)
 {
     static const int days[] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -61,6 +85,14 @@ static int check_ok(const char *d, int cells)                                 /*
     return !cells && (d[6] == '3' || d[6] == '4' || d[6] == '7' || d[6] == '8') && d[0] >= '2' && d[0] <= '4';
 }
 
+/* 1.0.2: does a row of single digits go on at e? One more digit by itself after a space or a cell gap */
+static int goes_on(const uint32_t *s, int n, int e)
+{
+    return e + 1 < n && (s[e] == ' ' || s[e] == MK_TOK_GAP) && dig(s[e + 1]) && !(e + 2 < n && dig(s[e + 2]));
+}
+
+static int has_lb(const uint32_t *s, int b, int e) { for (; b < e; b++) if (s[b] == MK_TOK_LB) return 1; return 0; }
+
 /* weak: 1 when the pair stands on its check digit; *misfit: a pair of that kind that does not fit */
 static int rrn_at(const uint32_t *s, int n, int i, char *d, int *weak, int *misfit)
 {
@@ -73,12 +105,20 @@ static int rrn_at(const uint32_t *s, int n, int i, char *d, int *weak, int *misf
         for (b = 0; b < 3; b++) {
             int e = groups(s, n, k, second[b], d + 6);
             if (e < 0 || (e < n && dig(s[e])) || d[6] < '1' || d[6] > '8' || (k == j && (a || b))) continue;
+            if (b == 2 && has_lb(s, k, e) && goes_on(s, n, e)) continue;       /* the start of a masked number, and the next row, digit by digit */
             *weak = !mark;
             if (mark || check_ok(d, cells)) return e;
             *misfit = 1;
         }
     }
-    return -1;
+    {                                                                          /* 1.0.2: uneven letter spacing: the mark between the halves is needed */
+        int pl = 0, bl = 0, mark, any, j = spread(s, n, i, 6, d, &pl, &bl), e;
+        if (j < 0 || !date_ok(d)) return -1;
+        j = between(s, n, j, &mark, &any);
+        if (!mark || (e = spread(s, n, j, 7, d + 6, &pl, &bl)) < 0 || (e < n && dig(s[e])) || d[6] < '1' || d[6] > '8') return -1;
+        *weak = 0;
+        return e;
+    }
 }
 
 static int skip_gap(const uint32_t *s, int n, int i, int max, int row)       /* row: neither a line break nor a cell gap */
@@ -86,6 +126,40 @@ static int skip_gap(const uint32_t *s, int n, int i, int max, int row)       /* 
     int k = 0;
     while (i < n && k < max && gap(s[i]) && !(row && (s[i] == MK_TOK_LB || s[i] == MK_TOK_GAP))) { i++; k++; }
     return i;
+}
+
+/* 1.0.2: a telephone number with white space inside its groups */
+static int phone_spread(const uint32_t *s, int n, int i, char *d)
+{
+    static const struct { const char *p; int mid; } pre[] = { { "010", 4 }, { "011", 0 }, { "016", 0 }, { "017", 0 }, { "018", 0 }, { "019", 0 }, { "070", 0 }, { "050", 0 }, { "02", 0 },
+        { "031", 0 }, { "032", 0 }, { "033", 0 }, { "041", 0 }, { "042", 0 }, { "043", 0 }, { "044", 0 }, { "051", 0 }, { "052", 0 }, { "053", 0 }, { "054", 0 }, { "055", 0 }, { "061", 0 },
+        { "062", 0 }, { "063", 0 }, { "064", 0 } };
+    int t, mid, k, abroad = 0, pl0 = 0, bl0 = 0, j0 = i, mark, any;
+    if (spread(s, n, i, 2, d, &pl0, &bl0) > 0 && !strcmp(d, "82")) {            /* +82 10, 82-(0)10: the first 0 comes back */
+        j0 = between(s, n, spread(s, n, i, 2, d, &pl0, &bl0), &mark, &any);
+        if (j0 < n && s[j0] == '0') j0 = between(s, n, j0 + 1, &mark, &any);
+        abroad = 1;
+    }
+    for (t = 0; t < (int)(sizeof pre / sizeof pre[0]); t++) {
+        int mobile = pre[t].p[1] == '1', len = (int)strlen(pre[t].p) + (pre[t].p[1] == '5' && pre[t].p[2] == '0');      /* 050x */
+        for (mid = 4; mid >= 3; mid--) {
+            int pl = 0, bl = 0, m1, m2, a1, a2, j, flags = 1;
+            if (pre[t].mid && mid != pre[t].mid) continue;
+            d[0] = '0';
+            if ((j = spread(s, n, j0, len - abroad, d + abroad, &pl, &bl)) < 0 || strncmp(d, pre[t].p, strlen(pre[t].p)) != 0) continue;
+            j = between(s, n, j, &m1, &a1);
+            if ((j = spread(s, n, j, mid, d + len, &pl, &bl)) < 0) continue;
+            j = between(s, n, j, &m2, &a2);
+            if ((j = spread(s, n, j, 4, d + len + mid, &pl, &bl)) < 0 || (j < n && dig(s[j])) || !bl) continue;
+            if (m1 && m2) return j;
+            for (k = 0; d[k]; k++) if (d[k] > '1') flags = 0;
+            if (!mobile || flags || bl < pl || !a1 || !a2) continue;            /* white space alone: at every place, or it is a row of figures */
+            if (goes_on(s, n, j)) continue;
+            if (i > 1 && (s[i - 1] == ' ' || s[i - 1] == MK_TOK_GAP) && dig(s[i - 2]) && !(i > 2 && dig(s[i - 3]))) continue;
+            return j;
+        }
+    }
+    return -1;
 }
 
 static int phone_at(const uint32_t *s, int n, int i, char *d)
@@ -127,7 +201,7 @@ int vk_loose_find(const uint32_t *s, int n, unsigned types, vloose *out, int max
         if (!dig(s[i]) || (i > 0 && dig(s[i - 1]))) continue;
         if ((types & (1u << MK_PII_RRN)) && (e = rrn_at(s, n, i, out[c].digits, &weak, &misfit)) > 0) type = MK_PII_RRN;
         nmiss += misfit && !type;
-        if (!type && (types & (1u << MK_PII_PHONE)) && (e = phone_at(s, n, i, out[c].digits)) > 0) type = MK_PII_PHONE;
+        if (!type && (types & (1u << MK_PII_PHONE)) && ((e = phone_at(s, n, i, out[c].digits)) > 0 || (e = phone_spread(s, n, i, out[c].digits)) > 0)) type = MK_PII_PHONE;
         if (!type) continue;
         out[c].weak = type == MK_PII_RRN && weak; nweak += out[c].weak;
         out[c].type = type; out[c].b = i; out[c].e = e; c++;

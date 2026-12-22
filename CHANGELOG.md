@@ -2,6 +2,10 @@
 
 ## Not released yet
 
+### If you redacted files with 1.0.0 or 1.0.1
+
+**Search the redacted files again with this version. If it lists a telephone or resident number, redact that file again from the original.** Where the characters of a number stand more than about 0.15 em further apart than usual (2 points at a size of 12), or each in a box of its own, both versions could leave the number in the file and still report a pass. The second search of 1.0.1 missed most of them as well.
+
 ### Editing the text of a page
 
 - **1.0.0 and 1.0.1 could put the wrong characters on the page.** In a PDF that LibreOffice made, and in others whose fonts use codes of their own, a changed number or word could be drawn as other characters, while the text that is copied from the page was right. Look again at the pages you edited in such files. Meok now uses the font inside the document only for characters that it is seen to show correctly, and another font for the rest.
@@ -13,15 +17,21 @@
 
 ### Redaction
 
+- Telephone numbers with wide letter spacing are found: evenly spaced, unevenly spaced near the limit (`01 0-23 45-6789`), and with one digit to a box. The same holds for resident numbers, which were missed with uneven spacing, in boxes, and where another number with wide spacing stood on the same row. The second search of the saved file looks for them too.
+- Rows of single digits that only look like such a number are left out, or listed without a tick where they could be one.
+- A mobile number after a figure that could be an area code (`02 010-2345-6789`) is found as a whole. It used to be listed without its last four digits and without a tick.
 - Headings that were made bold by outlining no longer become heavier on a page where something is redacted.
 - The labels that Chrome puts on spaces are kept, except those whose text was removed or cannot be told apart from it.
 
 ### Known limits
 
 - Text is edited one line at a time. A paragraph does not wrap again when a line becomes longer.
+- A search word that you type is not found where wide letter spacing separates its digits or Latin letters. Redaction then stops with an error and saves nothing. Korean words are found.
 
 ### 한국어 요약
 
+- **1.0.0과 1.0.1은 자간이 넓은 전화번호와 주민등록번호를 놓치고도 검증을 통과했다고 알릴 수 있었습니다.** 글자 사이가 벌어진 번호나 한 칸에 한 자씩 적힌 번호가 그렇습니다. 이미 가린 파일을 이 버전으로 다시 검색해 보고, 번호가 나오면 원본에서 다시 가리세요.
+- 앞에 `02` 같은 숫자가 붙은 휴대폰 번호(`02 010-2345-6789`)도 온전히 찾습니다.
 - **1.0.0과 1.0.1은 LibreOffice로 만든 PDF 등에서 고친 숫자나 글자를 화면에 다른 글자로 그릴 수 있었습니다.** 복사한 글자는 맞게 나와 알아채기 어렵습니다. 그런 파일에서 글자를 고쳤다면 그 쪽을 다시 확인하세요.
 - Chrome에서 인쇄한 PDF에서도 글자 길이가 달라지는 고치기가 됩니다.
 - 숫자와 한글의 글꼴이 다른 줄도 한 번에 고칠 수 있습니다.

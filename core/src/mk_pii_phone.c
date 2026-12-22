@@ -3,7 +3,8 @@
  * The grammar of 5.3.2 as code, over the normalised stream: mobile (010, 011, 016 to 019), landline (the area codes of the design),
  * 070, 안심번호 (0502 to 0508), the +82 / 0082 / 82 forms with an optional "(0)", the bracketed prefix "(02) 123-4567" and "010)1234-5678"
  * (1.0.1: any prefix), numbers without separators or with one after the prefix only ("010-12345678", 1.0.1), and an extension ("내선 123", "ext 12", "x12", "교환 5"). Representative numbers (15xx, 16xx, 18xx, 080) are found only
- * with cfg->phone_rep. Every candidate starts at the first digit of a digit run (or at "+" or "("), and each group is a maximal digit
+ * with cfg->phone_rep. 1.0.2: a number that is set with wide letter spacing ("0 1 0 - 2 3 4 5 - 6 7 8 9") is read by the same grammar without its white space
+ * (parse_spaced). Every candidate starts at the first digit of a digit run (or at "+" or "("), and each group is a maximal digit
  * run of the exact length the grammar allows, so nothing backtracks and "010-1234-56789" is never a phone number.
  *
  * Deviations from the grammar text, all small and listed in the build notes: the +82 form is also accepted for 070 and 안심번호 and
@@ -147,6 +148,8 @@ static int ref_label_before(const mk_pii_stream *st, int i)
 typedef struct {
     int begin, core_end, end, nat;                      /* nat: where the national digits start (after the country code and "(") */
     int sub, intl, paren, nosep, weak, bare, chain_before, chain_after, ext;
+    int plen;                                           /* digits of the prefix after nat */
+    int spaced, cells, flags01;                         /* 1.0.2: from parse_spaced; with cell gaps between the digits (and not 010, which says enough); nothing but the digits 0 and 1 */
 } pcand;
 
 static void note_sep(pcand *pc, int kind) { if (kind == K_WK) pc->weak = 1; else if (kind == K_BL) pc->bare = 1; }
@@ -175,7 +178,7 @@ static int parse_core(const mk_pii_stream *st, int i, const mk_pii_cfg *cfg, pca
     } else if (AT(p) == '(') { pc->paren = 1; p++; }
     pc->nat = p;
     if ((ix = prefix_at(st, p, zero, &plen)) < 0) return 0;
-    pc->sub = k_pre[ix].sub;
+    pc->sub = k_pre[ix].sub; pc->plen = plen;
     if (pc->sub == MK_PHONE_REPRESENTATIVE && (!cfg->phone_rep || pc->intl)) return 0;
     if (!pc->paren && !pc->intl && AT(p + plen) == ')') pc->paren = 1;           /* "02)345-6789", "031) 777-8899", "010)1234-5678": the prefix closed by a lone bracket (WP-2.3 follow-up; 1.0.1: any prefix) */
     if (pc->paren && (pc->sub == MK_PHONE_REPRESENTATIVE || AT(p + plen) != ')')) return 0;
@@ -209,9 +212,84 @@ static int parse_core(const mk_pii_stream *st, int i, const mk_pii_cfg *cfg, pca
     return 1;
 }
 
+/* 1.0.2: the letter-spaced number at i: the grammar of parse_core over the text without its white space. That white space has to be explained: it stands between all digits of the
+ * number (also as a cell gap, when the spacing is that wide), or the digits stand at an even pitch on the page, or the groups are marked off by hyphens or a bracket, and then it may
+ * stand anywhere ("01 0-23 45-6789"). A row of single digits that goes on is a longer chain, unless the next number begins there. last: where the number before ended; alone: do not look at what stands around it. */
+static int parse_spaced(const mk_pii_stream *st, int i, const mk_pii_cfg *cfg, int last, int alone, pcand *pc)
+{
+    mk_pii_compact v;
+    mk_pii_stream c;
+    int cut, k, plain;
+    if (AT(i) != '0' && AT(i) != '8' && AT(i) != '+' && AT(i) != '(') return 0;
+    mk_pii_compact_at(st, i, &v);
+    if (!v.blanks) return 0;
+    memset(&c, 0, sizeof c);
+    c.cp = v.cp; c.lc = v.lc;
+    for (cut = v.n; cut >= 9; cut--) {                                           /* the longest reading that is a whole number */
+        int pairs = 0, blank = 0, cells = 0, nat, next, before, after;
+        if (cut < v.n && !v.gap[cut] && ISD(v.cp[cut])) continue;
+        memset(pc, 0, sizeof *pc);
+        c.n = cut;
+        if (!parse_core(&c, 0, cfg, pc) || pc->core_end != cut) continue;
+        pc->flags01 = 1;
+        for (k = pc->nat; k < cut; k++) if (ISD(v.cp[k]) && v.cp[k] > '1') pc->flags01 = 0;
+        for (k = 1; k < cut; k++) if (ISD(v.cp[k]) && ISD(v.cp[k - 1])) { pairs++; blank += v.gap[k] > 0; cells += v.gap[k] == 2; }
+        plain = pc->nosep || pc->weak || pc->bare;
+        if (blank < pairs && (plain || cells) && !mk_pii_even_pitch(st, &v, pc->nat, cut, pc->nat + pc->plen, cut - 4)) continue;
+        nat = pc->nat;
+        pc->spaced = 1; pc->weak = plain; pc->cells = cells > 0 && !(pc->plen == 3 && v.cp[nat + 1] == '1' && v.cp[nat + 2] == '0');
+        pc->begin = i; pc->nat = v.at[nat]; pc->core_end = v.at[cut - 1] + 1;
+        if (alone) return 1;
+        next = pc->core_end;
+        before = v.gap[nat + 1] && last != i - 1 ? mk_pii_row_beside(st, &v, 0, cut, -1) : 0;
+        after = v.gap[cut - 1] ? mk_pii_row_beside(st, &v, 0, cut, 1) : 0;
+        if (after) {
+            pcand x;
+            memset(&x, 0, sizeof x);
+            if (parse_core(st, next + 1, cfg, &x) || parse_spaced(st, next + 1, cfg, -1, 1, &x)) after = 0;
+        }
+        if (plain && (before > (cells > 0) || after > (cells > 0))) return 0;    /* with one digit to a cell, one more may be a column of its own */
+        pc->chain_before = before > 0; pc->chain_after = after > 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* An extension after a letter-spaced number: as ext_at, with a space between any two characters. */
+static int ext_spaced(const mk_pii_stream *st, int e)
+{
+    static const uint32_t word[4][4] = { { 0xB0B4, 0xC120, 0, 0 }, { 0xAD50, 0xD658, 0, 0 }, { 'e', 'x', 't', 0 }, { 'x', 0, 0, 0 } };
+    int w, k, q, d;
+    for (w = 0; w < 4; w++) {
+        for (q = e, k = 0; word[w][k]; k++) { if (AT(q) == ' ') q++; if (LC(q) != word[w][k]) break; q++; }
+        if (word[w][k]) continue;
+        if (AT(q) == ' ') q++;
+        if (AT(q) == '.' || AT(q) == '-') { q++; if (AT(q) == ' ') q++; }
+        for (d = 0; ISD(AT(q)) && d < 6; d++) { q++; if (AT(q) == ' ' && ISD(AT(q + 1))) q++; }
+        return d >= 1 && d <= 5 ? q - e : 0;
+    }
+    return 0;
+}
+
+/* 1.0.2: "02 010-2345-6789", the second number of a list and a mobile number, begins like a landline. Is there a better number that begins inside the candidate and goes on after it? */
+static int better_inside(const mk_pii_stream *st, const mk_pii_cfg *cfg, const pcand *pc)
+{
+    int j, second = pc->nat + pc->plen;                                          /* where the second group starts: that of a real number never does with 0 */
+    while (!pc->spaced && second < pc->core_end && !ISD(AT(second))) second++;
+    for (j = pc->begin + 1; j < pc->core_end; j++) {
+        pcand x;
+        uint32_t a = AT(j), b = AT(j - 1);
+        if (!(ISD(a) || a == '+' || a == '(') || ISD(b) || ((b == '-' || b == '.') && ISD(AT(j - 2)))) continue;
+        memset(&x, 0, sizeof x);
+        if (!parse_core(st, j, cfg, &x) || x.nosep || x.core_end <= pc->core_end || ISD(AT(x.core_end))) continue;
+        if ((x.sub == MK_PHONE_MOBILE || !x.weak || (!pc->spaced && j == second && a == '0')) && !((AT(x.core_end) == '-' || AT(x.core_end) == '.') && ISD(AT(x.core_end + 1)))) return 1;
+    }
+    return 0;
+}
+
 int mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *out)
 {
-    int i, found = 0;
+    int i, found = 0, last = -1;                                                 /* last: where the number before ended */
     for (i = 0; i < st->n; i++) {
         pcand pc;
         mk_pii_ctx cx;
@@ -224,15 +302,16 @@ int mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml 
         if (!parse_core(st, i, cfg, &pc)) {
             memset(&pc, 0, sizeof pc);
             pc.begin = i;
-            if (!cfg->phone_rep || !parse_rep15(st, i, &pc)) continue;
+            if (!(cfg->phone_rep && parse_rep15(st, i, &pc)) && !parse_spaced(st, i, cfg, last, 0, &pc)) continue;
         }
-        n = ext_at(st, pc.core_end);
+        n = pc.spaced ? ext_spaced(st, pc.core_end) : ext_at(st, pc.core_end);
         pc.ext = n > 0;
         pc.end = pc.core_end + n;
         if (ISD(AT(pc.end))) continue;
         c = i > 0 ? AT(i - 1) : 0;
-        pc.chain_before = (c == '-' || c == '.') && ISD(AT(i - 2));
-        pc.chain_after = !pc.ext && (AT(pc.end) == '-' || AT(pc.end) == '.') && ISD(AT(pc.end + 1));
+        pc.chain_before |= (c == '-' || c == '.') && ISD(AT(i - 2));
+        pc.chain_after |= !pc.ext && (AT(pc.end) == '-' || AT(pc.end) == '.') && ISD(AT(pc.end + 1));
+        if ((pc.weak || pc.spaced || pc.chain_after) && better_inside(st, cfg, &pc)) continue;
         mk_pii_context(st, i, k_labels, &cx);
         ctx = (cx.classes & (L_CTX | L_FAX)) != 0 || pc.intl == 2;               /* an explicit +82 is as strong as a label (decision 0002) */
         /* confidence table of design 5.3.2 */
@@ -240,6 +319,10 @@ int mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml 
         else if (pc.nosep) lvl = pc.sub == MK_PHONE_MOBILE ? (ctx ? 3 : 2) : (ctx ? 2 : 1);
         else if (pc.paren || !pc.weak) lvl = 3;
         else lvl = ctx ? 3 : 2;
+        if (pc.spaced && pc.nosep && !ctx) {                                     /* without a mark or a label */
+            if (pc.flags01) continue;                                            /* a row of flags */
+            if (pc.cells) lvl = 1;                                               /* a row of a table */
+        }
         if (pc.bare) lvl--;
         if (pc.intl == 1) lvl--;
         if (cx.classes & L_ACCT) lvl--;
@@ -260,11 +343,12 @@ int mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml 
         }
         m->label = (cx.classes & L_ACCT) ? cx.label[2] : cx.nearest;
         m->rule = pc.sub == MK_PHONE_REPRESENTATIVE ? "phone.representative" : pc.nosep ? "phone.nosep" : pc.paren ? "phone.paren" :
-                  pc.intl == 2 ? "phone.intl" : pc.weak ? "phone.weak" : "phone.hyphen";
+                  pc.intl == 2 ? "phone.intl" : pc.spaced ? "phone.spaced" : pc.weak ? "phone.weak" : "phone.hyphen";
         m->score = 0.3f * (float)lvl + (ctx ? 0.03f : 0.0f);
         if (pc.intl) m->norm[nn++] = '0';
         for (k = pc.nat; k < pc.core_end && nn < (int)sizeof m->norm - 1; k++) if (ISD(st->cp[k])) m->norm[nn++] = (char)st->cp[k];
         m->norm[nn] = '\0';
+        last = pc.end;
         i = pc.end - 1;
     }
     return found;
