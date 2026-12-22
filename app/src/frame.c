@@ -829,6 +829,7 @@ void frame_open_file_ex(const wchar_t *path, int page, int priv)
     frame_open_timeline(app_ms());
     sel_doc_changed();
     annot_doc_loading();
+    red_doc_is(path);
     find_doc_changed();
     sidebar_doc_closed();
     sidebar_doc_loading();                                     /* WP-2.9c (C82): "loading" only while a file is being opened */
@@ -858,6 +859,7 @@ void frame_close_doc(void)
     dt_close(fr.serial);
     sel_doc_changed();
     annot_doc_closed();
+    red_doc_is(NULL);
     find_doc_changed();
     sidebar_doc_closed();
     nav_clear();

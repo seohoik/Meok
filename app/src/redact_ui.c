@@ -934,6 +934,7 @@ void red_apply_open(int sanitise_only)
     static const int ids[7] = {R_U_RRN, R_U_PHONE, R_U_NAME, R_U_OTHER, R_U_NONPAGE, R_U_AREA, R_U_RASTER};
     char pv[16];
     if (canvas_state() != 2 || rd.applying || vd_open()) return;
+    if (pii_scanning()) { frame_notice(rs(R_N_SCANNING_SHORT)); return; }             // the list is about to change (1.0.1)
     count_checked(c, scanp, 120);
     for (total = 0, k = 0; k < 7; k++) total += c[k];
     if (sanitise_only) { c[0] = c[1] = c[2] = c[3] = c[5] = c[6] = 0; }              // only what lies outside the pages is this command's
@@ -1051,7 +1052,7 @@ void red_doc_loading(void)
     vd_doc_loading();                                     // the confirmation goes; the result dialog of a save stays (the save reopens the file)
 }
 
-void red_doc_closed(void) { red_doc_loading(); vd_reset_result(); }
+void red_doc_is(const wchar_t *path) { vd_doc_is(path); }
 
 /* ------------------------------------------------------------------ the state file and the self-test's script commands */
 

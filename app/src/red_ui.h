@@ -34,6 +34,7 @@ typedef struct RHit {                                       /* one hit of a scan
     int       id, from;                                     /* the hit's id; the source hit of a propagated name (decision 0008), 0 for any other */
     int       type, subtype, page, loc, conf, layer;        /* mk_pii_type, subtype, 0-based page (-1), MK_LOC_*, MK_CONF_*, 'a' 'b' 'c' 'p' or 0 */
     int       checked, group;
+    int       by_hand;                                      /* 1.0.1: the person set or cleared the tick, so the next search leaves it as it is */
     unsigned  flags, tags;
     int       nq, nm;
     mk_quad  *q, *m;                                        /* what the match covers; what is removed (the back-6 part) */
@@ -105,12 +106,12 @@ void        pii_test_delay(int ms);
 void        pii_test_ghost(const char *where, const char *text);   // self-test: add a checked non-page hit that the document does not hold                         // self-test: the scan job waits this long (a scan to cancel)
 int         pii_name_count(void);
 void        pii_name_add(const wchar_t *name, const wchar_t *latin);
-void        pii_options(int *rrn_mask, int *rep);           // the panel's choices, for the confirmation's wording
+void        pii_options(int *rrn_mask, int *rep);           // what the hits in the list were made with (1.0.1; the panel's choice may be one search ahead)
 
 /* ------------------------------------------------------------------ redact_ui.c */
 void        red_init(HWND frame, int dpi);
 void        red_doc_loading(void);
-void        red_doc_closed(void);
+void        red_doc_is(const wchar_t *path);                // the window shows this file now (NULL: none): the result of a save of another file goes (1.0.1)
 void        red_on_msg(RMsg *m);                            // WM_MK_RED
 int         red_mouse(UINT msg, WPARAM wp, LPARAM lp);      // canvas mouse messages before the annotation tools see them: 1 when consumed
 HCURSOR     red_cursor(void);
@@ -155,6 +156,7 @@ int         vd_selftest(char **t, int n, char *err, size_t cap);
 int         vd_state(void);                                 // 0 none, 1 confirmation open, 2 result open
 const wchar_t *vd_last_word(void);                          // "검증 완료: 남은 항목 0개" etc. for the status bar, "" until a save ended
 void        vd_reset_result(void);
+void        vd_doc_is(const wchar_t *path);
 void        vd_set_dpi(int dpi);
 void        vd_feed_report(const char *json, int unverified);   // self-test: show this report as the save's answer
 void        vd_feed_standalone(const char *json);               // WP-2.7: the result of 파일 검증…: no save was waiting on it, no "mark all remaining"

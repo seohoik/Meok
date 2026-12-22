@@ -171,6 +171,17 @@ void vd_reset_result(void)
     vd.banner_text[0] = 0; vd.saved_path[0] = 0; vd.report_path[0] = 0; memset(vd.fix_ocr, 0, sizeof vd.fix_ocr);
 }
 
+/* 1.0.1: "검증 완료" speaks of the file that was saved. The window opens that file right after the save, and the words stay; with any other file, or none, they go. */
+void vd_doc_is(const wchar_t *path)
+{
+    wchar_t *w = vd.saved_path[0] ? app_utf8_to_w(vd.saved_path) : NULL;
+    int same = path && w && !_wcsicmp(path, w);
+    free(w);
+    if (same) return;
+    if (vd.win && vd.kind == 2) vd_close();
+    vd_reset_result();
+}
+
 void vd_note_warning(int code_id, const wchar_t *text)
 {
     (void)code_id;

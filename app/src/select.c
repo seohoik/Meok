@@ -16,7 +16,6 @@
 #include "app.h"
 
 #define MAX_TP   16
-#define MAX_SQ   256
 #define SEL_TIMER 0x5E1
 #define SEL_BLUE RGB(0x33, 0x99, 0xFF)
 
@@ -29,8 +28,8 @@ static struct {
     unsigned long tick;
     int       page, mode, dragging, moved, all;
     float     ax, ay, bx, by;
-    mk_quad   q[MAX_SQ];
-    int       nq;
+    mk_quad  *q;                 /* one per run of text; grows with the selection (1.0.1: it held 256, and a mark made from a larger selection left the rest) */
+    int       nq, qcap;
     wchar_t  *w;                 /* the selected text, "\n" between rows, "\t" between cells */
     char     *utf8;
     wchar_t  *cw;                /* the same for the clipboard: with the word spaces a Korean file only implies by position (C#10) */
@@ -138,7 +137,15 @@ static void recompute(void)
     if (sl.page < 0) return;
     t = tp_get(sl.page, 1);
     if (!t) return;                                              /* asked for; sel_on_text comes back here */
-    if (mk_text_select(t, sl.ax, sl.ay, sl.bx, sl.by, sl.all ? MK_SEL_ALL : sl.mode, sl.q, MAX_SQ, &n, &u) != MK_OK) return;
+    for (;;) {                                                   /* a full list may be a cut one: a larger one is tried until there is room to spare */
+        mk_quad *q;
+        if (sl.qcap && mk_text_select(t, sl.ax, sl.ay, sl.bx, sl.by, sl.all ? MK_SEL_ALL : sl.mode, sl.q, sl.qcap, &n, &u) != MK_OK) { sl.nq = 0; return; }
+        if (n < sl.qcap) break;
+        free(u); u = NULL;
+        q = (mk_quad *)realloc(sl.q, (size_t)(sl.qcap ? sl.qcap * 4 : 256) * sizeof *q);
+        if (!q) { sl.nq = 0; return; }                           /* no selection is better than a part of one */
+        sl.q = q; sl.qcap = sl.qcap ? sl.qcap * 4 : 256;
+    }
     free(sl.utf8); free(sl.w); free(sl.cw);
     sl.utf8 = u;
     sl.nq = n;

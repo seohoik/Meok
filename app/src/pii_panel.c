@@ -49,6 +49,7 @@ static struct {
     int      bold_dpi;
     /* options */
     int      t_name, t_rrn, t_phone, rrn_mask, rep, propagate;
+    int      run_mask, list_mask;                  /* 1.0.1: the mask that the search in flight and the list were made with; the marks and what the verifier looks for go by the list's */
     RName    names[MAX_NAMES];
     int      nnames;
     /* result */
@@ -59,7 +60,7 @@ static struct {
     int      nwarn;
     double   scan_ms;
     /* scan in flight */
-    int      scanning, ocr_busy;
+    int      scanning, ocr_busy, again;            /* again (1.0.1): a name or the mask changed while a search was running, so another one follows it */
     unsigned ocr_serial;
     int     *ocr_pages, n_ocr_pages;               /* pages (0-based) that the OCR module has read in this document; the index lives in the session until the document changes */
     unsigned serial;
@@ -266,7 +267,7 @@ int pii_selected(void)
 
 int pii_have_list(void) { int nm; red_marks(&nm); return pp.nh > 0 || nm > 0; }
 const RHit *pii_hits(int *n) { *n = pp.nh; return pp.h; }
-void pii_options(int *rrn_mask, int *rep) { *rrn_mask = pp.rrn_mask; *rep = pp.rep; }
+void pii_options(int *rrn_mask, int *rep) { *rrn_mask = pp.have_scan ? pp.list_mask : pp.rrn_mask; *rep = pp.rep; }
 int pii_page_is_scan(int page0) { int i; for (i = 0; i < pp.n_scanned; i++) if (pp.scanned[i] == page0) return 1; return 0; }
 int pii_page_picture(int page0) { int i; for (i = 0; i < pp.n_picture; i++) if (pp.picture[i] == page0) return 1; return 0; }
 int pii_page_ocr(int page0) { int k; for (k = 0; k < pp.n_ocr_pages; k++) if (pp.ocr_pages[k] == page0) return 1; return 0; }
@@ -415,14 +416,17 @@ void pii_changed(void) { refresh(); }
 
 /* ------------------------------------------------------------------ checking (with the cascade of decision 0008) */
 
+/* by hand: not for the two "always skip" lists below, which the next search reads itself */
+static void tick(int i, int on) { pp.h[i].checked = on != 0; pp.h[i].by_hand = 1; }
+
 void pii_set_checked(int i, int on)
 {
     int k;
     if (i < 0 || i >= pp.nh) return;
-    pp.h[i].checked = on != 0;
+    tick(i, on);
     cn.valid = 0;
-    if (ix.n == pp.nh) { for (k = ix.chead[i]; k >= 0; k = ix.cnext[k]) pp.h[k].checked = on != 0; }
-    else for (k = 0; k < pp.nh; k++) if (pp.h[k].from == pp.h[i].id && k != i) pp.h[k].checked = on != 0;      /* a source takes its group with it, both ways; a child can still be set alone */
+    if (ix.n == pp.nh) { for (k = ix.chead[i]; k >= 0; k = ix.cnext[k]) tick(k, on); }
+    else for (k = 0; k < pp.nh; k++) if (pp.h[k].from == pp.h[i].id && k != i) tick(k, on);      /* a source takes its group with it, both ways; a child can still be set alone */
 }
 
 static void set_group(int g, int on)
@@ -430,7 +434,7 @@ static void set_group(int g, int on)
     int i, nm;
     cn.valid = 0;
     if (g == G_MANUAL) { red_marks(&nm); for (i = 0; i < nm; i++) red_mark_set_checked(i, on); return; }
-    for (i = 0; i < pp.nh; i++) if (pp.h[i].group == g) pp.h[i].checked = on != 0;
+    for (i = 0; i < pp.nh; i++) if (pp.h[i].group == g) tick(i, on);
 }
 
 static void toggle_group(int g)
@@ -451,7 +455,7 @@ static void toggle_chip(int cat)
     int i, all = 1;
     cn.valid = 0;
     for (i = 0; i < pp.nh; i++) if (pp.h[i].group == G_PHONE && phone_cat(&pp.h[i]) == cat && !pp.h[i].checked) all = 0;
-    for (i = 0; i < pp.nh; i++) if (pp.h[i].group == G_PHONE && phone_cat(&pp.h[i]) == cat) pp.h[i].checked = !all;
+    for (i = 0; i < pp.nh; i++) if (pp.h[i].group == G_PHONE && phone_cat(&pp.h[i]) == cat) tick(i, !all);
 }
 
 static void toggle_row(int r)
@@ -713,7 +717,7 @@ void pii_scan_start(void)
     a->serial = ++pp.serial;
     { char pv[8]; settings_value("NamePropagate", pv, sizeof pv); pp.propagate = strcmp(pv, "0") != 0; }      /* decision 0008: the setting is read at every scan, so the settings dialog takes effect at once */
     a->types = (pp.t_name || pp.nnames ? 1u << MK_PII_NAME : 0) | (pp.t_rrn ? 1u << MK_PII_RRN : 0) | (pp.t_phone ? 1u << MK_PII_PHONE : 0);
-    a->rrn_mask = pp.rrn_mask; a->rep = pp.rep;
+    a->rrn_mask = pp.run_mask = pp.rrn_mask; a->rep = pp.rep;
     a->ctx = pp.t_name && settings_num("NameContext"); a->sweep = pp.t_name && settings_num("NameSweep");
     a->propagate = pp.propagate;
     a->nn = pp.nnames;
@@ -725,11 +729,54 @@ void pii_scan_start(void)
     if (!a->prog) { free(a); return; }
     pp.prog = a->prog;
     pp.scanning = 1;
+    pp.again = 0;
     pii_show(1);
     snprintf(pp.status, sizeof pp.status, "scanning");
     frame_notice(rs(R_N_SCANNING_SHORT));
     dt_job(scan_job, a);
     refresh();
+}
+
+/* 1.0.1: what is searched for has changed (a name, the mask). A search that is running was started without it, so another one follows. */
+static void scan_anew(void)
+{
+    if (pp.scanning) pp.again = 1; else pii_scan_start();
+}
+
+/* The mask is in the list: every resident number carries the quads that the search was told to remove. A list made with another mask is made again; one without such a number needs nothing. */
+static void set_mask(int mask)
+{
+    int i, any = 0;
+    if (mask == pp.rrn_mask) return;
+    pp.rrn_mask = mask;
+    if (pp.scanning) { pp.again = 1; return; }
+    if (!pp.have_scan || mask == pp.list_mask) return;
+    for (i = 0; i < pp.nh && !any; i++) any = pp.h[i].type == MK_PII_RRN && pp.h[i].subtype != MK_RRN_SUB_MASKED;
+    if (any) pii_scan_start(); else pp.list_mask = mask;
+}
+
+/* Ticks that the person set or cleared stay as they are in the new list (1.0.1). Both lists are in the order of the search, so each item is looked for from the last one found, once round. */
+static int same_hit(const RHit *a, const RHit *b)
+{
+    const char *an = a->norm ? a->norm : "", *bn = b->norm ? b->norm : "", *aw = a->where ? a->where : "", *bw = b->where ? b->where : "";
+    if (a->type != b->type || a->loc != b->loc || a->page != b->page || strcmp(an, bn) || strcmp(aw, bw)) return 0;
+    if (a->nq < 1 || b->nq < 1) return a->nq == b->nq;
+    return fabsf(a->q[0].llx - b->q[0].llx) < 1.0f && fabsf(a->q[0].lly - b->q[0].lly) < 1.0f;
+}
+
+static void keep_ticks(const RHit *old, int nold, RHit *now, int nnow)
+{
+    int i, k, at = 0;
+    for (i = 0; i < nold; i++) {
+        if (!old[i].by_hand) continue;
+        for (k = 0; k < nnow; k++) {
+            RHit *h = &now[(at + k) % nnow];
+            if (h->by_hand || !same_hit(&old[i], h)) continue;                             /* taken: two mentions in one place are two items */
+            h->checked = old[i].checked; h->by_hand = 1;
+            at = (at + k + 1) % nnow;
+            break;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ WP-2.5: "글자 인식" (design 5.4.5)
@@ -820,10 +867,14 @@ void pii_on_scan(RMsg *m)
         else snprintf(pp.status, sizeof pp.status, "failed");
         err_show(m->code, m->msg, NULL, ERR_STATUS);
         rmsg_free_scan(m);
+        pp.again = 0;
+        if (pp.have_scan) pp.rrn_mask = pp.list_mask;                                                   /* the list is unchanged, so the panel shows the mask it has */
         refresh();
         return;
     }
+    keep_ticks(pp.h, pp.nh, m->h, m->nh);
     hits_free(pp.h, pp.nh);
+    pp.list_mask = pp.run_mask;
     free(pp.scanned); free(pp.unrel);
     pp.h = m->h; pp.nh = m->nh; m->h = NULL; m->nh = 0;
     pp.scanned = m->scanned; pp.n_scanned = m->n_scanned; m->scanned = NULL;
@@ -891,6 +942,7 @@ void pii_on_scan(RMsg *m)
     }
     refresh();
     if (!st_active() && pp.hwnd && pii_visible()) app_set_focus(pp.hwnd);
+    if (pp.again) pii_scan_start();
 }
 
 /* ------------------------------------------------------------------ names */
@@ -924,7 +976,7 @@ void pii_name_add(const wchar_t *name, const wchar_t *latin)
     g_latin_self = 0;
     g_latin_user = 0;
     pii_show(1);
-    pii_scan_start();                                       // the name is looked for at once, everywhere (5.3.3 layer a)
+    scan_anew();                                            // the name is looked for at once, everywhere (5.3.3 layer a)
     layout();
     InvalidateRect(pp.hwnd, NULL, FALSE);
 }
@@ -958,7 +1010,7 @@ static void name_remove(int i)
     pp.nnames--;
     layout();
     InvalidateRect(pp.hwnd, NULL, FALSE);
-    pii_scan_start();
+    scan_anew();
 }
 
 /* ------------------------------------------------------------------ the allow list (Alt+Enter) */
@@ -1474,7 +1526,7 @@ static void click_control(int c)
     else if (c == C_T_RRN) pp.t_rrn = !pp.t_rrn;
     else if (c == C_T_PHONE) pp.t_phone = !pp.t_phone;
     else if (c == C_PLUS) name_add_from_boxes();
-    else if (c >= C_RRN6 && c <= C_RRNF) pp.rrn_mask = c - C_RRN6;
+    else if (c >= C_RRN6 && c <= C_RRNF) set_mask(c - C_RRN6);
     else if (c == C_REP) pp.rep = !pp.rep;
     else if (c == C_AREA) red_cmd(CMD_MARK_AREA);
     else if (c == C_APPLY) { if (red_en_apply() && !dlg_perm_gate(CMD_REDACT_APPLY)) red_cmd(CMD_REDACT_APPLY); }       /* WP-2.9 (C86): this button does not come through cmd_run */
@@ -1793,7 +1845,7 @@ void pii_show(int on)
 void pii_doc_loading(void)
 {
     if (pp.scanning && pp.prog) pp.prog->abort = 1;
-    pp.scanning = 0;
+    pp.scanning = pp.again = 0;
     hits_free(pp.h, pp.nh);
     free(pp.scanned); free(pp.unrel); free(pp.picture);
     pp.h = NULL; pp.nh = 0; pp.scanned = pp.unrel = pp.picture = NULL; pp.n_scanned = pp.n_unrel = pp.n_picture = 0;
@@ -1867,7 +1919,7 @@ void pii_dump(mk_json_out *j)
     mk_json_kint(j, "list_top", pp.list.top); mk_json_kint(j, "list_bottom", pp.list.bottom); mk_json_kint(j, "total_h", pp.total_h); mk_json_kint(j, "client_h", pp.ch); mk_json_kint(j, "client_w", pp.cw);
     mk_json_kbool(j, "all_selected", pp.all_sel);
     mk_json_kint(j, "scroll", pp.scroll);
-    mk_json_kint(j, "rrn_mask", pp.rrn_mask);
+    mk_json_kint(j, "rrn_mask", pp.rrn_mask); mk_json_kint(j, "list_mask", pp.list_mask);
     mk_json_kbool(j, "representative", pp.rep);
     mk_json_kbool(j, "type_name", pp.t_name); mk_json_kbool(j, "type_rrn", pp.t_rrn); mk_json_kbool(j, "type_phone", pp.t_phone);
     mk_json_kbool(j, "has_focus", app_focus_hwnd() == pp.hwnd);
