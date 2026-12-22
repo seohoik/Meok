@@ -426,7 +426,7 @@ static void tick(int i, int on) { pp.h[i].checked = on != 0; pp.h[i].by_hand = 1
 void pii_set_checked(int i, int on)
 {
     int k;
-    if (i < 0 || i >= pp.nh) return;
+    if (i < 0 || i >= pp.nh || frame_doc_busy()) return;
     tick(i, on);
     cn.valid = 0;
     if (ix.n == pp.nh) { for (k = ix.chead[i]; k >= 0; k = ix.cnext[k]) tick(k, on); }
@@ -715,7 +715,7 @@ void pii_scan_start(void)
 {
     ScanArg *a;
     int i;
-    if (canvas_state() != 2 || pp.scanning) return;
+    if (canvas_state() != 2 || pp.scanning || frame_doc_busy()) return;
     a = (ScanArg *)calloc(1, sizeof *a);
     if (!a) return;
     a->doc = frame_doc();
@@ -818,7 +818,7 @@ void pii_ocr_start(void)
 {
     OcrMsg *a;
     wchar_t t[160];
-    if (!ocr_enabled()) return;
+    if (!ocr_enabled() || frame_doc_busy()) return;
     a = (OcrMsg *)calloc(1, sizeof *a);
     if (!a) return;
     a->doc = frame_doc(); a->serial = ++pp.ocr_serial; a->page = canvas_page() - 1;

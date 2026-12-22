@@ -56,6 +56,7 @@ static struct {
     int      restore_page;
     int      zoom_only;                     /* an explicit page (--page, SumatraPDF) was given: only the zoom comes from history; the value is that page */
     int      private_doc, start_private, from_sumatra, is_reload, restore_wait, prev_count, hv_dirty, hv_page, hist_started;
+    int      ending;                        /* 1.0.1: the session ends (WM_ENDSESSION): what the next start needs stays on the disk */
     int      recover_next, keep_rec_once;   /* WP-2.8: the next open is from the recovery file of the document; the next open keeps the recovery file */
     char     rec_fail_code[48], rec_fail_msg[260];   /* WP-2.8: a recovery that failed: told after the file has been opened as it is on disk */
     char     hv_zoom[16];
@@ -805,12 +806,27 @@ int frame_is_repaired(void) { return fr.repaired; }
 void frame_open_file(const wchar_t *path) { frame_open_file_ex(path, 0, 0); }
 void frame_open_file_page(const wchar_t *path, int page) { frame_open_file_ex(path, page, 0); }
 
+int frame_doc_busy(void)
+{
+    if (!red_busy() && !org_saving()) return 0;
+    frame_notice(ui_w(US_DOC_BUSY));
+    return 1;
+}
+
+static int may_leave(void)                                       /* the document goes: 1 = nothing is lost, or the person said so. A redaction that is under way comes first (1.0.1): it was dropped without a word */
+{
+    int r = red_confirm_stop();
+    return r == 2 || (r == 1 && annot_confirm_discard());
+}
+
+static void open_refused(void) { fr.is_reload = fr.keep_rec_once = 0; }      /* 1.0.1: what was meant for this open is not for the next one */
+
 void frame_open_file_ex(const wchar_t *path, int page, int priv)
 {
     char *u;
-    if (org_blocks_open(path)) return;                         /* WP-1.19: unsaved page changes would be thrown away */
-    if (fr.path[0] && !annot_confirm_discard()) return;          /* unsaved annotations: a person decides */
-    if (!fr.is_reload && inst_acquire(path, page)) { frame_notice(ui_w(US_HOME_ALREADY)); return; }    /* open in another window: it was told, and this one stays as it is */
+    if (org_blocks_open(path)) { open_refused(); return; }       /* WP-1.19: unsaved page changes would be thrown away */
+    if (fr.path[0] && !may_leave()) { open_refused(); return; }  /* unsaved annotations: a person decides */
+    if (!fr.is_reload && inst_acquire(path, page)) { frame_notice(ui_w(US_HOME_ALREADY)); open_refused(); return; }    /* open in another window: it was told, and this one stays as it is */
     if (fr.path[0] && !fr.recover_next && !fr.keep_rec_once) rec_doc_gone();     /* WP-2.8: the document of this window is replaced and its changes may go: so does its recovery file */
     u = app_w_to_utf8(path);
     if (!u) return;
@@ -846,7 +862,7 @@ void frame_open_file_ex(const wchar_t *path, int page, int priv)
 void frame_close_doc(void)
 {
     if (org_blocks_open(NULL)) return;
-    if (!annot_confirm_discard()) return;
+    if (!may_leave()) return;
     rec_doc_gone();                                              /* WP-2.8: a clean close, "don't save" included, leaves no recovery file */
     org_close();
     frame_view_flush();
@@ -1149,6 +1165,33 @@ static LRESULT on_dpichanged(WPARAM wp, LPARAM lp)
     return 0;
 }
 
+/* 1.0.1: the end of the Windows session (shutdown, restart for an update, sign-out). Nobody was asked, and what had been done since the last snapshot was gone. Now the open text is taken, a
+ * snapshot is written at once, and the shutdown goes on: the next open of the file offers it. Only what no snapshot holds (page changes of the organiser, a redaction that is not saved, a
+ * document without recovery copies) makes Windows wait: it shows the reason, and the person goes back or shuts down all the same. */
+static LRESULT session_query(HWND h)
+{
+    int ok;
+    annot_editor_end(1);
+    te_commit();
+    ok = !red_busy() && rec_session_end();
+    if (org_saving() || (org_is_open() && org_dirty())) ok = 0;
+    if (ok) return TRUE;
+    ShutdownBlockReasonCreate(h, ui_w(US_END_REASON));
+    frame_notice(ui_w(US_END_REASON));
+    return FALSE;
+}
+
+static void session_end(HWND h, int ends, LPARAM why)
+{
+    ShutdownBlockReasonDestroy(h);
+    if (!ends) return;                                             /* another program or the person stopped it: work goes on */
+    fr.ending = 1;
+    frame_view_flush();
+    rec_shutdown();
+    hist_stop();                                                   /* the process may be gone as soon as this message returns */
+    if (why & ENDSESSION_CLOSEAPP) DestroyWindow(h);               /* an installer needs the files of the program: it waits for the exit */
+}
+
 static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     switch (m) {
@@ -1291,11 +1334,14 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if (((dt_bitmap *)lp)->key.thumb) sidebar_on_thumb((dt_bitmap *)lp); else canvas_on_bitmap((dt_bitmap *)lp);
         return 0;
     case WM_MK_BOXES: dt_result_handled(); canvas_on_boxes((dt_boxes *)lp); sidebar_pages_changed(); return 0;
-    case WM_CLOSE: if (!org_confirm_exit() || !annot_confirm_discard()) return 0; dlg_close(); DestroyWindow(h); return 0;
+    case WM_CLOSE: if (!org_confirm_exit() || !may_leave()) return 0; dlg_close(); DestroyWindow(h); return 0;
+    case WM_QUERYENDSESSION: return session_query(h);
+    case WM_ENDSESSION: session_end(h, wp != 0, lp); return 0;
     case WM_DESTROY:
-        rec_doc_gone();                                                 /* WP-2.8: every ordinary exit is a clean close; only a kill leaves a recovery file */
+        red_stop();                                                     /* 1.0.1: the doc thread is waited for */
+        if (!fr.ending) rec_doc_gone();                                 /* WP-2.8: every ordinary exit is a clean close; only a kill leaves a recovery file (1.0.1: and the end of the session) */
         frame_view_flush();
-        if (fr.hpath[0] && !fr.private_doc) hist_session_clear();      /* a normal exit leaves no "unclosed" line behind */
+        if (!fr.ending && fr.hpath[0] && !fr.private_doc) hist_session_clear();      /* a normal exit leaves no "unclosed" line behind */
         ov_free();
         bench_write_input_latency();
         PostQuitMessage(st_active() ? st_exit_code() : 0);

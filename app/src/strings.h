@@ -206,6 +206,8 @@ enum {
     US_AN_LOCKED,
     US_REC_DONE,                  /* WP-2.8 */
     US_REC_DISCARDED,
+    US_DOC_BUSY,                  /* 1.0.1: a redaction or the organiser's save is under way */
+    US_END_REASON,                /* 1.0.1: why Windows is asked to wait with the shutdown */
     /* WP-2.7: what the status bar says about the document */
     US_DOC_SIGNED,
     US_DOC_SIGNED_ITEM,

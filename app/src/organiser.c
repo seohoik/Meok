@@ -49,14 +49,14 @@
 /* ------------------------------------------------------------------ texts (kept here: the shared string table is another package's) */
 
 enum { OT_TITLE, OT_ADD_PDF, OT_BLANK, OT_ADD_IMG, OT_UNDO, OT_REDO, OT_ROT_L, OT_ROT_R, OT_DELETE, OT_RANGE, OT_SIZE, OT_BM, OT_SAVE, OT_SAVE_AS, OT_N_PAGES, OT_N_SEL,
-       OT_N_DEL, OT_MOVING, OT_E_RANGE, OT_E_NONE, OT_SAVING, OT_SAVED, OT_NO_CHANGE, OT_WARN_EXIT, OT_ADDING, OT_DIRTY, OT_EXTRACTED, OT_E_SAVE, OT_E_LOCKED, OT_E_DAMAGED,
+       OT_N_DEL, OT_MOVING, OT_E_RANGE, OT_E_NONE, OT_SAVING, OT_WAIT_SAVE, OT_SAVED, OT_NO_CHANGE, OT_WARN_EXIT, OT_ADDING, OT_DIRTY, OT_EXTRACTED, OT_E_SAVE, OT_E_LOCKED, OT_E_DAMAGED,
        OT_F_PDF, OT_F_IMG, OT_E_LIMIT, OT_BLANK_LABEL, OT_SAVE_AS_SUFFIX, OT_EXTRACT, OT_EXTRACT_SUFFIX, OT_E_EXTRACT_NONE, OT__COUNT };
 static const wchar_t *const k_tko[OT__COUNT] = {
     [OT_TITLE] = L"쪽 정리 · %ls", [OT_ADD_PDF] = L"PDF 추가…", [OT_BLANK] = L"빈 쪽", [OT_ADD_IMG] = L"그림 추가…", [OT_UNDO] = L"↶", [OT_REDO] = L"↷",
     [OT_ROT_L] = L"⟲ 왼쪽", [OT_ROT_R] = L"⟳ 오른쪽", [OT_DELETE] = L"삭제", [OT_RANGE] = L"범위로 선택…", [OT_SIZE] = L"크기",
     [OT_BM] = L"파일 이름으로 묶기", [OT_SAVE] = L"저장", [OT_SAVE_AS] = L"다른 이름으로…", [OT_N_PAGES] = L"%d쪽", [OT_N_SEL] = L"%d쪽 선택",
     [OT_N_DEL] = L"%d쪽 삭제 예정", [OT_MOVING] = L"%d쪽 이동", [OT_E_RANGE] = L"범위를 확인하세요 (예: 2, 5-7, 13-). 1 - %d쪽 안에서 입력합니다.",
-    [OT_E_NONE] = L"남는 쪽이 없어 저장할 수 없습니다. 삭제를 취소하거나 쪽을 추가하세요.", [OT_SAVING] = L"저장하는 중…", [OT_SAVED] = L"저장했습니다: %ls (%d쪽)",
+    [OT_E_NONE] = L"남는 쪽이 없어 저장할 수 없습니다. 삭제를 취소하거나 쪽을 추가하세요.", [OT_SAVING] = L"저장하는 중…", [OT_WAIT_SAVE] = L"저장하는 중입니다. 저장이 끝난 뒤에 닫으세요.", [OT_SAVED] = L"저장했습니다: %ls (%d쪽)",
     [OT_NO_CHANGE] = L"저장할 변경이 없습니다.", [OT_WARN_EXIT] = L"저장하지 않은 변경이 있습니다. 닫으려면 한 번 더 누르세요.", [OT_ADDING] = L"쪽을 추가하는 중…",
     [OT_DIRTY] = L"● 쪽 정리: 저장 안 됨", [OT_EXTRACTED] = L"%d쪽을 저장했습니다: %ls", [OT_E_SAVE] = L"저장하지 못했습니다.",
     [OT_E_LOCKED] = L"다른 프로그램이 이 파일을 쓰고 있어 저장하지 못했습니다. 그 프로그램에서 파일을 닫거나 다른 이름으로 저장하세요.",
@@ -70,7 +70,7 @@ static const wchar_t *const k_ten[OT__COUNT] = {
     [OT_ROT_L] = L"⟲ Left", [OT_ROT_R] = L"⟳ Right", [OT_DELETE] = L"Remove", [OT_RANGE] = L"Select range…", [OT_SIZE] = L"Size",
     [OT_BM] = L"Group bookmarks by file", [OT_SAVE] = L"Save", [OT_SAVE_AS] = L"Save as…", [OT_N_PAGES] = L"%d pages", [OT_N_SEL] = L"%d selected",
     [OT_N_DEL] = L"%d to be removed", [OT_MOVING] = L"Move %d", [OT_E_RANGE] = L"Check the range (for example 2, 5-7, 13-). Use pages 1 to %d.",
-    [OT_E_NONE] = L"No page would be left, so nothing can be saved. Restore a page or add one.", [OT_SAVING] = L"Saving…", [OT_SAVED] = L"Saved: %ls (%d pages)",
+    [OT_E_NONE] = L"No page would be left, so nothing can be saved. Restore a page or add one.", [OT_SAVING] = L"Saving…", [OT_WAIT_SAVE] = L"Saving. Close it when the save has finished.", [OT_SAVED] = L"Saved: %ls (%d pages)",
     [OT_NO_CHANGE] = L"There is nothing to save.", [OT_WARN_EXIT] = L"There are unsaved changes. Close again to discard them.", [OT_ADDING] = L"Adding pages…",
     [OT_DIRTY] = L"● Page changes not saved", [OT_EXTRACTED] = L"Saved %d page(s): %ls", [OT_E_SAVE] = L"Not saved.",
     [OT_E_LOCKED] = L"The file is in use by another program, so it was not saved. Close it there or save under another name.",
@@ -138,6 +138,8 @@ void org_init_state(void) { og.size = 1; }
 static void focus(HWND h) { if (!st_active() && h) SetFocus(h); }       /* the self-test never takes the keyboard */
 static int S(int v) { return MulDiv(v, og.dpi ? og.dpi : 96, 96); }
 static int busy(void) { return og.saving || og.bt.active; }
+static void say(const wchar_t *text, int err);
+static int red_busy_say(void) { if (!red_busy()) return 0; say(ui_w(US_DOC_BUSY), 1); return 1; }     /* 1.0.1: the redaction of the main window comes first, or this save would write it over the original */
 
 /* ------------------------------------------------------------------ geometry */
 
@@ -796,7 +798,7 @@ static void act_extract(const wchar_t *given)
     int *pages, n = 0, i;
     wchar_t file[1040], dir[1040], *dot;
     char *u;
-    if (busy()) return;
+    if (busy() || red_busy_say()) return;
     pages = (int *)malloc((size_t)(og.plan.n > 0 ? og.plan.n : 1) * sizeof(int));
     if (!pages) return;
     for (i = 0; i < og.plan.n; i++) {                                    /* the pages of this document, in the order of the window; added files and blank pages are not in the file on disk */
@@ -838,7 +840,7 @@ static void do_save(int as_new, const wchar_t *given)
     mk_plan_entry *pl;
     int i, k = 0, same, allow, flags, kept = op_kept(&og.plan), red = red_redacted_unsaved(), keep_bak;
     char *u;
-    if (busy()) return;
+    if (busy() || red_busy_say()) return;
     if (kept < 1) { say(TX(OT_E_NONE), 1); return; }
     if (!as_new && !is_dirty() && !red) { say(TX(OT_NO_CHANGE), 0); return; }
     if (!as_new && red) red_new_name_path(target, 1040);                      /* WP-4.8 (C152 / R16): as Ctrl+S: a redaction that is waiting is saved under a new name, never over the original */
@@ -895,7 +897,7 @@ static void do_save(int as_new, const wchar_t *given)
         k++;
     }
     u = app_w_to_utf8(target);
-    if (u) {
+    if (u && !red_busy_say()) {                                                /* asked again: a redaction may have been started while the file dialog was open */
         og.saving = 1;
         og.save_as_pending = as_new;
         say(TX(OT_SAVING), 0);
@@ -1277,7 +1279,8 @@ static void do_action(int act)
     case A_PASTE: if (idle) act_paste(); break;
     case A_SELALL: act_select_all(); break;
     case A_CLOSE:
-        if (is_dirty() && !og.warned) { og.warned = 1; say(TX(OT_WARN_EXIT), 1); }
+        if (og.saving) say(TX(OT_WAIT_SAVE), 1);                              /* 1.0.1: a failed save had nobody left to tell, and the page changes were gone */
+        else if (is_dirty() && !og.warned) { og.warned = 1; say(TX(OT_WARN_EXIT), 1); }
         else org_close();
         break;
     default: break;
@@ -1783,12 +1786,14 @@ void org_close(void)
 }
 
 int org_is_open(void) { return og.open; }
+int org_saving(void) { return og.open && og.saving; }
 int org_dirty(void) { return is_dirty(); }
 HWND org_hwnd(void) { return og.frame; }
 
 int org_blocks_open(const wchar_t *path)
 {
     (void)path;
+    if (org_saving()) { frame_notice(TX(OT_WAIT_SAVE)); say(TX(OT_WAIT_SAVE), 1); return 1; }
     if (!og.open || og.reloading || !is_dirty()) return 0;
     frame_notice(TX(OT_WARN_EXIT));
     say(TX(OT_WARN_EXIT), 1);
@@ -1807,6 +1812,7 @@ void org_path_changed(const wchar_t *path)
 
 int org_confirm_exit(void)
 {
+    if (org_saving()) { frame_notice(TX(OT_WAIT_SAVE)); say(TX(OT_WAIT_SAVE), 1); return 0; }
     if (!og.open || !is_dirty() || og.warned) return 1;
     og.warned = 1;
     say(TX(OT_WARN_EXIT), 1);
@@ -2065,6 +2071,8 @@ int org_selftest(char **t, int n)
     if (strncmp(t[0], "org-", 4) != 0) return 0;
     if (!strcmp(t[0], "org-open")) { org_open(); if (!og.open) st_fail("the organiser did not open (is a document open?)"); return 1; }
     if (!strcmp(t[0], "org-close")) { org_close(); return 1; }
+    if (!strcmp(t[0], "org-close-box")) { if (og.open) SendMessageW(og.frame, WM_CLOSE, 0, 0); return 1; }                         /* what the close box does */
+    if (!strcmp(t[0], "org-save-delay") && n >= 2) { dt_test_org_delay(atoi(t[1])); return 1; }
     if (!strcmp(t[0], "org-backup-dir") && n >= 2) { wchar_t w[1040]; char *u; st_resolve(t[1], w, 1040); u = app_w_to_utf8(w); if (u) { mk_global_init(u); og.has_backup_dir = 1; } free(u); return 1; }
     if (!strcmp(t[0], "org-thumb-menu") && n >= 3) { int id = cmd_by_name(t[2]); if (!id) st_fail("unknown command %s", t[2]); else cmd_thumb_pick(atoi(t[1]) - 1, id); return 1; }
     if (!strcmp(t[0], "org-extract") && n >= 3) {

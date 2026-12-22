@@ -6,6 +6,7 @@
  *
  * Written only when: there is a profile folder, the setting RecoverySnapshots is on (default), RememberFiles is on (a person who asks the program to remember nothing
  * does not get document content on disk), and the document was not opened privately (Ctrl+Shift+O, --private).
+ * One file belongs to one session (1.0.1): a copy whose question was put off with "later" is never written over, and is asked about at every open until it is answered.
  * Deleted: when the document is saved or its changes are undone (the doc thread, after the job that did it), on a clean close, a replacement by another document (also
  * "don't save"), "delete" in the question, and by the start-up sweep when older than 7 days.
  * Messages: WM_APP + 130 (WM_MK_REC) to the frame window. Timer: id 78 on the frame window. */
@@ -29,6 +30,7 @@ void        rec_tick(void);                                                     
 void        rec_on_result(void *msg);                                              /* WM_MK_REC */
 void        rec_forget_current(void);                                              /* the recovery file of the document of this window cannot be opened: delete it */
 void        rec_answer(int what);                                                  /* the question was answered (dialogs.c) */
+int         rec_session_end(void);                                                 /* 1.0.1: Windows is shutting down: 1 = nothing is unsaved, or a recovery file written now holds it; 0 = something would be lost */
 void        rec_shutdown(void);                                                    /* the process ends: wait (at most 1.5 s) for the jobs that are queued */
 const char *rec_dir(void);                                                         /* "<profile>\recovery", "" without a profile */
 int         rec_dialog_info(char *iso, size_t cap, unsigned long long *time_ft, int *state);   /* what the open question shows */
@@ -40,7 +42,9 @@ int         rec_selftest(char **t, int n, char *err, size_t cap);               
 
 /* doc thread (called from docthread.c) */
 void        rec_dt_reset(void);                                                    /* a document was closed or another one opened */
-void        rec_dt_opened_recovered(const char *path_utf8);                        /* the session was opened from a recovery file: its file stays until a save or a discard */
+void        rec_dt_opened_recovered(const char *path_utf8, const char *file);      /* the session was opened from this recovery file: it stays until a save or a discard */
+int         rec_dt_before_save(mk_session *s, const char *target_utf8);             /* 1.0.1: before every mk_save of the open document: the unanswered copies of the target keep their original */
+void        rec_dt_after_save(int before, int ok, const char *target_utf8);        /* ... and after it, with what rec_dt_before_save returned */
 void        rec_dt_after_job(mk_session *s);                                       /* after every job: a saved or undone document has no recovery file any more */
 
 #endif /* MK_RECOVERY_H */

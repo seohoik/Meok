@@ -296,11 +296,25 @@ static void nav_forward(void) { if (g_nfwd > 0) { push(g_back, &g_nback, canvas_
 
 static int g_cmd_page = -1;                                  /* WP-1.19: the page of the thumbnail menu that is being run; -1 from anywhere else */
 
+/* 1.0.1: the commands that change the document, the marks or the file. While a redaction is applied and saved, or the organiser saves, they would run in between: Ctrl+S wrote the
+ * redaction over the original without the question that belongs to it, undo took the redaction back before its save. */
+static int changes_doc(int id)
+{
+    switch (id) {
+    case CMD_SAVE: case CMD_SAVE_AS: case CMD_UNDO: case CMD_REDO: case CMD_EDIT_TEXT: case CMD_PII_SCAN: case CMD_MARK_SEL: case CMD_MARK_AREA: case CMD_REDACT_APPLY: case CMD_SANITIZE:
+    case CMD_RASTER_PAGE: case CMD_HIGHLIGHT: case CMD_UNDERLINE: case CMD_STRIKE: case CMD_TEXTBOX: case CMD_NOTE: case CMD_RECT: case CMD_IMAGE_STAMP: case CMD_WATERMARK:
+    case CMD_HEADER_FOOTER: case CMD_PAGE_NUMBERS: case CMD_BATES: case CMD_UNSTAMP: case CMD_COMPRESS: case CMD_PASSWORD: case CMD_FLATTEN: case CMD_ANNOT_DELETE:
+    case CMD_PAGE_EXTRACT: case CMD_THUMB_SAVE_ONE: return 1;
+    default: return 0;
+    }
+}
+
 void cmd_run(int id)
 {
     const cmd_info *c = cmd_get(id);
     if (!c) return;
     if (!c->enabled()) { if (c->enabled == en_never) notyet(id); return; }
+    if (changes_doc(id) && frame_doc_busy()) return;
     if (dlg_perm_gate(id)) return;                                                          /* WP-2.9 (D4): a file that forbids editing asks for the owner password first */
     switch (id) {
     case CMD_OPEN: frame_open_dialog(); break;

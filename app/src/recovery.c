@@ -5,20 +5,23 @@
  * the question and the state JSON. One job at a time: while a write is queued or running the timer does not queue another.
  *
  * The doc thread keeps a hint of its own (g_dt_*): the path of the document whose recovery file it wrote or opened. After every job (docthread.c calls
- * rec_dt_after_job) a document that has no unsaved change any more loses its file: that is how a save, from any window or the organiser, deletes it, with no hook in
- * the save code. */
+ * rec_dt_after_job) a document that has no unsaved change any more loses its file: that is how a save, from any window or the organiser, deletes it.
+ *
+ * 1.0.1: only a file that this process wrote or recovered from is deleted without a question (g_own, which outlives the document: the job that deletes the file of a closed document runs after
+ * the next one is open). A copy that the person put off with "later" is another file, stays as it is, and is asked about again; a save over its original goes through rec_dt_before_save. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "recovery.h"
 #include "annot_ui.h"
+#include "textedit_ui.h"
 #include "dialogs.h"
 #include "history.h"
 
 enum { RM_SNAP = 1, RM_PROBE = 2 };
 
-typedef struct { unsigned doc; char dir[1040], path[1040]; } RJob;
+typedef struct { unsigned doc; LONG ask; char dir[1040], path[1040], file[64]; } RJob;
 typedef struct {
     int                kind;
     unsigned           doc;
@@ -39,8 +42,8 @@ static struct {
     mk_recovery_info offer;
     int            offer_for_doc;
     /* counters */
-    int            n_ticks, n_queued, n_results, n_written, n_unchanged, n_clean, n_private, n_unsupported, n_failed, n_probes, n_offers, n_recovered, n_discarded, n_later, n_forget_jobs;
-    int            n_corrupt_deleted, n_changed_offers, n_closed_forget, n_skipped_state;
+    int            n_ticks, n_queued, n_results, n_written, n_unchanged, n_clean, n_private, n_unsupported, n_failed, n_probes, n_offers, n_recovered, n_discarded, n_later, n_forget_jobs, end_answer;
+    int            n_corrupt_deleted, n_changed_offers, n_separate_offers, n_closed_forget, n_skipped_state;
     int            n_unreadable, probe_tries, retry_probe;     /* WP-4.8 (C153 / R19): a recovery file that is there and cannot be read now is kept, and looked at again at the next ticks (three times) */
     double         write_ms_last, write_ms_max, write_ms_sum, ui_ms_max;
     unsigned long long tail_last;
@@ -53,6 +56,23 @@ static volatile LONG g_forgotten;            /* files deleted by the doc thread 
 /* doc thread only */
 static int  g_dt_written;
 static char g_dt_path[1040];
+static struct { char path[1040], file[64]; } g_own[4];      /* 1.0.1: the recovery files that belong to this process, by document */
+static int  g_own_next;
+
+static void own_set(const char *path, const char *file)
+{
+    int i;
+    for (i = 0; i < 4; i++) if (g_own[i].file[0] && !strcmp(g_own[i].path, path)) break;
+    if (i == 4) { i = g_own_next; g_own_next = (g_own_next + 1) % 4; }
+    snprintf(g_own[i].path, sizeof g_own[i].path, "%s", path);
+    snprintf(g_own[i].file, sizeof g_own[i].file, "%s", file);
+}
+
+static void own_forget(const char *dir, const char *path)     /* deletes this process's recovery file of the document, and no other */
+{
+    int i;
+    for (i = 0; i < 4; i++) if (g_own[i].file[0] && !strcmp(g_own[i].path, path)) { mk_recovery_forget_file(dir, g_own[i].file); g_own[i].file[0] = 0; }
+}
 
 static HWND frame(void) { return frame_hwnd(); }
 
@@ -87,17 +107,25 @@ void rec_init(const char *profile_utf8, int interval_ms, int crash_stage, int cr
 
 void rec_dt_reset(void) { g_dt_written = 0; g_dt_path[0] = 0; }
 
-void rec_dt_opened_recovered(const char *path_utf8)
+void rec_dt_opened_recovered(const char *path_utf8, const char *file)
 {
     g_dt_written = 1;
     snprintf(g_dt_path, sizeof g_dt_path, "%s", path_utf8 ? path_utf8 : "");
+    own_set(g_dt_path, file);
+}
+
+int rec_dt_before_save(mk_session *s, const char *target_utf8) { return rc.dir[0] ? mk_recovery_before_save(s, rc.dir, target_utf8) : 0; }
+
+void rec_dt_after_save(int before, int ok, const char *target_utf8)
+{
+    if (before && ok) mk_recovery_forget(rc.dir, target_utf8);        /* a redaction or a clean-up went over the original: no copy of what it removed stays behind */
 }
 
 void rec_dt_after_job(mk_session *s)
 {
     if (!g_dt_written || !s) return;
     if (!mk_is_dirty(s)) {
-        mk_recovery_forget(rc.dir, g_dt_path);
+        own_forget(rc.dir, g_dt_path);
         g_dt_written = 0;
         InterlockedIncrement(&g_forgotten);
     }
@@ -124,7 +152,7 @@ static int snap_job(mk_session *s, void *arg)
                 const char *e = mk_last_error(s), *colon = e ? strchr(e, ':') : NULL;
                 snprintf(m->code, sizeof m->code, "%.*s", colon ? (int)(colon - e) : 0, e ? e : "");
                 snprintf(m->msg, sizeof m->msg, "%s", colon ? colon + 2 : (e ? e : ""));
-            } else if (m->info.skipped == MK_REC_WRITTEN) { g_dt_written = 1; snprintf(g_dt_path, sizeof g_dt_path, "%s", j->path); }
+            } else if (m->info.skipped == MK_REC_WRITTEN) { g_dt_written = 1; snprintf(g_dt_path, sizeof g_dt_path, "%s", j->path); own_set(j->path, m->info.file); }
             else if (m->info.skipped == MK_REC_SKIP_CLEAN || m->info.skipped == MK_REC_SKIP_PRIVATE) g_dt_written = 0;
         }
         post_msg(m);
@@ -144,7 +172,7 @@ static int probe_job(mk_session *s, void *arg)
         m->doc = j->doc;
         snprintf(m->path, sizeof m->path, "%s", j->path);
         m->status = (int)mk_recovery_probe(j->dir, j->path, &m->info);
-        if (m->info.state == MK_REC_CORRUPT) { mk_recovery_forget(j->dir, j->path); m->corrupt_deleted = 1; }     /* never offered, and no use to anyone */
+        if (m->info.state == MK_REC_CORRUPT) { mk_recovery_forget_file(j->dir, m->info.file); m->corrupt_deleted = 1; }     /* never offered, and no use to anyone */
         post_msg(m);
     }
     free(j);
@@ -156,7 +184,26 @@ static int forget_job(mk_session *s, void *arg)
 {
     RJob *j = (RJob *)arg;
     (void)s;
-    mk_recovery_forget(j->dir, j->path);
+    if (j->file[0]) mk_recovery_forget_file(j->dir, j->file);                 /* the one the person was asked about */
+    else own_forget(j->dir, j->path);
+    free(j);
+    InterlockedDecrement(&g_jobs);
+    return 0;
+}
+
+/* 1.0.1: the snapshot at the end of the session. g_end is the answer to the question with this number: 1 nothing unsaved or all of it written, 2 not written. */
+static volatile LONG g_end, g_end_ask;
+
+static int end_job(mk_session *s, void *arg)
+{
+    RJob *j = (RJob *)arg;
+    int ok = 1;
+    if (s && j->doc == dt_job_doc() && mk_is_dirty(s)) {
+        mk_recovery_info info;
+        ok = j->dir[0] && mk_recovery_write(s, j->dir, &info) == MK_OK && (info.skipped == MK_REC_WRITTEN || info.skipped == MK_REC_SKIP_UNCHANGED);
+        if (ok) { g_dt_written = 1; snprintf(g_dt_path, sizeof g_dt_path, "%s", j->path); own_set(j->path, info.file); }
+    }
+    if (j->ask == g_end_ask) InterlockedExchange(&g_end, ok ? 1 : 2);
     free(j);
     InterlockedDecrement(&g_jobs);
     return 0;
@@ -294,12 +341,13 @@ void rec_on_result(void *p)
         if (m->corrupt_deleted) rc.n_corrupt_deleted++;
         if (m->info.state == MK_REC_UNREADABLE) { rc.n_unreadable++; rc.retry_probe = rc.probe_tries < 3; rc.probe_tries++; }       /* kept, never deleted for a read that failed; asked again at the next tick */
         else rc.retry_probe = 0;
-        if (m->info.state == MK_REC_READY || m->info.state == MK_REC_ORIG_CHANGED) {
+        if (m->info.state == MK_REC_READY || m->info.state == MK_REC_ORIG_CHANGED || m->info.state == MK_REC_SEPARATE) {
             rc.offer = m->info;
             rc.offered = 1;
             rc.offer_for_doc = (int)m->doc;
             rc.n_offers++;
             if (m->info.state == MK_REC_ORIG_CHANGED) rc.n_changed_offers++;
+            if (m->info.state == MK_REC_SEPARATE) rc.n_separate_offers++;
             dlg_recover_open(m->info.state);
             if (!dlg_is_open()) rc.offered = 0;                                  /* the window could not show it (no document any more): nothing is waiting for an answer */
         }
@@ -308,13 +356,11 @@ void rec_on_result(void *p)
     if (app_ms() - t0 > rc.ui_ms_max) rc.ui_ms_max = app_ms() - t0;
 }
 
-void rec_forget_current(void)                                       /* a recovery file that cannot be opened: it goes */
+void rec_forget_current(void)                                       /* a recovery file that is damaged: it goes (the probe job looks again and deletes that one) */
 {
-    RJob *j;
     if (!rc.dir[0] || !rc.path[0]) return;
-    j = new_job(rc.path);
     rc.written = 0;
-    submit(forget_job, j);
+    submit(probe_job, new_job(rc.path));
 }
 
 void rec_answer(int what)
@@ -327,9 +373,28 @@ void rec_answer(int what)
         RJob *j = new_job(rc.path);
         rc.n_discarded++;
         rc.written = 0;
+        if (j) snprintf(j->file, sizeof j->file, "%s", rc.offer.file);
         submit(forget_job, j);
+        rc.n_probes++;
+        submit(probe_job, new_job(rc.path));                                  /* 1.0.1: an older one may be waiting for its answer */
         frame_notice(ui_w(US_REC_DISCARDED));
     } else rc.n_later++;                                                      /* kept: the next open asks again */
+}
+
+int rec_session_end(void)
+{
+    DWORD t0 = GetTickCount();
+    RJob *j;
+    if (canvas_state() != 2 || (!annot_dirty() && !annot_pending() && !te_pending() && !dlg_pending())) return 1;
+    j = new_job(rc.path);
+    if (!j) return 0;
+    if (!rc.active || !allowed()) j->dir[0] = 0;                              /* nothing is written for this document (private, switched off): only the question whether it is unsaved */
+    InterlockedExchange(&g_end, 0);
+    j->ask = InterlockedIncrement(&g_end_ask);
+    submit(end_job, j);
+    while (!g_end && GetTickCount() - t0 < 3000) Sleep(5);                    /* Windows waits five seconds for the answer; a job that takes longer counts as not written */
+    if (g_end == 1 && rc.active) rc.written = 1;
+    return g_end == 1;
 }
 
 void rec_shutdown(void)
@@ -404,6 +469,7 @@ void rec_dump(mk_json_out *j)
     mk_json_kint(j, "probes", rc.n_probes);
     mk_json_kint(j, "offers", rc.n_offers);
     mk_json_kint(j, "offers_original_changed", rc.n_changed_offers);
+    mk_json_kint(j, "offers_separate", rc.n_separate_offers);
     mk_json_kint(j, "recovered", rc.n_recovered);
     mk_json_kint(j, "discarded", rc.n_discarded);
     mk_json_kint(j, "later", rc.n_later);
@@ -412,6 +478,7 @@ void rec_dump(mk_json_out *j)
     mk_json_kint(j, "probe_tries", rc.probe_tries);
     mk_json_kint(j, "forgotten_by_doc_thread", g_forgotten);
     mk_json_kint(j, "forget_on_close", rc.n_closed_forget);
+    mk_json_kint(j, "end_answer", rc.end_answer);
     mk_json_knum(j, "write_ms_last", rc.write_ms_last);
     mk_json_knum(j, "write_ms_max", rc.write_ms_max);
     mk_json_knum(j, "write_ms_avg", rc.n_written ? rc.write_ms_sum / rc.n_written : 0.0);
@@ -450,6 +517,11 @@ int rec_selftest(char **t, int n, char *err, size_t cap)
     if (!strcmp(c, "rec-tick")) { rec_tick(); return 1; }                                    /* the timer's work now, without waiting for it */
     if (!strcmp(c, "rec-kill")) {                                                              /* a kill: this process, at once, nothing runs after it (the test's own pid) */
         TerminateProcess(GetCurrentProcess(), (UINT)(n >= 2 ? atoi(t[1]) : 137));
+        return 1;
+    }
+    if (!strcmp(c, "rec-session") && n >= 2) {                                                  /* 1.0.1: what Windows sends at a shutdown: query (the answer: end_answer), end, cancel */
+        if (!strcmp(t[1], "query")) rc.end_answer = SendMessageW(frame(), WM_QUERYENDSESSION, 0, 0) != 0;
+        else SendMessageW(frame(), WM_ENDSESSION, !strcmp(t[1], "end"), n >= 3 && !strcmp(t[2], "closeapp") ? ENDSESSION_CLOSEAPP : 0);
         return 1;
     }
     if (!strcmp(c, "rec-wait-written") && n >= 2) {                                           /* until a snapshot of this document has been written (and the job is done) */

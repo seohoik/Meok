@@ -757,6 +757,8 @@ void te_init(HWND frame)
 int te_en(void) { return canvas_state() == 2; }
 int te_active(void) { return te.mode; }
 int te_box_open(void) { return te.box != NULL; }
+int te_pending(void) { return te.rbusy; }
+void te_commit(void) { box_end(1); }                                          /* 1.0.1: the session ends: the text that is open counts as typed */
 HCURSOR te_cursor(void) { return te.mode ? LoadCursorW(NULL, IDC_IBEAM) : NULL; }
 
 void te_doc_changed(void)
@@ -821,7 +823,7 @@ int te_mouse(UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     case WM_LBUTTONDOWN:
         if (te.box) { request_end(1); return 1; }                              /* a click elsewhere commits */
-        if (canvas_client_to_page(x, y, &pg, &xp, &yp)) {
+        if (canvas_client_to_page(x, y, &pg, &xp, &yp) && !frame_doc_busy()) {
             TJob *j = new_job(TJ_OPEN, ++te.open_seq, pg);
             if (j) { j->x = xp; j->y = yp; te.ck_x = xp; te.open_busy = 1; submit(j); }
         }

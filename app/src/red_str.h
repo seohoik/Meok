@@ -56,6 +56,8 @@
     X(R_P_SHARE, L"공유용 (작성자·XMP·첨부·스크립트 등 제거)", L"Share (author, XMP, attachments, scripts)") X(R_P_FULL, L"전체 (모든 문서 정보·주석·책갈피·양식)", L"Full (all info, comments, bookmarks, forms)") \
     X(R_P_HITS, L"선택한 항목만", L"Selected items only") \
     X(R_C_REPORT, L"보고서 파일 남기기", L"Write a report file") \
+    X(R_C_STOP, L"가림한 파일이 아직 저장되지 않았습니다. 지금 계속하면 그 파일이 만들어지지 않을 수 있고, 표시한 영역과 저장하지 않은 변경 사항이 사라집니다. 계속할까요?", \
+      L"The redacted file has not been saved yet. If you continue now, it may not be written, and the marks and any unsaved changes are lost. Continue?") \
     X(R_C_OVER, L"원본 덮어쓰기", L"Overwrite the original") \
     X(R_C_OVERWARN, L"원본을 덮어쓰면 지운 내용을 되돌릴 수 없고 백업도 남기지 않습니다. 계속할까요?", L"Overwriting is irreversible and keeps no backup.") \
     X(R_C_SCANWARN, L"%ls쪽은 스캔이나 그림입니다. 글자를 자동으로 찾을 수 없습니다. 영역을 직접 지정하세요.", L"Page %ls is a scan or a picture. The text cannot be found automatically. Mark areas by hand.") \

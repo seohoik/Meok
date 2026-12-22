@@ -81,6 +81,8 @@
       L"A recovery copy of unsaved changes was saved at %ls. The program does not seem to have closed normally. Recover opens those changes as unsaved. The original file stays as it is until you save.") \
     X(R_BODY_CHANGED, L"저장하지 않은 변경 내용의 복구본이 있습니다(%ls에 저장). 그런데 복구본을 만든 뒤 원본 파일이 바뀌어서 이 파일에는 적용할 수 없습니다. 복구본은 삭제할 수 있습니다.", \
       L"A recovery copy of unsaved changes was saved at %ls. The file changed after that, so the copy cannot be applied to it. You can delete the copy.") \
+    X(R_BODY_SEPARATE, L"저장하지 않은 변경 내용의 복구본이 있습니다(%ls에 저장). 원본 파일은 그 뒤에 다시 저장되었습니다. 복구하면 복구본을 저장하지 않은 상태로 열며, 다시 저장된 원본을 덮어쓰지 않도록 다른 이름으로 저장하게 됩니다.", \
+      L"A recovery copy of unsaved changes was saved at %ls. The original file was saved again after that. Recover opens the copy as unsaved; it is then saved under another name, so that the newer original stays as it is.") \
     X(R_PURGE_LABEL, L"복구 폴더(저장하지 않은 변경 내용의 임시 복구본)", L"Recovery folder (temporary copies of unsaved changes)") \
     X(T_FONTS, L"글꼴 보고서", L"Font report") X(T_VERIFY, L"파일 검증", L"Check a file") X(T_HELP, L"단축키", L"Keyboard shortcuts") \
     X(V_BODY, L"지웠어야 할 글자를 한 줄에 하나씩 적으세요. 저장한 파일 전체(쪽 본문, 주석, 책갈피, 문서 정보, 파일 원본 바이트)에 그 글자가 남아 있는지 확인합니다.", \
@@ -883,8 +885,14 @@ static LRESULT CALLBACK pv_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 
 /* ------------------------------------------------------------------ jobs from the UI side */
 
+/* 1.0.1: the jobs of the dialogs that change the document and have not answered yet. The dialog can be closed while one runs: the change is made all the same, and the window has to hear of it. */
+static int g_changing;
+static int changes(int op) { return op == DJ_APPLY || op == DJ_REMOVE || op == DJ_FLATTEN || op == DJ_PSET; }
+int dlg_pending(void) { return g_changing > 0; }
+
 static void submit(DJob *j)
 {
+    if (changes(j->op)) g_changing++;
     char *u = app_w_to_utf8(frame_path());
     j->doc = frame_doc();
     j->serial = dg.serial;
@@ -1305,7 +1313,8 @@ static void build_ownerpw(int wrong)
 }
 
 /* WP-2.8: the question of a recovery file (recovery.c): recover, delete or later. Esc and the close box mean later: nothing is deleted by accident. When the file the copy
- * was made from has changed since (state MK_REC_ORIG_CHANGED) the copy cannot be applied: the button is off and the sentence says so. */
+ * was made from has changed since (state MK_REC_ORIG_CHANGED) the copy cannot be applied: the button is off and the sentence says so. A copy that holds the old file itself (1.0.1,
+ * MK_REC_SEPARATE: this program saved over the original) opens beside the newer one. */
 static int g_rec_state, g_rec_answered;
 
 static void build_recover(void)
@@ -1317,8 +1326,8 @@ static void build_recover(void)
     dg.lx = S(14); dg.cx = dg.lx; dg.cw = S(440); dg.w = S(468); dg.y = S(14);
     if (!rec_dialog_info(iso, sizeof iso, NULL, &g_rec_state)) iso[0] = 0;
     { wchar_t *w = app_utf8_to_w(iso); _snwprintf(when, 40, L"%ls", w ? w : L"?"); free(w); }
-    _snwprintf(body, 500, g_rec_state == MK_REC_ORIG_CHANGED ? DT(R_BODY_CHANGED) : DT(R_BODY), when);
-    note(body, ui_is_ko() ? 5 : 6);
+    _snwprintf(body, 500, g_rec_state == MK_REC_ORIG_CHANGED ? DT(R_BODY_CHANGED) : g_rec_state == MK_REC_SEPARATE ? DT(R_BODY_SEPARATE) : DT(R_BODY), when);
+    note(body, ui_is_ko() ? 5 : g_rec_state == MK_REC_SEPARATE ? 7 : 6);
     dg.y += S(6);
     dg.ok = mkctl(L"BUTTON", DT(B_RECOVER), WS_TABSTOP | BS_DEFPUSHBUTTON, 0, dg.w - dg.lx - 3 * bw - 2 * S(8), dg.y, bw, bh, IDOK);
     addf("discard", FT_BUTTON, mkctl(L"BUTTON", DT(B_DELETE), WS_TABSTOP | BS_PUSHBUTTON, 0, dg.w - dg.lx - 2 * bw - S(8), dg.y, bw, bh, 0));
@@ -1843,6 +1852,7 @@ static void act_verify(void)
 
 static void act_apply(void)
 {
+    if (((dg.kind >= DK_WATERMARK && dg.kind <= DK_FLATTEN) || dg.kind == DK_PROPS) && frame_doc_busy()) return;
     switch (dg.kind) {
     case DK_WATERMARK: case DK_HEADER: case DK_PAGENO: case DK_BATES: act_stamp(); break;
     case DK_UNSTAMP: act_remove(0); break;
@@ -1945,6 +1955,7 @@ void dlg_on_result(void *p)
     double t0 = app_ms(), ms;
     int op = r->op;
     on_result(r);
+    if (changes(op) && g_changing > 0) g_changing--;
     ms = app_ms() - t0;
     if (op > 0 && op < 16 && ms > g_ui_ms[op]) g_ui_ms[op] = ms;
 }
@@ -1955,6 +1966,7 @@ static void on_result(DResult *r)
     dt_result_handled();
     if (!dg.win || r->serial != dg.serial) {                                                           /* the dialog is gone: a trial file it made goes too */
         if (r->op == DJ_TRIAL && r->ok && r->trial[0]) { DJob *j = new_job(DJ_DISCARD); if (j) { snprintf(j->trial, sizeof j->trial, "%s", r->trial); dt_job(djob_run, j); } }
+        if (changes(r->op) && r->ok) annot_sync(-1, -1, 1);                                            /* 1.0.1: the document was changed; without this it could be closed without a question */
         goto out;
     }
     if (r->op != DJ_PREVIEW) set_busy(0);

@@ -201,6 +201,7 @@ const wchar_t *canvas_label(int page0);                                     /* N
 void        frame_open_file(const wchar_t *path);
 void        frame_open_dialog(void);
 void        frame_close_doc(void);
+int         frame_doc_busy(void);                                           /* 1.0.1: 1 (with a notice) while a redaction is applied and saved or the organiser saves: a change made now would be lost */
 void        frame_reload(void);
 const wchar_t *frame_path(void);                                            /* the open file, "" when none */
 void        frame_notice(const wchar_t *text);                              /* the status bar's left text until the next notice or open */
@@ -414,6 +415,8 @@ void        org_on_message(UINT msg, LPARAM lp);        /* WM_MK_ORG_*: from the
 void        org_open(void);                             /* F4: open (or bring forward) the organiser for the open document */
 void        org_close(void);
 int         org_is_open(void);
+int         org_saving(void);                           /* 1.0.1: its save is on the way: the window and the document stay until the answer is there */
+void        dt_test_org_delay(int ms);                  /* self-test: the organiser's save waits this long */
 int         org_dirty(void);                            /* the plan differs from the document: not saved */
 int         org_blocks_open(const wchar_t *path);       /* 1 (with a notice) when opening `path` would throw away unsaved changes */
 int         org_confirm_exit(void);                     /* the frame is closing: 1 when it may (nothing unsaved, or the second try) */

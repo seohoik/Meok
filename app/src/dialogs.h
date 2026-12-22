@@ -58,6 +58,7 @@ const char *err_table_code(int i);
 /* ------------------------------------------------------------------ dialogs.c */
 void        dlg_init(HWND frame);
 int         dlg_cmd(int cmd);                                                 /* a command of the table that opens a dialog: 1 when it was one */
+int         dlg_pending(void);                                                /* 1.0.1: a dialog's change is on its way to the document */
 int         dlg_is_open(void);
 void        dlg_step(int serial);                                             /* WP-3.3: a turn of the opening of a dialog (WM_MK_DLG_STEP, from the host window) */
 void        dlg_close(void);
@@ -77,7 +78,7 @@ void        dlg_message(const wchar_t *text, int is_error);                  /* 
 void        dlg_sheet(const wchar_t *title, const wchar_t *text);            /* WP-4.1: a read-only sheet of text with a Close button (About, the manual steps of the SumatraPDF bridge) */
 int         dlg_en_save_as(void);
 int         dlg_en_extra(void);                                               /* the tool dialogs need a document */
-void        dlg_recover_open(int state);                                      /* WP-2.8: the question of a recovery file (recovery.c); state is MK_REC_READY or MK_REC_ORIG_CHANGED */
+void        dlg_recover_open(int state);                                      /* WP-2.8: the question of a recovery file (recovery.c); state is MK_REC_READY, MK_REC_SEPARATE or MK_REC_ORIG_CHANGED */
 
 /* hooks into other files of the shell (small additive edits, listed in the build note) */
 void        annot_sync(int first0, int last0, int changed);                   /* annot_ui.c: a job that is not the annotation panel's changed the document (changed: it must now count as unsaved): read the state again, redraw pages */

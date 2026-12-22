@@ -220,6 +220,7 @@ static void do_open(const char *path, unsigned doc, int recover, const char *rdi
     char pw[128];
     double t0 = app_ms();
     mk_rect r;
+    mk_recovery_info ri;
     int n = 0;
     if (!o) return;
     MARK_ONCE("dt_open_begin");
@@ -234,7 +235,7 @@ static void do_open(const char *path, unsigned doc, int recover, const char *rdi
     SecureZeroMemory(g_open_pw, sizeof g_open_pw);
     LeaveCriticalSection(&dt.cs);
     o->recovered = recover;
-    if ((recover ? mk_recovery_open(rdir, path, &dt.s, NULL) : mk_open(path, pw[0] ? pw : NULL, &dt.s)) != MK_OK || !dt.s) {
+    if ((recover ? mk_recovery_open(rdir, path, &dt.s, &ri) : mk_open(path, pw[0] ? pw : NULL, &dt.s)) != MK_OK || !dt.s) {
         const char *e = mk_last_error(NULL), *colon = e ? strchr(e, ':') : NULL;
         snprintf(o->msg, sizeof o->msg, "%s", e ? e : "");
         snprintf(o->code, sizeof o->code, "%.*s", colon ? (int)(colon - e) : 0, e ? e : "");
@@ -256,7 +257,7 @@ static void do_open(const char *path, unsigned doc, int recover, const char *rdi
         dt.clone = mk_context_clone(dt.s);
         dt.npages = n;
         dt.next_box = 1;
-        if (recover) rec_dt_opened_recovered(path);          /* its recovery file stays until a save or a discard takes it */
+        if (recover) rec_dt_opened_recovered(path, ri.file);          /* its recovery file stays until a save or a discard takes it */
     }
     SecureZeroMemory(pw, sizeof pw);
     o->open_ms = app_ms() - t0;
@@ -634,6 +635,9 @@ static void do_org_attach(const OJob *j)
     post(WM_MK_ORG_ATTACHED, a);
 }
 
+static volatile LONG g_org_delay;
+void dt_test_org_delay(int ms) { InterlockedExchange(&g_org_delay, ms); }
+
 /* Apply the plan, then write the file. The plan is applied in one journal operation; when the write fails, that operation is undone so the session is as it
  * was and the organiser can offer another name (a damaged source is never overwritten: mk_save says so before it writes anything). */
 static void do_org_save(const OJob *j)
@@ -643,6 +647,7 @@ static void do_org_save(const OJob *j)
     if (!r) return;
     r->doc = j->doc; r->kind = 0; r->tag = j->tag;
     snprintf(r->target, sizeof r->target, "%s", j->path);
+    if (g_org_delay > 0) Sleep((DWORD)g_org_delay);
     if (!dt.s || j->doc != dt.doc) { snprintf(r->code, sizeof r->code, "STALE"); snprintf(r->msg, sizeof r->msg, "the document changed"); }
     else {
         int identity = j->n == mk_page_count(dt.s) && j->flags == MK_PAGES_BM_KEEP, i, applied;
@@ -656,13 +661,16 @@ static void do_org_save(const OJob *j)
         if (st == MK_OK) {
             mk_save_opts o;
             mk_json_out vrep;
+            int wipe;
             mk_save_opts_init(&o);
             o.keep_locked_copy = 0;                                  /* WP-2.4 (C27): a refused save leaves no .~mk<pid>.tmp behind */
             o.allow_overwrite = j->allow;
             o.verify = red_save_plan();                              /* WP-4.8 (C152 / R16): attach active redaction verifier plan */
             o.keep_backup = j->backup && !o.verify;
             mk_json_init(&vrep);
+            wipe = rec_dt_before_save(dt.s, j->path);
             st = mk_save(dt.s, j->path, &o, o.verify ? &vrep : NULL, NULL);
+            rec_dt_after_save(wipe, st == MK_OK, j->path);
             if (o.verify) red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(dt.s) : "");
             mk_json_free(&vrep);
             r->save_ms = app_ms() - t1;

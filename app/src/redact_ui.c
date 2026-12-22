@@ -58,7 +58,7 @@ static struct {
     char     warn_codes[8][40];
     char     last_apply[200];
     int      confirm_counts[8];
-    int      snaps, snap_overflow, test_hold_save, test_delay;
+    int      snaps, snap_overflow, test_hold_save, test_delay, stop_asked, test_stop_no;
     int      over_asked, test_over_yes;                  /* WP-4.8 (C152): how often the "overwrite the original" question was put (Save As, the organiser), and a script's answer to it */
     char   **expect;                                      /* the strings of the first apply of an unsaved redaction, kept so that "mark all remaining" can look for them again */
     int      nexpect, nkq, *kpage;
@@ -113,10 +113,30 @@ const RMark *red_marks(int *n) { *n = rd.n; return rd.m; }
 int red_mark_selected(void) { return rd.sel; }
 int red_mark_count(void) { return pii_selected(); }
 
+/* 1.0.1: the marks go to the doc thread as they are when the person confirms, and the list is emptied when the redaction is done: a mark made in between was never applied and
+ * vanished. From the confirmation until the file is written nothing is marked, ticked, changed or saved (frame_doc_busy says so), and the document goes only when the person says so. */
+int red_busy(void) { return rd.applying || (rd.redacted_unsaved && annot_saving()); }
+
+int red_confirm_stop(void)
+{
+    if (!red_busy()) return 1;
+    rd.stop_asked++;
+    if (st_active()) return rd.test_stop_no ? 0 : 2;
+    return MessageBoxW(frame_hwnd(), rs(R_C_STOP), L"Meok", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDOK ? 2 : 0;
+}
+
+void red_stop(void)
+{
+    if (rd.prog) rd.prog->abort = 1;
+    if (rd.applying && !st_active() && pii_hwnd()) KillTimer(pii_hwnd(), T_PROG);
+    rd.applying = 0;
+    rd.prog = NULL;                                       // on_apply frees it with the message
+}
+
 static RMark *mark_new(int page)
 {
     RMark *m;
-    if (rd.n >= MAX_MARKS) return NULL;
+    if (rd.n >= MAX_MARKS || frame_doc_busy()) return NULL;
     if (rd.n == rd.cap) {
         int nc = rd.cap ? rd.cap * 2 : 16;
         RMark *nm = (RMark *)realloc(rd.m, (size_t)nc * sizeof *nm);
@@ -137,11 +157,11 @@ static void marks_clear(void)
     rd.m = NULL; rd.n = rd.cap = 0; rd.sel = -1;
 }
 
-void red_mark_set_checked(int i, int on) { if (i >= 0 && i < rd.n) rd.m[i].checked = on != 0; }
+void red_mark_set_checked(int i, int on) { if (i >= 0 && i < rd.n && !frame_doc_busy()) rd.m[i].checked = on != 0; }
 
 void red_mark_remove(int i)
 {
-    if (i < 0 || i >= rd.n) return;
+    if (i < 0 || i >= rd.n || frame_doc_busy()) return;
     free(rd.m[i].q);
     memmove(&rd.m[i], &rd.m[i + 1], (size_t)(rd.n - i - 1) * sizeof rd.m[0]);
     rd.n--;
@@ -327,7 +347,7 @@ int red_mouse(UINT msg, WPARAM wp, LPARAM lp)
         inside = canvas_client_to_page(x, y, &pg, &xp, &yp);
         rd.taken = 0;
         if (rd.tool) {
-            if (!inside) { rd.taken = 1; return 1; }
+            if (!inside || frame_doc_busy()) { rd.taken = 1; return 1; }
             rd.drag = 1; rd.drag_page = pg; rd.d0x = rd.d1x = xp; rd.d0y = rd.d1y = yp; rd.taken = 1;
             free(rd.dq); rd.dq = NULL; rd.dnq = 0; rd.drag_requests = rd.drag_answers = 0;
             if (!st_active()) SetCapture(canvas_hwnd());
@@ -715,9 +735,7 @@ static void warn_summary(const char *json)
 static void on_apply(RMsg *m)
 {
     wchar_t *tgt = NULL;
-    rd.applying = 0;
-    if (!st_active() && pii_hwnd()) KillTimer(pii_hwnd(), T_PROG);
-    if (m->prog == rd.prog) rd.prog = NULL;
+    if (m->prog == rd.prog) red_stop();                   // 1.0.1: one that was given up has been taken out already
     free(m->prog);
     if (m->doc != frame_doc()) { free(m->json); free(m); return; }
     if (!m->ok) {
@@ -823,7 +841,7 @@ void red_fix_pages(const int *pages1, const int *ocr, int n)
 static void on_fix(RMsg *m)
 {
     int i;
-    if (m->doc == frame_doc() && m->ok) {
+    if (m->doc == frame_doc() && m->ok && !frame_doc_busy()) {
         wchar_t t[160];
         for (i = 0; i < m->nfm; i++) {
             RMark *k = mark_new(m->fm[i].page);
@@ -1047,7 +1065,7 @@ void red_init(HWND frame, int dpi)
 
 void red_doc_loading(void)
 {
-    if (rd.applying && rd.prog) rd.prog->abort = 1;
+    red_stop();
     marks_clear();
     rd.tool = rd.drag = 0;
     free(rd.dq); rd.dq = NULL; rd.dnq = 0; rd.drag_busy = 0;
@@ -1072,6 +1090,8 @@ void red_dump(mk_json_out *j)
     mk_json_kbool(j, "applying", rd.applying);
     mk_json_kbool(j, "redacted_unsaved", rd.redacted_unsaved);
     mk_json_kint(j, "over_asked", rd.over_asked);
+    mk_json_kbool(j, "busy", red_busy());
+    mk_json_kint(j, "stop_asked", rd.stop_asked);
     mk_json_kint(j, "apply_ok", rd.apply_ok);
     mk_json_kint(j, "apply_fail", rd.apply_fail);
     mk_json_kstr(j, "last_apply", rd.last_apply);
@@ -1158,6 +1178,7 @@ int red_selftest(char **t, int n, char *err, size_t cap)
     if (!strcmp(t[0], "pii-delay") && n >= 2) { pii_test_delay(atoi(t[1])); return 1; }
     if (!strcmp(t[0], "red-apply-delay") && n >= 2) { rd.test_delay = atoi(t[1]); return 1; }                    /* the apply waits this long, so that Esc can cancel it */
     if (!strcmp(t[0], "red-over-answer") && n >= 2) { rd.test_over_yes = !strcmp(t[1], "yes"); return 1; }                       /* WP-4.8: the answer to the overwrite question of Save As and the organiser */
+    if (!strcmp(t[0], "red-stop-answer") && n >= 2) { rd.test_stop_no = !strcmp(t[1], "no"); return 1; }         /* 1.0.1: the answer to "the redacted file has not been saved yet" */
     if (!strcmp(t[0], "red-hold-save") && n >= 2) { rd.test_hold_save = atoi(t[1]); return 1; }                  /* no save after the apply: the redaction waits in memory (undo, Ctrl+S) */
     if (!strcmp(t[0], "red-open-confirm")) { red_apply_open(n >= 2 && !strcmp(t[1], "san")); return 1; }         /* the confirmation without the button's enabled check */
     if (!strcmp(t[0], "pii-ghost") && n >= 3) { pii_test_ghost(t[1], t[2]); return 1; }                          /* a checked hit of a place that is not in the file: NONPAGE_NOT_APPLIED */

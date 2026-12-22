@@ -137,6 +137,9 @@ int         red_page_marked(int page0);                     // a mark or a check
 void        red_dump(mk_json_out *j);
 int         red_selftest(char **t, int n, char *err, size_t cap);   // 0 not mine, 1 done, -1 failed
 void        red_apply_open(int sanitise_only);              // the confirmation of 6.7
+int         red_busy(void);                                 // 1.0.1: a redaction is being applied, or the file it goes to is being written
+int         red_confirm_stop(void);                         // 1.0.1: before the document goes: 1 nothing is under way, 2 the person said go on and lose it, 0 no
+void        red_stop(void);                                 // 1.0.1: ends a redaction that is being applied
 int         red_redacted_unsaved(void);                     // a redaction was applied and not yet saved: Ctrl+S must not overwrite the original
 int         red_same_file(const wchar_t *a, const wchar_t *b);   // WP-4.8: one file under two names (same path, or same volume and file index)
 int         red_confirm_overwrite(HWND owner);               // WP-4.8 (C152): the one question before a redacted document goes over its original (Save As, the organiser); 1 = yes

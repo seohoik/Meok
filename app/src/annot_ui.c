@@ -18,6 +18,7 @@
 #include "history.h"
 #include "dialogs.h"
 #include "textedit_ui.h"
+#include "recovery.h"
 #include "red_ui.h"
 
 #include <commctrl.h>
@@ -52,7 +53,7 @@ typedef struct {
 static struct {
     HWND     frame;
     AItem   *it;
-    int      n, tool, sel_page, sel_id, dirty, can_undo, can_redo, busy, dpi, forced;
+    int      n, tool, sel_page, sel_id, dirty, can_undo, can_redo, busy, saving, dpi, forced;
     char     undo_title[48];
     int      drag, drag_page, dn_moved, dn_markup, nclick;
     float    d0x, d0y, d1x, d1y;
@@ -207,6 +208,7 @@ static int job_run(mk_session *s, void *arg)
     case AJ_SAVE: {
         mk_save_opts o;
         mk_json_out vrep;
+        int wipe;
         mk_save_opts_init(&o);
         o.keep_locked_copy = 0;                                  /* WP-2.4 (C27): a refused save leaves no .~mk<pid>.tmp behind */
         o.allow_overwrite = j->overwrite;
@@ -214,7 +216,9 @@ static int job_run(mk_session *s, void *arg)
         o.keep_backup = j->backup && !o.verify;                     /* WP-4.8 (C152 / R16): never write an unredacted backup during a redaction save */
         mk_json_init(&vrep);
         dt_release_for_save(s);                                     /* WP-3.5 (C46): the display lists and MuPDF's store go before the save; the window keeps the bitmaps it shows */
+        wipe = rec_dt_before_save(s, j->path);
         st = mk_save(s, j->path, &o, &vrep, NULL);                  /* the session reloads from the saved bytes: ids are new */
+        rec_dt_after_save(wipe, st == MK_OK, j->path);
         red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(s) : "");
         mk_json_free(&vrep);
         whole = 1;
@@ -271,7 +275,9 @@ static void submit(AJob *j)
     if (!j) return;
     if ((j->op == AJ_MARKUP || j->op == AJ_NOTE || j->op == AJ_BOX || j->op == AJ_RECT || j->op == AJ_IMAGE || j->op == AJ_SET || j->op == AJ_DELETE) &&
         dlg_perm_hold(MK_PERM_ANNOTATE, resume_job, drop_job, j)) return;
+    if (j->op != AJ_LIST && j->op != AJ_SYNC && j->op != AJ_EXPORT && frame_doc_busy()) { job_free(j); return; }     /* 1.0.1: it would run between a redaction and its save */
     j->doc = frame_doc();
+    if (j->op == AJ_SAVE) ua.saving++;
     if (!settings_get("AnnotAuthor", j->author, sizeof j->author)) j->author[0] = 0;
     ua.busy++;
     dt_job(job_run, j);
@@ -297,6 +303,8 @@ static int find_item(int page1, int id) { int i; for (i = 0; i < ua.n; i++) if (
 const AItem *annot_items(int *n) { *n = ua.n; return ua.it; }
 int annot_selected(void) { return ua.sel_id ? find_item(ua.sel_page, ua.sel_id) : -1; }
 int annot_dirty(void) { return ua.dirty || ua.forced; }
+int annot_saving(void) { return ua.saving > 0; }
+int annot_pending(void) { return ua.busy > 0; }
 int annot_en_doc(void) { return canvas_state() == 2; }
 int annot_en_save(void) { return canvas_state() == 2 && annot_dirty() && !te_box_open(); }
 int annot_en_undo(void) { return canvas_state() == 2 && ua.can_undo && !ed.h && !te_box_open(); }
@@ -349,6 +357,7 @@ void annot_on_result(void *p)
     dt_result_handled();
     if (r->doc != frame_doc()) { items_free(r->items, r->n); free(r); return; }
     if (ua.busy > 0) ua.busy--;
+    if (r->op == AJ_SAVE && ua.saving > 0) ua.saving--;
     if (r->op == AJ_EXPORT) {
         wchar_t *w = app_utf8_to_w(r->path);
         ua.export_ok = r->ok;
@@ -421,7 +430,7 @@ void annot_doc_loading(void)
     editor_kill();
     te_doc_changed();                                               /* WP-1.17 */
     items_free(ua.it, ua.n);
-    ua.it = NULL; ua.n = 0; ua.tool = TL_NONE; ua.sel_id = 0; ua.dirty = ua.can_undo = ua.can_redo = ua.forced = 0; ua.busy = 0; ua.drag = 0;
+    ua.it = NULL; ua.n = 0; ua.tool = TL_NONE; ua.sel_id = 0; ua.dirty = ua.can_undo = ua.can_redo = ua.forced = 0; ua.busy = ua.saving = 0; ua.drag = 0;
     ua.undo_title[0] = 0;
     annot_panel_changed();
 }
@@ -515,6 +524,7 @@ static void editor_open(int mode, int page0, float x0, float y0, float x1, float
     char sz[16];
     float pw = 0, ph = 0;
     editor_kill();
+    if (frame_doc_busy()) return;
     ed.mode = mode; ed.page = page0; ed.item_page = page1; ed.item_id = id; ed.serial++; ed.composing = 0; ed.last_end = 0;
     if (canvas_page_size(page0, &pw, &ph)) {                         /* inside the page */
         if (x1 > pw) { x0 -= x1 - pw; x1 = pw; }
@@ -862,7 +872,7 @@ int annot_mouse(UINT msg, WPARAM wp, LPARAM lp)
         if (ed.h) { annot_editor_end(1); return 1; }                  /* a click elsewhere finishes the text */
         inside = canvas_client_to_page(x, y, &pg, &xp, &yp);
         if (ua.tool) {
-            if (!inside) return 1;
+            if (!inside || frame_doc_busy()) return 1;
             if (ua.tool == TL_NOTE) { ua.tool = TL_NONE; editor_open(1, pg, xp, yp, xp + 220, yp + 70, "", 0, 0); return 1; }
             ua.drag = 1; ua.drag_page = pg; ua.d0x = ua.d1x = xp; ua.d0y = ua.d1y = yp;
             if (!st_active()) SetCapture(canvas_hwnd());

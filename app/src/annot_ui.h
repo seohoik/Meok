@@ -40,6 +40,8 @@ int         annot_esc(void);                                  /* Esc: closes the
 void        annot_cmd(int id);                                /* a command of the table */
 int         annot_confirm_discard(void);                      /* 1 when unsaved changes may be dropped (asks a person; the self-test never asks) */
 int         annot_dirty(void);
+int         annot_saving(void);                         /* 1.0.1: a save is queued or running */
+int         annot_pending(void);                        /* 1.0.1: a change is on its way to the document: annot_dirty may not know it yet */
 int         annot_en_doc(void);
 int         annot_en_save(void);
 int         annot_en_undo(void);
