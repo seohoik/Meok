@@ -1,0 +1,105 @@
+# Builds Meok on Linux, as a release is built, and runs every test on Windows.
+name: Test
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      # The toolchain and MuPDF change only with these files. Every download is checked against tools/toolchain.lock.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.local/share/meok-toolchain
+            ~/.cache/meok
+          key: toolchain-${{ runner.os }}-${{ hashFiles('tools/bootstrap.sh', 'tools/build_mupdf.sh', 'tools/toolchain.lock', 'third_party/patches/**') }}
+
+      - name: Toolchain
+        run: tools/bootstrap.sh
+
+      - name: MuPDF
+        run: MEOK_XCFLAGS_EXTRA="-mguard=cf" MEOK_OUT_TAG=-cfg tools/build_mupdf.sh release
+
+      - name: Meok
+        run: |
+          tools/build.sh release
+          sha256sum build/out/release/*.exe build/out/release/*.dll
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: build/out/release
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Test on Windows
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+          path: build/out/release
+
+      # Gulim, Batang and Korean text recognition are optional parts of Windows. A Korean Windows has them.
+      - name: Korean fonts and text recognition
+        shell: pwsh
+        run: |
+          foreach ($n in 'Language.Fonts.Kore~~~und-KORE~0.0.1.0', 'Language.OCR~~~ko-KR~0.0.1.0') {
+            $t = Get-Date
+            Add-WindowsCapability -Online -Name $n | Out-Null
+            '{0}: {1} ({2:n0} s)' -f $n, (Get-WindowsCapability -Online -Name $n).State, ((Get-Date) - $t).TotalSeconds
+          }
+          Get-ChildItem C:\Windows\Fonts -Include malgun*, gulim*, batang* -Recurse | Select-Object Name, Length
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          python --version
+
+      - name: Unit suites
+        if: ${{ !cancelled() }}
+        run: python tests/units.py --exe build/out/release/meok-devhost.exe
+
+      - name: Redaction, command line
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_redact_cli.py --exe build/out/release/meok-cli.exe
+
+      - name: Redaction, places in a file
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_redact_places.py --exe build/out/release/meok-cli.exe
+
+      - name: Text editing
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_text_edit.py --exe build/out/release/meok-cli.exe
+
+      - name: Redaction, window
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe
+
+      - name: Save under another name, window
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_saved_as.py --exe build/out/release/Meok.exe
+
+      - name: Data safety, window
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_data_safety.py --exe build/out/release/Meok.exe
