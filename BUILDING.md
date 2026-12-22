@@ -40,6 +40,23 @@ tools/build.sh release                               # Meok.exe, meok-cli.exe, m
 tools/package.sh                                     # builds twice in clean caches, compares, writes dist/ with SHA256SUMS
 ```
 
-`python3 tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` drives the built window through a save under another name and checks that the original file does not change (`--runner wine` on Linux). `python3 tests/regress/t_redact_cli.py --exe build/out/release/meok-cli.exe` checks what `redact` answers about pages it could not read and about a scan result of another file; `python3 tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe` drives the review panel, a large selection and the "verified" line of the window; `python3 tests/regress/t_redact_places.py --exe build/out/release/meok-cli.exe` checks bookmarks, comments, a list of 300 names, numbers with wide letter spacing, low-confidence finds and the second search of the saved file (V11). `python3 tests/regress/t_data_safety.py --exe build/out/release/Meok.exe` opens, closes, marks and saves while a redaction, a dialog or the page organiser is still at work, puts off a recovery copy, and ends the Windows session, and checks that no unsaved work is lost and no original is overwritten. `python3 tests/regress/t_text_edit.py --exe build/out/release/meok-cli.exe` replaces text in lines with labels on their spaces, with two fonts, with fonts that have codes of their own and with outlined letters, and checks that a redaction beside them takes out the labels of removed text only.
-
 `tools/package.sh` builds the release twice, each time from a clean cache with MuPDF compiled from the tarball, and refuses to write `dist/` unless every file of the two builds has the same SHA-256.
+
+## Tests
+
+GitHub runs all of them on Windows for every push (`.github/workflows/test.yml`). By hand, on Windows, after `tools/build.sh release`:
+
+| Command (`python3 ...`) | What it checks |
+|---|---|
+| `tests/units.py --exe build/out/release/meok-devhost.exe` | The unit suites that are built into `meokdev.dll` (`core/src/mk_test_*.c`) |
+| `tests/regress/t_redact_cli.py --exe build/out/release/meok-cli.exe` | What `redact` answers about pages it could not read and about a scan result of another file |
+| `tests/regress/t_redact_places.py --exe build/out/release/meok-cli.exe` | Bookmarks, comments, a list of 300 names, numbers with wide letter spacing, low-confidence finds and the second search of the saved file (V11) |
+| `tests/regress/t_text_edit.py --exe build/out/release/meok-cli.exe` | Text replaced in lines with labels on their spaces, with two fonts, with fonts that have codes of their own and with outlined letters; a redaction beside them takes out the labels of removed text only |
+| `tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe` | The review panel, a large selection and the "verified" line of the window |
+| `tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` | A save under another name leaves the original file as it was |
+| `tests/regress/t_data_safety.py --exe build/out/release/Meok.exe` | Opening, closing, marking and saving while a redaction, a dialog or the page organiser is still at work, a recovery copy that is put off, and the end of the Windows session: no unsaved work is lost and no original is overwritten |
+
+On Linux, add `--runner wine`. The tests of fonts need the Windows fonts, Gulim and Batang included (on a Windows that is not Korean: the optional feature "Korean Supplemental Fonts").
+
+`tests/install_check.py --dir FOLDER` checks the files of a release: checksums, install, install over itself, uninstall, and that the user's files stay. It is for a test machine: it refuses to start where Meok is
+installed. `.github/workflows/release.yml` runs it when a release is published.

@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
       # The toolchain and MuPDF change only with these files. Every download is checked against tools/toolchain.lock.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
         with:
           path: |
             ~/.local/share/meok-toolchain
@@ -40,7 +40,7 @@ jobs:
           tools/build.sh release
           sha256sum build/out/release/*.exe build/out/release/*.dll
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: programs
           path: build/out/release
@@ -56,29 +56,15 @@ jobs:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
       - uses: actions/download-artifact@v8
         with:
           name: programs
           path: build/out/release
 
-      # Gulim, Batang and Korean text recognition are optional parts of Windows. A Korean Windows has them.
-      - name: Korean fonts and text recognition
-        shell: pwsh
-        run: |
-          foreach ($n in 'Language.Fonts.Kore~~~und-KORE~0.0.1.0', 'Language.OCR~~~ko-KR~0.0.1.0') {
-            $t = Get-Date
-            Add-WindowsCapability -Online -Name $n | Out-Null
-            '{0}: {1} ({2:n0} s)' -f $n, (Get-WindowsCapability -Online -Name $n).State, ((Get-Date) - $t).TotalSeconds
-          }
-          Get-ChildItem C:\Windows\Fonts -Include malgun*, gulim*, batang* -Recurse | Select-Object Name, Length
-          (Get-CimInstance Win32_OperatingSystem).Caption
-          python --version
-
       - name: Unit suites
-        if: ${{ !cancelled() }}
-        run: python tests/units.py --exe build/out/release/meok-devhost.exe
+        run: python tests/units.py --exe build/out/release/meok-devhost.exe --without fonts
 
       - name: Redaction, command line
         if: ${{ !cancelled() }}
@@ -103,3 +89,31 @@ jobs:
       - name: Data safety, window
         if: ${{ !cancelled() }}
         run: python tests/regress/t_data_safety.py --exe build/out/release/Meok.exe
+
+  # The tests of fonts read Gulim and Batang, which are an optional part of a Windows that is not Korean. Installing them takes minutes, so the other tests do not wait for it.
+  korean-fonts:
+    name: Unit suites with Korean fonts
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+          path: build/out/release
+
+      - name: Install the fonts
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          (Get-ChildItem C:\Windows\Fonts | Where-Object Name -Match '^(malgun|gulim|batang|arial)').Name -join ' '
+          Add-WindowsCapability -Online -Name 'Language.Fonts.Kore~~~und-KORE~0.0.1.0'
+          (Get-ChildItem C:\Windows\Fonts | Where-Object Name -Match '^(malgun|gulim|batang|arial)').Name -join ' '
+
+      - name: Unit suites
+        run: python tests/units.py --exe build/out/release/meok-devhost.exe

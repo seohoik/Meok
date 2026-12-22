@@ -35,7 +35,9 @@ tools/build.sh release
 
 `tools/bootstrap.sh` downloads the pinned toolchain and the MuPDF 1.28.7 source archive and checks each against its SHA-256. The binaries go to `build/out/release/`. [BUILDING.md](BUILDING.md) has the details.
 
-This repository is an export of the program's source. Of the tests, only the module tests (`core/src/mk_test_*.c`) and the regression scripts (`tests/regress/`) are part of it, and the working notes are not, so comments that mention a work package (`WP-…`), a decision or a file under `docs/` or `tests/` may point to something that is not here.
+Every push is built and tested on Windows by GitHub; [BUILDING.md](BUILDING.md#tests) lists the tests.
+
+This repository is an export of the program's source. Of the tests, only the module tests (`core/src/mk_test_*.c`) and the scripts under `tests/` are part of it, and the working notes are not, so comments that mention a work package (`WP-…`), a decision or a file under `docs/` or `tests/` may point to something that is not here.
 
 ## 한국어 안내
 

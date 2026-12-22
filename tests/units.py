@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the unit suites that are built into meokdev.dll and lists every test that failed.
 
-    python3 tests/units.py --exe build/out/release/meok-devhost.exe [--runner CMD] [--jobs N] [--only SUITE[,SUITE]]
+    python3 tests/units.py --exe build/out/release/meok-devhost.exe [--runner CMD] [--jobs N] [--only SUITE[,SUITE]] [--without SUITE[,SUITE]]
 
 Each suite runs in its own process and its own temporary folder, so a crash in one does not hide the others. --runner: a command in front of the program (`wine` on Linux).
 Standard library only. Exit status 0: every test of every suite passed."""
@@ -51,6 +51,7 @@ def main():
     ap.add_argument("--runner", default="")
     ap.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     ap.add_argument("--only", default="")
+    ap.add_argument("--without", default="", help="suites that another run covers")
     ap.add_argument("--timeout", type=int, default=300, help="seconds for one suite")
     a = ap.parse_args()
     cmd = shlex.split(a.runner) + [str(Path(a.exe).resolve())]
@@ -62,13 +63,17 @@ def main():
     suites = {}
     for n in doc["tests"]:
         suites.setdefault(n.split(".")[0], []).append(n)
-    only = [s for s in a.only.split(",") if s]
-    unknown = [s for s in only if s not in suites]
+    only, without = [s for s in a.only.split(",") if s], [s for s in a.without.split(",") if s]
+    unknown = [s for s in only + without if s not in suites]
     if unknown:
         print("no such suite: " + ", ".join(unknown))
         return 1
-    if only:
-        suites = {s: suites[s] for s in only}
+    suites = {s: v for s, v in suites.items() if (not only or s in only) and s not in without}
+    if not suites:
+        print("no suite is left to run")
+        return 1
+    if without:
+        print("not run here: " + ", ".join(without))
 
     passed, failed = 0, []
     with ThreadPoolExecutor(max(1, a.jobs)) as ex:

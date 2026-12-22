@@ -1,0 +1,35 @@
+# Downloads a published release, as anyone would, and installs, uses and removes it on Windows.
+name: Release check
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/release.yml
+      - tests/install_check.py
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install the release
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: Download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release download ${TAG:+"$TAG"} --repo "$GITHUB_REPOSITORY" --dir release && ls -l release
+
+      - name: Install, use, remove
+        run: python tests/install_check.py --dir release
