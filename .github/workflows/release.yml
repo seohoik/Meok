@@ -29,7 +29,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release download ${TAG:+"$TAG"} --repo "$GITHUB_REPOSITORY" --dir release && ls -l release
+        run: gh release download ${TAG:+"$TAG"} --pattern '*' --repo "$GITHUB_REPOSITORY" --dir release && ls -l release
 
       - name: Install, use, remove
         run: python tests/install_check.py --dir release

@@ -58,7 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: programs
           path: build/out/release
@@ -102,7 +102,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: programs
           path: build/out/release
@@ -110,10 +110,16 @@ jobs:
       - name: Install the fonts
         shell: pwsh
         run: |
+          function Fonts { (Get-ChildItem C:\Windows\Fonts | Where-Object Name -Match '^(malgun|gulim|batang|arial)').Name -join ' ' }
           (Get-CimInstance Win32_OperatingSystem).Caption
-          (Get-ChildItem C:\Windows\Fonts | Where-Object Name -Match '^(malgun|gulim|batang|arial)').Name -join ' '
-          Add-WindowsCapability -Online -Name 'Language.Fonts.Kore~~~und-KORE~0.0.1.0'
-          (Get-ChildItem C:\Windows\Fonts | Where-Object Name -Match '^(malgun|gulim|batang|arial)').Name -join ' '
+          "before: $(Fonts)"
+          Get-Service wuauserv | Format-Table Name, Status, StartType
+          Set-Service wuauserv -StartupType Manual
+          Start-Service wuauserv
+          $t = Get-Date
+          Add-WindowsCapability -Online -Name 'Language.Fonts.Kore~~~und-KORE~0.0.1.0' | Format-List
+          'installed in {0:n0} s' -f ((Get-Date) - $t).TotalSeconds
+          "after: $(Fonts)"
 
       - name: Unit suites
         run: python tests/units.py --exe build/out/release/meok-devhost.exe
