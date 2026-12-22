@@ -496,14 +496,26 @@ static int hs_right(const mk_pii_stream *st, int e)
 
 enum { K_NAME, K_ALIAS, K_GIVEN };
 
-/* one literal pattern (the name, an alias, the given name) over the stream */
-static void scan_lit(const mk_pii_stream *st, const mk_name_ctx *c, const uint32_t *p, int m, int kind, const char *norm, mk_pii_ml *out, int a0)
+/* The positions of a stream by character (1.0.1): with some thousand confirmed names each page would otherwise be read once per name. head: the first position of a bucket, next: the one after it, -1 ends */
+typedef struct { int head[256], *next; } lit_ix;
+
+static int lit_ix_make(lit_ix *x, const mk_pii_stream *st)
 {
-    int i, hs0 = HS(p[0]), hs1 = HS(p[m - 1]);
-    for (i = 0; i < st->n; i++) {
+    int i;
+    if (!(x->next = (int *)malloc((size_t)(st->n > 0 ? st->n : 1) * sizeof *x->next))) return -1;
+    for (i = 0; i < 256; i++) x->head[i] = -1;
+    for (i = st->n - 1; i >= 0; i--) { x->next[i] = x->head[st->lc[i] & 255]; x->head[st->lc[i] & 255] = i; }
+    return 0;
+}
+
+/* one literal pattern (the name, an alias, the given name) over the stream; ix may be NULL */
+static void scan_lit(const mk_pii_stream *st, const lit_ix *ix, const mk_name_ctx *c, const uint32_t *p, int m, int kind, const char *norm, mk_pii_ml *out, int a0)
+{
+    int i, from = 0, hs0 = HS(p[0]), hs1 = HS(p[m - 1]);
+    for (i = ix ? ix->head[p[0] & 255] : 0; i >= 0 && i < st->n; i = ix ? ix->next[i] : i + 1) {
         int spaced = 0, e, r = 1, left = 1, var, embedded = 0;
         mk_pii_m *mm;
-        if (st->lc[i] != p[0]) continue;
+        if (i < from || st->lc[i] != p[0]) continue;
         e = lit_at(st, i, p, m, &spaced);
         if (e < 0) continue;
         if (kind == K_GIVEN && overlaps(out, a0, out->n, i, e)) continue;
@@ -525,7 +537,7 @@ static void scan_lit(const mk_pii_stream *st, const mk_name_ctx *c, const uint32
         if (!mm) return;
         if (embedded) mm->tags |= MK_TAG_INSIDE_WORD;
         if (c->mark_title) mm->me = mark_end(st, e);
-        i = e - 1;
+        from = e;
     }
 }
 
@@ -627,23 +639,23 @@ static void scan_latin(const mk_pii_stream *st, const nm_query *q, mk_pii_ml *ou
     }
 }
 
-static void scan_query(const mk_pii_stream *st, const mk_name_ctx *c, const nm_query *q, mk_pii_ml *out, int a0)
+static void scan_query(const mk_pii_stream *st, const lit_ix *ix, const mk_name_ctx *c, const nm_query *q, mk_pii_ml *out, int a0)
 {
     char norm[64];
     int k;
     if (q->nsyl >= 2) {
         enc(norm, sizeof norm, q->syl, q->nsyl);
-        scan_lit(st, c, q->syl, q->nsyl, K_NAME, norm, out, a0);
+        scan_lit(st, ix, c, q->syl, q->nsyl, K_NAME, norm, out, a0);
     }
     if (c->promoted) return;                                                      /* exact, spaced, suffix and particle forms only */
     for (k = 0; k < q->nlit; k++) {
         enc(norm, sizeof norm, q->lit[k], q->lit_n[k]);
-        scan_lit(st, c, q->lit[k], q->lit_n[k], K_ALIAS, norm, out, a0);
+        scan_lit(st, ix, c, q->lit[k], q->lit_n[k], K_ALIAS, norm, out, a0);
     }
     scan_latin(st, q, out);
     if (q->given_only && q->nsyl - q->sur >= 2) {
         enc(norm, sizeof norm, q->syl + q->sur, q->nsyl - q->sur);
-        scan_lit(st, c, q->syl + q->sur, q->nsyl - q->sur, K_GIVEN, norm, out, a0);
+        scan_lit(st, ix, c, q->syl + q->sur, q->nsyl - q->sur, K_GIVEN, norm, out, a0);
     }
     if (q->surname_title && q->sur) {
         enc(norm, sizeof norm, q->syl, q->sur);
@@ -1393,8 +1405,11 @@ static void scan_words(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml 
 
 static void name_scan(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *out)
 {
-    int base = out->n, a1, k;
-    for (k = 0; k < c->nq; k++) scan_query(st, c, &c->q[k], out, base);
+    int base = out->n, a1, k, use;
+    lit_ix ix;
+    use = c->nq > 16 && lit_ix_make(&ix, st) == 0;
+    for (k = 0; k < c->nq; k++) scan_query(st, use ? &ix : NULL, c, &c->q[k], out, base);
+    if (use) free(ix.next);
     a1 = out->n;
     if (c->context) scan_spaced(st, c, out, base, a1);
     if (c->context || c->sweep) scan_words(st, c, out, base, a1);

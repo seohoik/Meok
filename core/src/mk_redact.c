@@ -415,16 +415,23 @@ static int run_pass(fz_context *ctx, mk_session *s, rd_state *st, int pageno, in
 {
     pdf_page *page = pdf_load_page(ctx, s->pdf, pageno);
     pdf_redact_options o;
-    int i, any = 0;
+    mk_quad *all = NULL;                                                  /* 1.0.1: one annotation for all marks of the page. With one for each mark the time grew with the cube of the number of marks
+                                                                           * (MuPDF's cost of a new object grows with the document): 50 pages with 25 marks each took half a minute */
+    int i, any = 0, nq = 0;
     fz_var(page);
+    fz_var(all);
     fz_try(ctx) {
-        for (i = first; i < last; i++) {
+        for (i = first; i < last; i++) if (st->m[i].vec == vec) nq += st->m[i].nq;
+        if (nq > 0) all = (mk_quad *)fz_malloc(ctx, (size_t)nq * sizeof *all);
+        for (nq = 0, i = first; i < last; i++) {
             if (st->m[i].vec != vec || st->m[i].nq == 0) continue;
-            add_redact_annot(ctx, page, st->m[i].q, st->m[i].nq);
+            memcpy(all + nq, st->m[i].q, (size_t)st->m[i].nq * sizeof *all);
+            nq += st->m[i].nq;
             st->created++;
             any = 1;
         }
         if (any) {
+            add_redact_annot(ctx, page, all, nq);
             o.black_boxes = 1;                                            /* every field set: a C caller gets "none" for line art by default (B4e) */
             o.image_method = PDF_REDACT_IMAGE_PIXELS;
             o.line_art = vec == MK_VEC_TOUCHED ? PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED : PDF_REDACT_LINE_ART_REMOVE_IF_COVERED;
@@ -433,8 +440,10 @@ static int run_pass(fz_context *ctx, mk_session *s, rd_state *st, int pageno, in
             st->passes++;
         }
     }
-    fz_always(ctx)
+    fz_always(ctx) {
+        fz_free(ctx, all);
         fz_drop_page(ctx, (fz_page *)page);
+    }
     fz_catch(ctx)
         fz_rethrow(ctx);
     return any;
@@ -988,7 +997,7 @@ static void write_result(mk_json_out *j, rd_state *st, const char *warn_json)
     mk_json_end_array(j);
     write_ints(j, "pages", &st->pages);
     mk_json_kint(j, "passes", st->passes);
-    mk_json_kint(j, "annots_created", st->created);
+    mk_json_kint(j, "annots_created", st->created);                       /* the marks: since 1.0.1 those of a page share one annotation */
     mk_json_key(j, "removed");
     mk_json_begin_object(j);
     mk_json_kint(j, "annotations", st->del_annots);
