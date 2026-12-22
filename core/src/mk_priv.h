@@ -129,7 +129,7 @@ void mk_subset_added_font(fz_context *ctx, pdf_document *doc, pdf_obj *font, con
 int  mk_subset_guard(fz_context *ctx, pdf_document *doc, char *reason, size_t cap);
 /* mk_subset.c (WP-1.11): decision 0006 for one font the PDF device just embedded: ToUnicode of exactly the n glyphs drawn (gid[i] stands for cp[i]),
  * then the font file cut to them. The caller calls mk_forget_resources afterwards. */
-void mk_font_finish_added(fz_context *ctx, pdf_document *doc, fz_font *font, const int *gid, const int *cp, int n);
+void mk_font_finish_added(fz_context *ctx, pdf_document *doc, pdf_obj *fobj, const int *gid, const int *cp, int n);
 /* mk_textedit.c: test switches of the CLI command replace-text (hidden): make the self-check of the next replacement fail, and hide a font family from tier 2
  * (a family whose key contains this one), so that tier 3 and its warning can be tested. Process-global, reset by the command. */
 void mk_textedit_test(int fail_selfcheck, const char *hide_family);

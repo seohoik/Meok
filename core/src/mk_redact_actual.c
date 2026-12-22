@@ -9,7 +9,13 @@
  *   - on the page's own contents, any span whose strings are shorter than they were before the filter (a glyph went), found by comparing
  *     MuPDF's normalised form of the original contents with the new contents, span for span.
  * Both streams are MuPDF's own output (buffer processor, hex-encoded inline images), so the small lexer below only has to know names, strings,
- * hex strings, arrays, dictionaries and operators. If the span counts of the two differ, every span with those keys loses them. */
+ * hex strings, arrays, dictionaries and operators.
+ *
+ * 1.0.2: the filter does not write a span at all when nothing is left in it, so the two counts differ as soon as one whole span went. A PDF printed from
+ * Chrome has such a span around every space (the glyph maps to U+0001, the span says " "), and stripping them all left a page without spaces for search
+ * and copy, and made the self-check of a text edit refuse the edit. Now a span is then judged by its property list: removal only ever takes bytes away,
+ * so a span that shows as many bytes as the LONGEST span that had the same property list before has lost nothing, whichever of them it was. It keeps its
+ * keys; every other span with those keys loses them. When the state before could not be read completely, all of them do. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -82,7 +88,7 @@ static int str_bytes(const unsigned char *s, const tok *t)
 }
 
 typedef struct { int bytes, has_keys; size_t dict_a, dict_b; int dict_tok_a, dict_tok_b; } span;      /* dict_tok: token range of the inline dictionary */
-typedef struct { span *v; int n, cap; } spanlist;
+typedef struct { span *v; int n, cap, too_deep; } spanlist;                                               /* too_deep: spans nested so far that bytes is not complete */
 
 /* One pass over a stream: the spans in the order of their BDC/BMC. Spans that carry an inline property list with one of the keys have has_keys. */
 static void spans_of(fz_context *ctx, const unsigned char *s, size_t n, spanlist *out, tok **toks_out, int *ntok_out)
@@ -104,7 +110,7 @@ static void spans_of(fz_context *ctx, const unsigned char *s, size_t n, spanlist
             }
             if (out->n == out->cap) { out->cap = out->cap ? out->cap * 2 : 16; out->v = (span *)fz_realloc(ctx, out->v, (size_t)out->cap * sizeof *out->v); }
             out->v[out->n] = sp;
-            if (nopen < 64) open[nopen++] = out->n;
+            if (nopen < 64) open[nopen++] = out->n; else out->too_deep = 1;
             out->n++;
         } else if (is_op(s, &t[i], "EMC")) {
             if (nopen > 0) nopen--;
@@ -116,6 +122,39 @@ static void spans_of(fz_context *ctx, const unsigned char *s, size_t n, spanlist
         start = i + 1;
     }
     *toks_out = t; *ntok_out = nt;
+}
+
+/* The property list of a span as one string, its tokens with a blank between them (malloc'd by fitz), or NULL when it has none. */
+static char *span_label(fz_context *ctx, const unsigned char *s, const tok *t, const span *sp)
+{
+    size_t n = 1, w = 0;
+    int j;
+    char *o;
+    if (sp->dict_tok_a < 0 || sp->dict_tok_b < sp->dict_tok_a) return NULL;
+    for (j = sp->dict_tok_a; j <= sp->dict_tok_b; j++) n += t[j].b - t[j].a + 1;
+    o = (char *)fz_malloc(ctx, n);
+    for (j = sp->dict_tok_a; j <= sp->dict_tok_b; j++) {
+        size_t k;
+        for (k = t[j].a; k < t[j].b; k++) o[w++] = s[k] ? (char)s[k] : ' ';
+        o[w++] = ' ';
+    }
+    o[w] = '\0';
+    return o;
+}
+
+static int cmp_label(const void *a, const void *b)
+{
+    const rd_label *x = (const rd_label *)a, *y = (const rd_label *)b;
+    int c = strcmp(x->text, y->text);
+    return c ? c : (x->bytes < y->bytes) - (x->bytes > y->bytes);              /* the longest first */
+}
+
+/* The most bytes that a span with this property list showed before the filter, or -1. pre->label is sorted (cmp_label). */
+static int label_bytes(const rd_spans *pre, const char *text)
+{
+    int lo = 0, hi = pre->nlabel;
+    while (lo < hi) { int m = lo + (hi - lo) / 2; if (strcmp(pre->label[m].text, text) < 0) lo = m + 1; else hi = m; }
+    return lo < pre->nlabel && strcmp(pre->label[lo].text, text) == 0 ? pre->label[lo].bytes : -1;
 }
 
 /* Removes the keys (and their values) from the inline dictionary of span k. Returns the new length of the edited copy in *outn (malloc'd). */
@@ -150,7 +189,8 @@ static unsigned char *strip_spans(fz_context *ctx, const unsigned char *s, size_
     return o;
 }
 
-static int process_stream(fz_context *ctx, pdf_document *doc, pdf_obj *stm, const spanlist *pre)
+/* pre: the spans of this stream before the filter; all: those of the whole page, for the case that the counts do not agree. */
+static int process_stream(fz_context *ctx, pdf_document *doc, pdf_obj *stm, const spanlist *pre, const rd_spans *all)
 {
     fz_buffer *b = pdf_load_stream(ctx, stm);
     unsigned char *data = NULL, *edit = NULL;
@@ -168,7 +208,14 @@ static int process_stream(fz_context *ctx, pdf_document *doc, pdf_obj *stm, cons
         for (k = 0; k < sl.n; k++) {
             if (!sl.v[k].has_keys) continue;
             if (pre && pre->n == sl.n) { if (sl.v[k].bytes < pre->v[k].bytes || sl.v[k].bytes == 0) strip[k] = 1; }
-            else if (pre) strip[k] = 1;                                   /* the counts do not agree: be safe */
+            else if (pre) {                                                /* the counts do not agree: keep only what cannot have lost anything */
+                strip[k] = 1;
+                if (all && !all->incomplete && !sl.too_deep && sl.v[k].bytes > 0) {
+                    char *label = span_label(ctx, data, t, &sl.v[k]);
+                    if (label && label_bytes(all, label) == sl.v[k].bytes) strip[k] = 0;
+                    fz_free(ctx, label);
+                }
+            }
             else if (sl.v[k].bytes == 0) strip[k] = 1;
             any |= strip[k];
         }
@@ -200,14 +247,14 @@ typedef struct {
     int vis[64], nvis;
 } form_walk;
 
-static void record_stream_spans(fz_context *ctx, pdf_document *doc, pdf_obj *res, pdf_obj *stm, int **bytes_out, int *n_out)
+static void record_stream_spans(fz_context *ctx, pdf_document *doc, pdf_obj *res, pdf_obj *stm, int **bytes_out, int *n_out, rd_spans *all)
 {
     fz_buffer *b = fz_new_buffer(ctx, 4096);
     pdf_processor *proc = NULL;
     unsigned char *data;
     size_t n;
     tok *t = NULL;
-    int nt = 0;
+    int nt = 0, k;
     spanlist sl;
     fz_var(proc); fz_var(b); fz_var(t);
     memset(&sl, 0, sizeof sl);
@@ -220,7 +267,20 @@ static void record_stream_spans(fz_context *ctx, pdf_document *doc, pdf_obj *res
         spans_of(ctx, data, n, &sl, &t, &nt);
         *n_out = sl.n;
         *bytes_out = (int *)fz_malloc(ctx, (size_t)(sl.n + 1) * sizeof(int));
-        { int k; for (k = 0; k < sl.n; k++) (*bytes_out)[k] = sl.v[k].bytes; }
+        for (k = 0; k < sl.n; k++) (*bytes_out)[k] = sl.v[k].bytes;
+        if (sl.too_deep) all->incomplete = 1;
+        for (k = 0; k < sl.n; k++) {
+            char *label = sl.v[k].has_keys ? span_label(ctx, data, t, &sl.v[k]) : NULL;
+            if (!label) continue;
+            if (all->nlabel == all->caplabel) {
+                int nc = all->caplabel ? all->caplabel * 2 : 64;
+                fz_try(ctx) all->label = (rd_label *)fz_realloc(ctx, all->label, (size_t)nc * sizeof *all->label);
+                fz_catch(ctx) { fz_free(ctx, label); fz_rethrow(ctx); }
+                all->caplabel = nc;
+            }
+            all->label[all->nlabel].text = label;
+            all->label[all->nlabel++].bytes = sl.v[k].bytes;
+        }
     }
     fz_always(ctx) {
         pdf_drop_processor(ctx, proc);
@@ -244,7 +304,8 @@ static void fw_do_form(fz_context *ctx, pdf_processor *proc, const char *name, p
     form_walk *w = (form_walk *)proc;
     int num = pdf_to_num(ctx, xobj), pushed = 0;
     (void)name;
-    if (!xobj || !pdf_is_stream(ctx, xobj) || w->depth > 12) return;
+    if (!xobj || !pdf_is_stream(ctx, xobj)) return;
+    if (w->depth > 12) { if (w->out) w->out->incomplete = 1; return; }
     if (num > 0 && visited_has(w->vis, w->nvis, num)) return;
     if (num > 0 && w->nvis < 64) { w->vis[w->nvis++] = num; pushed = 1; }
     w->depth++;
@@ -253,8 +314,8 @@ static void fw_do_form(fz_context *ctx, pdf_processor *proc, const char *name, p
             w->count++;
         } else if (w->out) {
             int *bytes = NULL, nb = 0;
-            fz_try(ctx) record_stream_spans(ctx, w->doc, pdf_dict_get(ctx, xobj, PDF_NAME(Resources)), xobj, &bytes, &nb);
-            fz_catch(ctx) { bytes = NULL; nb = 0; }
+            fz_try(ctx) record_stream_spans(ctx, w->doc, pdf_dict_get(ctx, xobj, PDF_NAME(Resources)), xobj, &bytes, &nb, w->out);
+            fz_catch(ctx) { bytes = NULL; nb = 0; w->out->incomplete = 1; }
             if (w->out->nforms == w->out->capforms) {
                 int nc = w->out->capforms ? w->out->capforms * 2 : 8;
                 w->out->forms = (rd_form_spans *)fz_realloc(ctx, w->out->forms, (size_t)nc * sizeof *w->out->forms);
@@ -265,8 +326,8 @@ static void fw_do_form(fz_context *ctx, pdf_processor *proc, const char *name, p
             w->out->forms[w->out->nforms].bytes = bytes;
             w->out->nforms++;
         } else if (w->mismatch) {
-            spanlist sl = { NULL, -1, 0 };
-            w->stripped += process_stream(ctx, w->doc, xobj, &sl);
+            spanlist sl = { NULL, -1, 0, 0 };
+            w->stripped += process_stream(ctx, w->doc, xobj, &sl, w->pre);
         } else {
             const rd_form_spans *fp = (w->pre && w->idx < w->pre->nforms && w->pre->forms[w->idx].bytes) ? &w->pre->forms[w->idx] : NULL;
             w->idx++;
@@ -277,11 +338,11 @@ static void fw_do_form(fz_context *ctx, pdf_processor *proc, const char *name, p
                 sl.v = (span *)fz_calloc(ctx, (size_t)(fp->n + 1), sizeof *sl.v);
                 sl.n = sl.cap = fp->n;
                 for (j = 0; j < fp->n; j++) sl.v[j].bytes = fp->bytes[j];
-                fz_try(ctx) w->stripped += process_stream(ctx, w->doc, xobj, &sl);
+                fz_try(ctx) w->stripped += process_stream(ctx, w->doc, xobj, &sl, w->pre);
                 fz_always(ctx) fz_free(ctx, sl.v);
                 fz_catch(ctx) fz_rethrow(ctx);
             } else {
-                w->stripped += process_stream(ctx, w->doc, xobj, NULL);
+                w->stripped += process_stream(ctx, w->doc, xobj, NULL, NULL);
             }
         }
         pdf_process_contents(ctx, proc, w->doc, pdf_dict_get(ctx, xobj, PDF_NAME(Resources)), xobj, NULL, NULL);
@@ -303,7 +364,7 @@ static int forms_fallback(fz_context *ctx, pdf_document *doc, pdf_obj *res, int 
         int num = pdf_to_num(ctx, x);
         if (pdf_dict_get(ctx, x, PDF_NAME(Subtype)) != PDF_NAME(Form) || !pdf_is_stream(ctx, x)) continue;
         if (num > 0 && visited_has(vis, nvis, num)) continue;
-        c += process_stream(ctx, doc, x, NULL);
+        c += process_stream(ctx, doc, x, NULL, NULL);
         if (nvis < 64) {
             vis[nvis] = num;
             c += forms_fallback(ctx, doc, pdf_dict_get(ctx, x, PDF_NAME(Resources)), depth + 1, vis, nvis + (num > 0 ? 1 : 0));
@@ -317,7 +378,7 @@ void rd_spans_before(fz_context *ctx, pdf_document *doc, pdf_page *page, rd_span
 {
     form_walk *w = NULL;
     memset(out, 0, sizeof *out);
-    record_stream_spans(ctx, doc, pdf_page_resources(ctx, page), pdf_page_contents(ctx, page), &out->bytes, &out->n);
+    record_stream_spans(ctx, doc, pdf_page_resources(ctx, page), pdf_page_contents(ctx, page), &out->bytes, &out->n, out);
     fz_var(w);
     fz_try(ctx) {
         w = (form_walk *)pdf_new_processor(ctx, (int)sizeof *w);
@@ -328,7 +389,8 @@ void rd_spans_before(fz_context *ctx, pdf_document *doc, pdf_page *page, rd_span
         pdf_close_processor(ctx, &w->super);
     }
     fz_always(ctx) pdf_drop_processor(ctx, w ? &w->super : NULL);
-    fz_catch(ctx) fz_report_error(ctx);
+    fz_catch(ctx) { out->incomplete = 1; fz_report_error(ctx); }
+    if (out->nlabel > 1) qsort(out->label, (size_t)out->nlabel, sizeof *out->label, cmp_label);
 }
 
 void rd_spans_free(fz_context *ctx, rd_spans *sp)
@@ -337,6 +399,8 @@ void rd_spans_free(fz_context *ctx, rd_spans *sp)
     fz_free(ctx, sp->bytes);
     for (i = 0; i < sp->nforms; i++) fz_free(ctx, sp->forms[i].bytes);
     fz_free(ctx, sp->forms);
+    for (i = 0; i < sp->nlabel; i++) fz_free(ctx, sp->label[i].text);
+    fz_free(ctx, sp->label);
     memset(sp, 0, sizeof *sp);
 }
 
@@ -347,7 +411,7 @@ int rd_strip_actualtext(fz_context *ctx, pdf_document *doc, pdf_page *page, cons
     form_walk *w = NULL;
     if (pdf_is_array(ctx, c)) {
         int i, len = pdf_array_len(ctx, c);
-        for (i = 0; i < len; i++) n += process_stream(ctx, doc, pdf_array_get(ctx, c, i), NULL);
+        for (i = 0; i < len; i++) n += process_stream(ctx, doc, pdf_array_get(ctx, c, i), NULL, NULL);
     } else if (c && pdf_is_stream(ctx, c)) {
         spanlist sl;
         int k;
@@ -357,7 +421,7 @@ int rd_strip_actualtext(fz_context *ctx, pdf_document *doc, pdf_page *page, cons
             sl.n = sl.cap = pre->n;
             for (k = 0; k < pre->n; k++) sl.v[k].bytes = pre->bytes[k];
         }
-        fz_try(ctx) n += process_stream(ctx, doc, c, pre ? &sl : NULL);
+        fz_try(ctx) n += process_stream(ctx, doc, c, pre ? &sl : NULL, pre);
         fz_always(ctx) fz_free(ctx, sl.v);
         fz_catch(ctx) fz_rethrow(ctx);
     }

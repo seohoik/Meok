@@ -53,7 +53,9 @@ int      rd_trim_tounicode(fz_context *ctx, pdf_document *doc, const rd_scan *be
 
 /* ------------------------------------------------------------------ ActualText, Alt and E in inline marked content (mk_redact_actual.c) */
 typedef struct { char path[128]; int n; int *bytes; } rd_form_spans;
-typedef struct { int n; int *bytes; rd_form_spans *forms; int nforms, capforms; } rd_spans; /* per marked-content span on page and nested Form XObjects (WP-4.7, R12) */
+typedef struct { char *text; int bytes; } rd_label;                        /* a property list with one of the keys, and how much text its span showed (1.0.2) */
+typedef struct { int n; int *bytes; rd_form_spans *forms; int nforms, capforms;
+                 rd_label *label; int nlabel, caplabel, incomplete; } rd_spans; /* per marked-content span on page and nested Form XObjects (WP-4.7, R12); incomplete: something was not read */
 /* The spans of a page's contents as MuPDF normalises them now (call before the filter); free with rd_spans_free. May throw. */
 void rd_spans_before(fz_context *ctx, pdf_document *doc, pdf_page *page, rd_spans *out);
 void rd_spans_free(fz_context *ctx, rd_spans *sp);

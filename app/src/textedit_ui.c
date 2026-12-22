@@ -51,21 +51,23 @@ typedef struct {
 /* ------------------------------------------------------------------ strings (Korean first; this package keeps its own table, appended to nothing shared) */
 
 enum { TS_MODE_ON, TS_MODE_OFF, TS_IND_OK, TS_IND_SUB, TS_IND_SQZ, TS_IND_OVF, TS_DONE, TS_SAME, TS_ASK, TS_GLYPH, TS_FAIL,
-       TS_X_FONT, TS_X_FONT1, TS_X_SUB, TS_X_SQZ, TS_X_OVF, TS_STALE, TS_BAD, TS__N };
+       TS_X_FONT, TS_X_FONT1, TS_X_SUB, TS_X_SQZ, TS_X_OVF, TS_STALE, TS_BAD, TS_IND_SUB1, TS_X_SUB1, TS__N };
 static const wchar_t *const k_ko[TS__N] = {
     L"글자 고치기: 고칠 글자를 클릭하세요. Esc로 마칩니다.", L"글자 고치기를 마쳤습니다.",
     L"폭 %.0f → %.0f pt · 여유 %.0f pt · 글꼴: %ls(문서와 같은 글꼴)", L"글꼴 대체: %ls → %ls", L"폭 %.0f → %.0f pt · 여유가 없어 글자를 줄여 넣습니다",
     L"넘침 %.0f pt: 오른쪽 글자와 겹칩니다", L"글자 고침: '%ls' → '%ls'", L"바뀐 것이 없습니다.",
     L"새 글자가 %.0fpt 넘칩니다. 오른쪽 글자와 겹칠 수 있습니다.\n\n그대로 넣으려면 [예], 취소하려면 [아니요]를 누르세요.",
     L"이 글자를 표시할 글꼴이 없습니다: %ls", L"고치지 못했습니다: %ls", L" · 글꼴 %ls(Windows의 같은 글꼴)", L" · 글꼴 %ls(문서의 글꼴)", L" · 글꼴 대체: %ls → %ls", L" · 폭을 %d%%로 줄임",
-    L" · 넘침: 오른쪽 글자와 겹칩니다", L"쪽이 바뀌어 다시 클릭해야 합니다.", L"새 글자에 줄 바꿈이나 제어 문자가 있습니다."};
+    L" · 넘침: 오른쪽 글자와 겹칩니다", L"쪽이 바뀌어 다시 클릭해야 합니다.", L"새 글자에 줄 바꿈이나 제어 문자가 있습니다.",
+    L"글꼴 대체: 이 줄의 %ls 사용", L" · 글꼴 대체: 이 줄의 %ls 사용"};
 static const wchar_t *const k_en[TS__N] = {
     L"Edit text: click the text to change. Esc to finish.", L"Finished editing text.",
     L"Width %.0f → %.0f pt · room %.0f pt · font: %ls (same as the document)", L"Font substituted: %ls → %ls", L"Width %.0f → %.0f pt · no room left: the text is squeezed",
     L"Overflow %.0f pt: it overlaps the text on the right", L"Text changed: '%ls' → '%ls'", L"Nothing was changed.",
     L"The new text overflows by %.0f pt. It may overlap the text on the right.\n\nPress Yes to put it in as it is, No to cancel.",
     L"No font can show this character: %ls", L"The text was not changed: %ls", L" · font %ls (same family from Windows)", L" · font %ls (the document's own)", L" · font substituted: %ls → %ls", L" · squeezed to %d%%",
-    L" · overflow: it overlaps the text on the right", L"The page changed. Click the text again.", L"The new text has a line break or a control character."};
+    L" · overflow: it overlaps the text on the right", L"The page changed. Click the text again.", L"The new text has a line break or a control character.",
+    L"Font substituted: %ls, from this line", L" · font substituted: %ls, from this line"};
 static const wchar_t *tx(int id) { return ui_is_ko() ? k_ko[id] : k_en[id]; }
 
 /* ------------------------------------------------------------------ state */
@@ -205,7 +207,10 @@ static void ind_from(float nw, float room, int tier, const char *used)
     to_w(used, u, 96);
     to_w(strip_tag(te.run.font), o, 96);
     if (nw > cap + 0.05f) { _snwprintf(m, 240, tx(TS_IND_OVF), nw - cap); ind_set(3, m); }
-    else if (tier == 3) { _snwprintf(m, 240, tx(TS_IND_SUB), o, u); ind_set(2, m); }
+    else if (tier == 3) {                                                     /* 1.0.2: the other font of the line may have stepped in */
+        if (!wcscmp(o, u)) _snwprintf(m, 240, tx(TS_IND_SUB1), u); else _snwprintf(m, 240, tx(TS_IND_SUB), o, u);
+        ind_set(2, m);
+    }
     else if (nw > w0 + 0.05f && nw >= cap - 0.05f) { _snwprintf(m, 240, tx(TS_IND_SQZ), w0, nw); ind_set(2, m); }
     else { _snwprintf(m, 240, tx(TS_IND_OK), w0, nw, cap - nw > 0 ? cap - nw : 0.0f, u); ind_set(1, m); }
 }
@@ -229,7 +234,9 @@ static void notice_done(const TRes *r)
     free(ow);
     to_w(r->used, u, 96);
     to_w(strip_tag(r->orig), o, 96);
-    if (r->tier == 3) _snwprintf(x, 160, tx(TS_X_SUB), o, u); else _snwprintf(x, 160, tx(r->tier == 1 ? TS_X_FONT1 : TS_X_FONT), u);
+    if (r->tier == 3 && !wcscmp(o, u)) _snwprintf(x, 160, tx(TS_X_SUB1), u);
+    else if (r->tier == 3) _snwprintf(x, 160, tx(TS_X_SUB), o, u);
+    else _snwprintf(x, 160, tx(r->tier == 1 ? TS_X_FONT1 : TS_X_FONT), u);
     _snwprintf(m, 420, tx(TS_DONE), fa, fb);
     wcsncat(m, x, 419 - wcslen(m));
     if (r->hscale > 0 && r->hscale < 0.999f) { _snwprintf(x, 160, tx(TS_X_SQZ), (int)(r->hscale * 100.0f + 0.5f)); wcsncat(m, x, 419 - wcslen(m)); }

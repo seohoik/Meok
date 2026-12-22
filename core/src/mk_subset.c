@@ -94,8 +94,8 @@ void mk_subset_added_font(fz_context *ctx, pdf_document *doc, pdf_obj *font, con
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
-/* WP-1.11 (text replacement): the whole of decision 0006 for ONE font that a device has just embedded. `font` is the fz_font that drew; gid[i] and cp[i]
- * are the n glyphs it drew and the code points they stand for. pdf_add_cid_font returns the font object the device made (it is cached by font), its
+/* WP-1.11 (text replacement): the whole of decision 0006 for ONE font that a device has just embedded. `fobj` is the font object that the device made (pdf_add_cid_font); gid[i] and cp[i]
+ * are the n glyphs it drew and the code points they stand for. Its
  * ToUnicode map (MuPDF writes one entry for every glyph of the font, 50 KB) is replaced by a map of exactly these glyphs, so that extraction gives
  * the typed string and nothing else leaks, and the font file is replaced by a subset of these glyphs (mk_subset_added_font). The caller empties the
  * document's font cache afterwards (mk_forget_resources). Stamps and text boxes carry their own copies of the map writer; they may call this one. */
@@ -107,12 +107,12 @@ static void append_u16(fz_context *ctx, fz_buffer *b, int cp)
     else fz_append_printf(ctx, b, "%04X", cp);
 }
 
-void mk_font_finish_added(fz_context *ctx, pdf_document *doc, fz_font *font, const int *gid, const int *cp, int n)
+void mk_font_finish_added(fz_context *ctx, pdf_document *doc, pdf_obj *fobj, const int *gid, const int *cp, int n)
 {
     int *pairs = NULL, k, m = 0;
     fz_buffer *b = NULL;
-    pdf_obj *fobj = NULL, *ref = NULL;
-    fz_var(pairs); fz_var(b); fz_var(fobj); fz_var(ref);
+    pdf_obj *ref = NULL;
+    fz_var(pairs); fz_var(b); fz_var(ref);
     fz_try(ctx) {
         pairs = (int *)fz_malloc(ctx, sizeof *pairs * 2 * (size_t)(n ? n : 1));
         for (k = 0; k < n; k++) { pairs[2 * m] = gid[k]; pairs[2 * m + 1] = cp[k]; m++; }
@@ -131,12 +131,11 @@ void mk_font_finish_added(fz_context *ctx, pdf_document *doc, fz_font *font, con
             fz_append_string(ctx, b, "endbfchar\n");
         }
         fz_append_string(ctx, b, "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-        fobj = pdf_add_cid_font(ctx, doc, font);
         ref = pdf_add_stream(ctx, doc, b, NULL, 0);
         pdf_dict_put(ctx, fobj, PDF_NAME(ToUnicode), ref);
         mk_subset_added_font(ctx, doc, fobj, gid, n);
     }
-    fz_always(ctx) { fz_free(ctx, pairs); fz_drop_buffer(ctx, b); pdf_drop_obj(ctx, fobj); pdf_drop_obj(ctx, ref); }
+    fz_always(ctx) { fz_free(ctx, pairs); fz_drop_buffer(ctx, b); pdf_drop_obj(ctx, ref); }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 

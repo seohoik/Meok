@@ -1,5 +1,33 @@
 # Changes
 
+## Not released yet
+
+### Editing the text of a page
+
+- **1.0.0 and 1.0.1 could put the wrong characters on the page.** In a PDF that LibreOffice made, and in others whose fonts use codes of their own, a changed number or word could be drawn as other characters, while the text that is copied from the page was right. Look again at the pages you edited in such files. Meok now uses the font inside the document only for characters that it is seen to show correctly, and another font for the rest.
+- Text can be changed to a longer or shorter one in PDFs printed from Chrome. Such changes used to be cancelled.
+- A line whose digits and letters use different fonts is edited as one piece, and each character keeps the font of its kind.
+- Bold that was made by outlining the letters stays bold in text that is changed or moved.
+- Letters no longer run into each other when a font with other letter widths has to stand in for one that is not installed.
+- When a font is not installed, more substitutes are tried before the change is refused.
+
+### Redaction
+
+- Headings that were made bold by outlining no longer become heavier on a page where something is redacted.
+- The labels that Chrome puts on spaces are kept, except those whose text was removed or cannot be told apart from it.
+
+### Known limits
+
+- Text is edited one line at a time. A paragraph does not wrap again when a line becomes longer.
+
+### 한국어 요약
+
+- **1.0.0과 1.0.1은 LibreOffice로 만든 PDF 등에서 고친 숫자나 글자를 화면에 다른 글자로 그릴 수 있었습니다.** 복사한 글자는 맞게 나와 알아채기 어렵습니다. 그런 파일에서 글자를 고쳤다면 그 쪽을 다시 확인하세요.
+- Chrome에서 인쇄한 PDF에서도 글자 길이가 달라지는 고치기가 됩니다.
+- 숫자와 한글의 글꼴이 다른 줄도 한 번에 고칠 수 있습니다.
+- 외곽선으로 굵게 만든 제목이 가림이나 고치기 뒤에 더 굵어지지 않습니다.
+- 글자는 한 줄씩 고칩니다. 줄이 길어져도 문단이 다시 나뉘지는 않습니다.
+
 ## 1.0.1 (2026-12-22)
 
 This version corrects faults of 1.0.0. The one addition is a second search of a file after it has been redacted.

@@ -1,0 +1,24 @@
+MuPDF 1.28.7: stroked text loses its line width when the page is filtered.
+
+filter_flush() sends the stroke colour before text that is stroked (Tr 1, 2,
+5 and 6) but not the stroke state, so a "w" that only text uses (and J, j, M
+and d with it) never reaches the new content stream. Bold that a word
+processor makes by outlining the letters ("2 Tr 0.47 w") was then drawn with
+the line width in force before, 1 unit by default: the headings of a page
+became heavier when anything on it was redacted or edited. The patch sends
+the stroke state together with the stroke colour, for stroked text only.
+Upstream master flushes FLUSH_STROKE_STATE for text as well, at another
+place (see 0001, which left that change out). Meok decision 0007.
+Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-22.
+
+--- a/source/pdf/pdf-op-filter.c
++++ b/source/pdf/pdf-op-filter.c
+@@ -335,7 +335,7 @@
+ 		if (sane_tr & 1)
+ 			flush |= FLUSH_COLOR_F;
+ 		if (sane_tr & 2)
+-			flush |= FLUSH_COLOR_S;
++			flush |= FLUSH_COLOR_S | FLUSH_STROKE_STATE; /* Meok: stroked text needs its line width too */
+ 	}
+ 
+ 	if (flush & FLUSH_CTM)

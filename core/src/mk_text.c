@@ -1595,8 +1595,20 @@ static int is_word_cp(uint32_t c)
            (c >= 0x3040 && c <= 0x30FA) || (c >= 0x3130 && c <= 0x318F) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3);
 }
 
-/* One match attempt at stream position i. LB is transparent; a needle space eats one or more of space, LB and GAP. */
-static int match_at(const uint32_t *hay, int nh, int i, const uint32_t *nd, int m, int *end)
+/* 1.0.2: a space that is not in the document but was read out of a gap between a digit or Latin letter and a Hangul syllable. Word processors set the two apart by a
+ * fraction of an em ("36 개월" is typed "36개월"). */
+static int is_script_gap(const mk_textpage *t, int i)
+{
+    uint32_t a, b;
+    int k;
+    if (i <= 0 || i + 1 >= t->n_norm || t->norm[i] != ' ') return 0;
+    if (t->norm_src[i] >= 0) for (k = t->norm_src[i]; k < t->norm_src[i] + t->norm_len[i]; k++) if (!(t->ch[k].flags & MK_CH_SYNTHETIC)) return 0;
+    a = t->norm[i - 1]; b = t->norm[i + 1];
+    return is_word_cp(a) && is_word_cp(b) && ((a < 0x80 && b >= 0xAC00 && b <= 0xD7A3) || (b < 0x80 && a >= 0xAC00 && a <= 0xD7A3));
+}
+
+/* One match attempt at stream position i. LB is transparent; a needle space eats one or more of space, LB and GAP. joined: is_script_gap is transparent too. */
+static int match_at(const mk_textpage *t, const uint32_t *hay, int nh, int i, const uint32_t *nd, int m, int joined, int *end)
 {
     int j = 0;
     while (j < m) {
@@ -1605,7 +1617,7 @@ static int match_at(const uint32_t *hay, int nh, int i, const uint32_t *nd, int 
             while (i < nh && (hay[i] == ' ' || hay[i] == MK_TOK_LB || hay[i] == MK_TOK_GAP)) { i++; k++; }
             if (k == 0) return 0;
         } else {
-            while (i < nh && hay[i] == MK_TOK_LB) i++;
+            while (i < nh && (hay[i] == MK_TOK_LB || (joined && j > 0 && is_script_gap(t, i)))) i++;
             if (i >= nh || hay[i] != nd[j]) return 0;
             i++;
         }
@@ -1629,7 +1641,7 @@ int mk_text_search(const mk_textpage *t, const char *needle, int flags, mk_span 
     nd = (flags & MK_FIND_CASE) ? nn.cp : nn.lc;
     while (i < t->n_norm && cnt < max) {
         int e;
-        if (hay[i] != nd[0] || !match_at(hay, t->n_norm, i, nd, m, &e)) { i++; continue; }
+        if (hay[i] != nd[0] || !match_at(t, hay, t->n_norm, i, nd, m, (flags & MK_SEARCH_JOINED) != 0, &e)) { i++; continue; }
         if ((flags & MK_FIND_WORD) && ((i > 0 && is_word_cp(hay[i - 1]) && is_word_cp(hay[i])) || (e < t->n_norm && is_word_cp(hay[e]) && is_word_cp(hay[e - 1])))) { i++; continue; }
         out[cnt].begin = i; out[cnt].end = e; cnt++;
         i = e;

@@ -672,7 +672,7 @@ mk_status   mk_pages_source_box(mk_session *s, int src, int page, mk_rect *out);
 void        mk_pages_detach_all(mk_session *s);
 
 /* ===== WP-1.11 additions: replacing the original text of a run (mk_textedit.c, design 5.7); the 4.5 block above is unchanged =====
- * A run is a maximal sequence of characters of the text index on one MuPDF line that share font, size and colour. mk_run_at finds the run under a
+ * A run is a maximal sequence of characters of the text index on one MuPDF line that share size and colour; its font may change (1.0.2). mk_run_at finds the run under a
  * point of the displayed page (page 0-based, points, top left, as the glyph quads); run_id is the index of its first character, valid for the page
  * as it is now (mk_run_replace checks that the text is still the same: EDIT_STALE). Release a run with mk_run_free. `vertical` and `invisible` runs are
  * refused by mk_run_measure and mk_run_replace (EDIT_VERTICAL, EDIT_INVISIBLE), as is a document that does not allow editing (EDIT_NOT_PERMITTED, MK_E_PERMISSION).
@@ -693,7 +693,7 @@ void        mk_pages_detach_all(mk_session *s);
  * Windows family that must have every character (EDIT_GLYPH_MISSING otherwise). mk_run_replace(s, r, t, flags, j) is mk_run_replace_ex with opts {flags, NULL}.
  *
  * mk_run_find: occurrence (1-based) of needle on one page (0-based) and the run that holds it, with the match as code point offsets of run->text;
- * occurrence 0 only counts (*total). A match that crosses a line, a table cell or runs of different font, size or colour is EDIT_SPANS_RUNS. */
+ * occurrence 0 only counts (*total). A match that crosses a line, a table cell or runs of different size or colour is EDIT_SPANS_RUNS. */
 enum { MK_RUN_FORCE = 1 };
 typedef struct { int flags; const char *font_family; } mk_run_opts;
 void        mk_run_free(mk_run *r);

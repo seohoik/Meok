@@ -94,7 +94,9 @@ void        mk_dec_forms_free(mk_dec_forms *f);
 /* ---- search over the stream (design 5.2: "find across lines and widths") ----
  * The needle is normalised exactly like the page (NFC, width folding, dashes, dots, spaces), then matched against the stream:
  * LB is transparent (a word or number may be broken after any character), a space in the needle matches one or more of
- * space, LB or GAP, and every other character must match itself. Matches do not overlap. flags: MK_FIND_CASE, MK_FIND_WORD. */
+ * space, LB or GAP, and every other character must match itself. Matches do not overlap. flags: MK_FIND_CASE, MK_FIND_WORD,
+ * MK_SEARCH_JOINED (1.0.2: "36개월" also matches "36 개월" when that space was only read out of a gap between a digit or Latin letter and Hangul). */
+enum { MK_SEARCH_JOINED = 0x100 };
 typedef struct { int begin, end; } mk_span;           /* normalised offsets [begin, end) */
 int  mk_text_search(const mk_textpage *t, const char *needle_utf8, int flags, mk_span *out, int max);
 /* Quads of the stream range [nb, ne): the union of the characters of each run, one quad per row and per GAP (design 5.2 "A

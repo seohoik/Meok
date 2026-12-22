@@ -5,7 +5,7 @@ Made from [LICENSES/NOTICE.txt](LICENSES/NOTICE.txt). The full licence texts are
 - **Meok**
   - Licence: AGPL-3.0-or-later
   - Files: [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt), [NOTICE.txt](LICENSES/NOTICE.txt)
-- **MuPDF 1.28.7 (Artifex Software), with Meok's two patches**
+- **MuPDF 1.28.7 (Artifex Software), with Meok's three patches**
   - Licence: AGPL-3.0-or-later
   - Files: [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt), [MuPDF-README.txt](LICENSES/MuPDF-README.txt), [MuPDF-modifications.txt](LICENSES/MuPDF-modifications.txt)
 - **Adobe CMap resources (the character-code tables for Japanese, Chinese and Korean fonts), compiled into MuPDF**

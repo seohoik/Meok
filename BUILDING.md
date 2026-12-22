@@ -1,7 +1,7 @@
 # Building Meok 1.0.1 from this source
 
 This repository is the Corresponding Source of `Meok.exe` and `meok-cli.exe` (GNU AGPL 3 or later; the texts are in the `LICENSES` folder of the release). It holds Meok's own
-source, the build scripts, and the two patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
+source, the build scripts, and the three patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
 for 64-bit Windows with llvm-mingw. Nothing is installed with administrator rights.
 
 ## What is where
@@ -29,6 +29,7 @@ for 64-bit Windows with llvm-mingw. Nothing is installed with administrator righ
 
 1. `third_party/patches/0001-filter-text-gap-after-removed-glyph.patch`
 2. `third_party/patches/0002-sanitize-hook-at-removed-text.patch`
+3. `third_party/patches/0003-stroke-state-of-stroked-text.patch`
 
 ## Commands
 
@@ -39,6 +40,6 @@ tools/build.sh release                               # Meok.exe, meok-cli.exe, m
 tools/package.sh                                     # builds twice in clean caches, compares, writes dist/ with SHA256SUMS
 ```
 
-`python3 tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` drives the built window through a save under another name and checks that the original file does not change (`--runner wine` on Linux). `python3 tests/regress/t_redact_cli.py --exe build/out/release/meok-cli.exe` checks what `redact` answers about pages it could not read and about a scan result of another file; `python3 tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe` drives the review panel, a large selection and the "verified" line of the window; `python3 tests/regress/t_redact_places.py --exe build/out/release/meok-cli.exe` checks bookmarks, comments, a list of 300 names, low-confidence finds and the second search of the saved file (V11). `python3 tests/regress/t_data_safety.py --exe build/out/release/Meok.exe` opens, closes, marks and saves while a redaction, a dialog or the page organiser is still at work, puts off a recovery copy, and ends the Windows session, and checks that no unsaved work is lost and no original is overwritten.
+`python3 tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` drives the built window through a save under another name and checks that the original file does not change (`--runner wine` on Linux). `python3 tests/regress/t_redact_cli.py --exe build/out/release/meok-cli.exe` checks what `redact` answers about pages it could not read and about a scan result of another file; `python3 tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe` drives the review panel, a large selection and the "verified" line of the window; `python3 tests/regress/t_redact_places.py --exe build/out/release/meok-cli.exe` checks bookmarks, comments, a list of 300 names, low-confidence finds and the second search of the saved file (V11). `python3 tests/regress/t_data_safety.py --exe build/out/release/Meok.exe` opens, closes, marks and saves while a redaction, a dialog or the page organiser is still at work, puts off a recovery copy, and ends the Windows session, and checks that no unsaved work is lost and no original is overwritten. `python3 tests/regress/t_text_edit.py --exe build/out/release/meok-cli.exe` replaces text in lines with labels on their spaces, with two fonts, with fonts that have codes of their own and with outlined letters, and checks that a redaction beside them takes out the labels of removed text only.
 
 `tools/package.sh` builds the release twice, each time from a clean cache with MuPDF compiled from the tarball, and refuses to write `dist/` unless every file of the two builds has the same SHA-256.

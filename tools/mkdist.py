@@ -274,7 +274,7 @@ def notice_text(root: Path, version: str, mupdf_src: Path | None = None, man: di
            "Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY",
            "WARRANTY. The full text is in AGPL-3.0.txt.", "",
            f"Source code: the source code of Meok.exe and meok-cli.exe is the file Meok-source-{version}.zip, which is distributed beside the installer and the portable zip, in the same place,",
-           "under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the two patches to MuPDF, the MuPDF 1.28.7 source archive as it was",
+           "under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the three patches to MuPDF, the MuPDF 1.28.7 source archive as it was",
            "downloaded, the licence texts and BUILDING.md, which says how to build the same program again.", "",
            IJG_SENTENCE,
            f"Portions of this software are copyright © {ftl_year or '<year>'} The FreeType Project (https://freetype.org).  All rights reserved. FreeType is used under the FreeType Project",
@@ -448,7 +448,7 @@ def building_md(root: Path, version: str, tarball_name: str) -> str:
     pl = patches(root)
     lines = [f"# Building Meok {version} from this source", "",
              "This archive is the Corresponding Source of `Meok.exe` and `meok-cli.exe` (GNU AGPL 3 or later; the texts are in the `LICENSES` folder of the release). It holds Meok's own",
-             "source, the build scripts, the two patches to MuPDF and the MuPDF 1.28.7 source archive exactly as it was downloaded. The build runs on Linux (WSL is fine) and cross-compiles",
+             "source, the build scripts, the three patches to MuPDF and the MuPDF 1.28.7 source archive exactly as it was downloaded. The build runs on Linux (WSL is fine) and cross-compiles",
              "for 64-bit Windows with llvm-mingw. Nothing is installed with administrator rights.", "",
              "## What is where", "",
              "- `app/`, `core/`, `cli/`: the program (C11). `core/data/`: the word lists that `tools/gen_tables.py` compiles into `core/src/mk_pii_name_tables.c`.",
