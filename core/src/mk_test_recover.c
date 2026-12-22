@@ -296,7 +296,7 @@ static void t_marks_not_applied(mk_test *t)
     mk_recovery_test(1, 0, 0);
     mk_session *a = NULL, *b = NULL;
     mk_recovery_info wi, oi;
-    mk_hit h[2];
+    mk_hit h[8];
     int n = 0;
     if (!fx_make(t, &f, 3)) return;
     MK_CHECK_INT(t, mk_open(f.file, NULL, &a), MK_OK);
@@ -915,7 +915,186 @@ static void t_folder(mk_test *t)
     fx_free(&f);
 }
 
+/* 1.0.1: a copy whose question was put off ("later"). The next snapshot of the same document replaced it, and a save over the original left it without the file it was made from. */
+static int note_count(mk_session *s)
+{
+    int n = 0;
+    fz_try(s->ctx) { pdf_page *p = pdf_load_page(s->ctx, s->pdf, 0); pdf_annot *a; for (a = pdf_first_annot(s->ctx, p); a; a = pdf_next_annot(s->ctx, a)) n++; fz_drop_page(s->ctx, (fz_page *)p); }
+    fz_catch(s->ctx) n = -1;
+    return n;
+}
+
+static int files_in(const char *dir) { int files = 0; mk_recovery_dir_size(dir, &files); return files; }
+
+static mk_session *open_with_notes(mk_test *t, const char *file, int notes)
+{
+    mk_session *s = NULL;
+    int id;
+    MK_CHECK_INT(t, mk_open(file, NULL, &s), MK_OK);
+    while (s && notes-- > 0) MK_CHECK_INT(t, mk_annot_add_note(s, 0, 50.0f + 20.0f * notes, 50, "later", &id), MK_OK);
+    return s;
+}
+
+static void t_unanswered(mk_test *t)
+{
+    fx_t f;
+    mk_session *s, *r = NULL;
+    mk_recovery_info wi, pi, oi;
+    mk_save_opts so;
+    char out[1800], first[64], own[64];
+    int had;
+    mk_recovery_test(1, 0, 0);
+    if (!make_snapshot(t, &f, 2)) { fx_free(&f); return; }                      /* one note; the program ended */
+    snprintf(out, sizeof out, "%s\\out1.pdf", f.dir);
+    MK_CHECK_INT(t, mk_recovery_probe(f.rec, f.file, &pi), MK_OK);
+    snprintf(first, sizeof first, "%s", pi.file);
+
+    /* "later", and other work on the file as it is on disk: two notes */
+    s = open_with_notes(t, f.file, 2);
+    if (!s) { fx_free(&f); return; }
+    MK_CHECK_INT(t, mk_recovery_write(s, f.rec, &wi), MK_OK);
+    MK_CHECK_INT(t, wi.skipped, MK_REC_WRITTEN);
+    MK_CHECK_INT(t, files_in(f.rec), 2);
+    MK_CHECK(t, strcmp(wi.file, first) != 0);
+    MK_CHECK_INT(t, mk_recovery_write(s, f.rec, &wi), MK_OK);
+    MK_CHECK_INT(t, wi.skipped, MK_REC_SKIP_UNCHANGED);
+    snprintf(own, sizeof own, "%s", wi.file);
+    MK_CHECK_INT(t, mk_recovery_probe(f.rec, f.file, &pi), MK_OK);               /* the newest is asked about first */
+    MK_CHECK_INT(t, pi.state, MK_REC_READY);
+    MK_CHECK_STR(t, pi.file, own);
+
+    /* everything undone: only the session's own file goes */
+    MK_CHECK_INT(t, mk_undo(s), MK_OK); MK_CHECK_INT(t, mk_undo(s), MK_OK);
+    MK_CHECK_INT(t, mk_recovery_write(s, f.rec, &wi), MK_OK);
+    MK_CHECK_INT(t, wi.skipped, MK_REC_SKIP_CLEAN);
+    MK_CHECK_INT(t, files_in(f.rec), 1);
+    MK_CHECK_INT(t, mk_recovery_probe(f.rec, f.file, &pi), MK_OK);
+    MK_CHECK_STR(t, pi.file, first);
+    MK_CHECK_INT(t, pi.state, MK_REC_READY);
+
+    /* the file is saved over: the copy opens all the same, beside the newer file */
+    MK_CHECK_INT(t, mk_redo(s), MK_OK); MK_CHECK_INT(t, mk_redo(s), MK_OK);
+    MK_CHECK_INT(t, mk_recovery_before_save(s, f.rec, f.file), 0);
+    mk_save_opts_init(&so);
+    so.allow_overwrite = 1; so.keep_backup = 0;
+    MK_CHECK_INT(t, mk_save(s, f.file, &so, NULL, NULL), MK_OK);
+    mk_close(s);
+    MK_CHECK_INT(t, mk_recovery_probe(f.rec, f.file, &pi), MK_OK);
+    MK_CHECK_INT(t, pi.state, MK_REC_SEPARATE);
+    MK_CHECK_INT(t, mk_recovery_open(f.rec, f.file, &r, &oi), MK_OK);
+    if (r) {
+        int id;
+        MK_CHECK_INT(t, note_count(r), 1);
+        MK_CHECK(t, mk_is_dirty(r));
+        MK_CHECK_INT(t, mk_save(r, f.file, &so, NULL, NULL), MK_E_IO);           /* never over the newer one */
+        MK_CHECK(t, strncmp(mk_last_error(r), "CHANGED_ON_DISK", 15) == 0);
+        MK_CHECK_INT(t, mk_annot_add_note(r, 0, 90, 90, "more", &id), MK_OK);
+        MK_CHECK_INT(t, mk_annot_add_note(r, 0, 120, 90, "more", &id), MK_OK);
+        MK_CHECK_INT(t, mk_recovery_write(r, f.rec, &wi), MK_OK);                /* its own copies hold the old original too */
+        MK_CHECK_INT(t, wi.skipped, MK_REC_WRITTEN);
+        MK_CHECK_STR(t, wi.file, first);
+        MK_CHECK_INT(t, files_in(f.rec), 1);
+        mk_close(r);
+        r = NULL;
+        MK_CHECK_INT(t, mk_recovery_open(f.rec, f.file, &r, &oi), MK_OK);
+        MK_CHECK_INT(t, oi.state, MK_REC_SEPARATE);
+        if (r) {
+            MK_CHECK_INT(t, note_count(r), 3);
+            MK_CHECK_INT(t, mk_save(r, out, &so, NULL, NULL), MK_OK);
+            MK_CHECK_INT(t, note_count(r), 3);
+            mk_close(r);
+        }
+    }
+
+    /* a redaction or a clean-up saved over the original takes the copies with it */
+    s = open_with_notes(t, f.file, 0);
+    if (s) {
+        mk_sanitize_opts sa;
+        mk_sanitize_opts_init(&sa, MK_SAN_FULL);
+        MK_CHECK_INT(t, mk_sanitize(s, &sa, NULL), MK_OK);
+        MK_CHECK_INT(t, mk_recovery_write(s, f.rec, &wi), MK_OK);
+        MK_CHECK_INT(t, wi.skipped, MK_REC_SKIP_PRIVATE);
+        MK_CHECK_INT(t, files_in(f.rec), 1);                                      /* not before the save: it may still be undone */
+        MK_CHECK_INT(t, mk_recovery_before_save(s, f.rec, out), 0);               /* under another name the original stays, and so does its copy */
+        had = mk_recovery_before_save(s, f.rec, f.file);
+        MK_CHECK_INT(t, had, 1);
+        MK_CHECK_INT(t, mk_recovery_forget(f.rec, f.file), 1);
+        MK_CHECK_INT(t, files_in(f.rec), 0);
+        mk_close(s);
+    }
+    mk_recovery_test(0, 0, 0);
+    fx_free(&f);
+}
+
+/* Ten files at most for one document; a file of a program that runs is not taken. */
+static void t_slots(mk_test *t)
+{
+    fx_t f;
+    mk_recovery_info wi, pi;
+    char oldest[64] = "";
+    int i;
+    mk_recovery_test(1, 0, 0);
+    if (!fx_make(t, &f, 1)) return;
+    for (i = 0; i < 12; i++) {
+        mk_session *s = open_with_notes(t, f.file, 1);
+        if (!s) break;
+        MK_CHECK_INT(t, mk_recovery_write(s, f.rec, &wi), MK_OK);
+        MK_CHECK_INT(t, wi.skipped, MK_REC_WRITTEN);
+        if (i == 0) snprintf(oldest, sizeof oldest, "%s", wi.file);
+        MK_CHECK_INT(t, files_in(f.rec), i < 10 ? i + 1 : 10);
+        if (i == 10) MK_CHECK_STR(t, wi.file, oldest);
+        mk_close(s);
+        mk_os_sleep_ms(20);
+        MK_CHECK_INT(t, mk_recovery_probe(f.rec, f.file, &pi), MK_OK);
+        MK_CHECK_STR(t, pi.file, wi.file);
+    }
+    mk_recovery_test(0, 0, 0);
+    MK_CHECK_INT(t, mk_recovery_probe(f.rec, f.file, &pi), MK_OK);
+    MK_CHECK_INT(t, pi.state, MK_REC_IN_USE);
+    MK_CHECK_INT(t, mk_recovery_forget(f.rec, f.file), 10);
+    fx_free(&f);
+}
+
+/* 1.0.1: work on a document whose page had a content error before it was opened could not be saved, and a recovered document would have met the same refusal. */
+static void t_old_fault(mk_test *t)
+{
+    fx_t f;
+    mk_session *s = NULL, *r = NULL;
+    mk_recovery_info wi, oi;
+    mk_save_opts so;
+    unsigned char *d = NULL;
+    size_t n = 0, i;
+    char out[1800];
+    int id;
+    mk_recovery_test(1, 0, 0);
+    if (!fx_make(t, &f, 2)) return;
+    snprintf(out, sizeof out, "%s\\out1.pdf", f.dir);
+    MK_CHECK_INT(t, mk_os_read_all(f.file, 1u << 20, &d, &n, NULL), 0);
+    for (i = 0; d && i + 3 < n; i++) if (!memcmp(d + i, " Tj", 3)) { memcpy(d + i, " Qx", 3); break; }       /* an operator that does not exist, the same length */
+    MK_CHECK(t, d && i + 3 < n);
+    MK_CHECK_INT(t, mk_os_write_file(f.file, d, n, NULL), 0);
+    free(d);
+    MK_CHECK_INT(t, mk_open(f.file, NULL, &s), MK_OK);
+    if (s) {
+        MK_CHECK_INT(t, mk_annot_add_note(s, 0, 50, 50, "x", &id), MK_OK);
+        MK_CHECK_INT(t, mk_recovery_write(s, f.rec, &wi), MK_OK);
+        mk_close(s);
+        MK_CHECK_INT(t, mk_recovery_open(f.rec, f.file, &r, &oi), MK_OK);
+    }
+    if (r) {
+        mk_save_opts_init(&so);
+        MK_CHECK_INT(t, mk_save(r, out, &so, NULL, NULL), MK_OK);
+        MK_CHECK_INT(t, note_count(r), 1);
+        mk_close(r);
+    }
+    mk_recovery_test(0, 0, 0);
+    fx_free(&f);
+}
+
 const mk_test_case mk_tests_recover[] = {
+    { "recover.unanswered", t_unanswered },
+    { "recover.slots", t_slots },
+    { "recover.old_fault", t_old_fault },
     { "recover.annots", t_annots },
     { "recover.text_edit", t_text },
     { "recover.pages", t_pages },
