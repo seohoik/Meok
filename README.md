@@ -21,6 +21,8 @@ Redaction is a tool, not a guarantee. Read the result before you share it.
 - A number that is split between visible and invisible text on the same line is not recognised.
 - The program comes without any warranty (see the licence).
 
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each version. **If you redacted files with 1.0.0, read it first.**
+
 ## Build
 
 The build runs on Linux (WSL is fine) and cross-compiles for 64-bit Windows 10 or later.
@@ -33,7 +35,7 @@ tools/build.sh release
 
 `tools/bootstrap.sh` downloads the pinned toolchain and the MuPDF 1.28.7 source archive and checks each against its SHA-256. The binaries go to `build/out/release/`. [BUILDING.md](BUILDING.md) has the details.
 
-This repository is an export of the program's source. The test suite and the working notes are not part of it, so comments that mention a work package (`WP-…`), a decision or a file under `docs/` or `tests/` may point to something that is not here.
+This repository is an export of the program's source. Of the tests, only the module tests (`core/src/mk_test_*.c`) and the regression scripts (`tests/regress/`) are part of it, and the working notes are not, so comments that mention a work package (`WP-…`), a decision or a file under `docs/` or `tests/` may point to something that is not here.
 
 ## 한국어 안내
 
