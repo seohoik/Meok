@@ -138,6 +138,40 @@ static void t_note_set_delete(mk_test *t)
     mk_close(s);
 }
 
+/* 1.0.1: changing an annotation must leave it to the page that owns it. Up to 1.0.0 every change gave away a reference that was not the caller's, so the annotation was freed twice
+ * when the page was closed: a crash, or silent damage, depending on what the memory held. The page is kept open here and the references are counted, so the fault shows every time. */
+static void t_note_set_owner(mk_test *t)
+{
+    static const char *const kv[4][2] = { { "contents", "changed" }, { "author", "someone" }, { "color", "#ff0000" }, { "opacity", "0.5" } };
+    mk_session *s = open_doc(t);
+    fz_context *ctx;
+    fz_page *pg = NULL;
+    pdf_annot *an = NULL;
+    pdf_obj *o = NULL;
+    int id = 0, i, r0 = 0, r1;
+    if (!s) return;
+    ctx = s->ctx;
+    MK_CHECK_INT(t, mk_annot_add_note(s, 0, 50, 60, "note", &id), MK_OK);
+    fz_var(pg); fz_var(o);
+    fz_try(ctx) {
+        pg = fz_load_page(ctx, s->doc, 0);
+        for (an = pdf_first_annot(ctx, pdf_page_from_fz_page(ctx, pg)); an && pdf_to_num(ctx, pdf_annot_obj(ctx, an)) != id; an = pdf_next_annot(ctx, an)) { }
+        if (an) o = pdf_keep_obj(ctx, pdf_annot_obj(ctx, an));
+    }
+    fz_catch(ctx) o = NULL;
+    MK_CHECK(t, o != NULL);
+    for (i = 0; i < 4 && o; i++) {
+        r0 = pdf_obj_refs(ctx, o);
+        MK_CHECK_INT(t, mk_annot_set(s, 0, id, kv[i][0], kv[i][1]), MK_OK);
+        r1 = pdf_obj_refs(ctx, o);
+        MK_CHECK_INT(t, r1, r0);
+        if (r1 != r0) return;                                     /* the page now holds a freed annotation: closing anything would be the crash itself */
+    }
+    pdf_drop_obj(ctx, o);
+    fz_drop_page(ctx, pg);
+    mk_close(s);
+}
+
 /* Fonts of the text box appearance: an embedded Type0 font whose descendant has a font file, also after undo and a second add (the stale cache trap).
  * Decision 0006: the font file is a subset from the moment the box is added (no save needed), tagged ABCDEF+. Returns the font file's length, 0 when
  * there is no embedded font, -1 when the font is not a tagged Type0. */
@@ -406,6 +440,7 @@ static void t_extras(mk_test *t)
 const mk_test_case mk_tests_annot[] = {
     { "annot.markup.undo_names", t_markup_undo },
     { "annot.note.set_delete", t_note_set_delete },
+    { "annot.note.set_owner", t_note_set_owner },
     { "annot.freetext.font_embedded", t_freetext_font },
     { "annot.freetext.not_embeddable", t_not_embeddable },
     { "annot.subset.guard", t_subset_guard },

@@ -515,7 +515,7 @@ static void op_set(fz_context *ctx, mk_session *s, void *p)
     pdf_annot *an = NULL;
     pdf_obj *o;
     int ftext;
-    fz_var(pg); fz_var(an);
+    fz_var(pg);
     fz_try(ctx) {
         pg = pdf_load_page(ctx, s->pdf, a->page);
         an = find_by_id(ctx, pg, a->id);
@@ -545,7 +545,7 @@ static void op_set(fz_context *ctx, mk_session *s, void *p)
         put_date(ctx, o, PDF_NAME(M));
         mk_mark_changed(s, a->page);
     }
-    fz_always(ctx) { pdf_drop_annot(ctx, an); fz_drop_page(ctx, (fz_page *)pg); }
+    fz_always(ctx) fz_drop_page(ctx, (fz_page *)pg);          /* `an` belongs to the page: find_by_id gives no reference to drop (1.0.1: dropping it freed it twice) */
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
