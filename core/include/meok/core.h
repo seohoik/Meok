@@ -65,6 +65,8 @@ typedef struct {
     int   keep_locked_copy;     /* WP-2.4: 1 (the default): when the target is locked, the finished copy is kept as <target>.~mkmeok-<pid>-<n>.kept and named in the message
                                    (design 4.6 step 5); 0: it is deleted (the shell, which does not offer that copy) */
 } mk_save_opts;
+/* Content that MuPDF cannot read without an error stops a save only when it is new since the document was opened (1.0.1). A page that had such an error already is written as it was: the report
+ * says "warnings" CONTENT_ERRORS_KEPT and "content_error_pages" (1-based). */
 mk_status   mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o,
                     mk_json_out *report, mk_progress *p);
 
@@ -816,21 +818,25 @@ void        mk_verify_plan_set_ocr(mk_verify_plan *p, int on);
 void        mk_verify_plan_add_second(mk_verify_plan *p, unsigned types);
 #endif /* MK_CORE_WP25_H */
 /* ===== WP-2.8 addition (mk_recover.c): the recovery snapshot =====
- * Every call takes the recovery folder (the shell passes <profile>\recovery; the core never looks for the profile) and runs on the doc thread. One file per document, `<key>.mkrec`,
- * written to a temp file and renamed, so a kill leaves the old complete file or none.
+ * Every call takes the recovery folder (the shell passes <profile>\recovery; the core never looks for the profile) and runs on the doc thread. A file is written to a temp file and renamed,
+ * so a kill leaves the old complete file or none. 1.0.1: a session writes to a file of its own (info.file: `<key>.mkrec`, or `<key>-1.mkrec` to `-9` while that name is taken) and leaves the
+ * others alone: a copy whose question was put off stays until it is answered.
  *   mk_recovery_write   the tail of MuPDF's incremental snapshot (the original file is not repeated; no undo journal, decision 0012), in one file. Writes nothing and returns MK_OK with info.skipped set when:
- *                       there is no unsaved change (any file of this document is deleted: MK_REC_SKIP_CLEAN), nothing changed since the last write (UNCHANGED), the document is encrypted,
- *                       damaged, not a file or read in place above 256 MB (UNSUPPORTED), or a redaction or sanitise is applied (PRIVATE: the snapshot would hold what was removed; any file is deleted). MK_REC_WRITTEN on a write.
+ *                       there is no unsaved change (the session's own file is deleted: MK_REC_SKIP_CLEAN), nothing changed since the last write (UNCHANGED), the document is encrypted,
+ *                       damaged, not a file or read in place above 256 MB (UNSUPPORTED), or a redaction or sanitise is applied (PRIVATE: the snapshot would hold what was removed; the session's own file is deleted). MK_REC_WRITTEN on a write.
  *                       A failure is MK_E_IO or MK_E_INTERNAL with the code RECOVERY_WRITE_FAILED.
- *   mk_recovery_probe   what is there for this file, without opening it: info.state is MK_REC_NONE, READY, ORIG_CHANGED (the file on disk is not the one the snapshot was made from: size or SHA-256),
- *                       ORIG_MISSING, ORIG_UNREADABLE, CORRUPT (short, wrong hash) or IN_USE (the process that wrote it still runs). info.time_ft is when it was written (FILETIME, UTC).
+ *   mk_recovery_probe   what is there for this file, without opening it (of several files the newest that can be opened; info.file is its name): info.state is MK_REC_NONE, READY, ORIG_CHANGED (the file on disk is not the one the snapshot was made from: size or SHA-256),
+ *                       ORIG_MISSING, ORIG_UNREADABLE, CORRUPT (short, wrong hash), IN_USE (the process that wrote it still runs) or SEPARATE (1.0.1: the original was saved over since, and
+ *                       the copy holds the old one: it opens, and a save to the original's name is refused with CHANGED_ON_DISK). info.time_ft is when it was written (FILETIME, UTC).
  *   mk_recovery_open    a session on the recovered document, without the undo history of the earlier changes (decision 0012), unsaved (mk_is_dirty is 1) and with the path of the original: it does not save over it until mk_save is
  *                       called. Codes: RECOVERY_NOT_FOUND, RECOVERY_CORRUPT, RECOVERY_IN_USE, RECOVERY_ORIGINAL_CHANGED, RECOVERY_ORIGINAL_MISSING, RECOVERY_ORIGINAL_UNREADABLE,
  *                       RECOVERY_RELOAD_FAILED (original plus tail does not open, needs repair, or the page count differs from what was saved). The file is not deleted.
  *   MK_REC_UNREADABLE (WP-4.8, C153): the file is there and cannot be read right now (held, out of memory, too large): it is kept; only MK_REC_CORRUPT (a bad footer, digest or metadata) is a damaged file.
- *   mk_recovery_forget  deletes this document's file (1 when there was one); mk_recovery_sweep deletes files older than max_age_days (all != 0: every file) and old temp files;
+ *   mk_recovery_before_save   before a mk_save to target_utf8: the unanswered copies of that file take the original in, which the save replaces (they are SEPARATE from then on). 1 when the save writes a
+ *                       redaction or a clean-up over its own original: call mk_recovery_forget once it has succeeded, the copies hold what was removed.
+ *   mk_recovery_forget  deletes every file of this document that no other running program writes (the number); mk_recovery_forget_file one of them, by info.file (1 when there was one); mk_recovery_sweep deletes files older than max_age_days (all != 0: every file) and old temp files;
  *                       mk_recovery_dir_size gives the bytes and the number of recovery files. */
-enum { MK_REC_NONE = 0, MK_REC_READY, MK_REC_ORIG_CHANGED, MK_REC_ORIG_MISSING, MK_REC_ORIG_UNREADABLE, MK_REC_CORRUPT, MK_REC_IN_USE, MK_REC_RELOAD_FAILED, MK_REC_UNREADABLE };
+enum { MK_REC_NONE = 0, MK_REC_READY, MK_REC_ORIG_CHANGED, MK_REC_ORIG_MISSING, MK_REC_ORIG_UNREADABLE, MK_REC_CORRUPT, MK_REC_IN_USE, MK_REC_RELOAD_FAILED, MK_REC_UNREADABLE, MK_REC_SEPARATE };
 enum { MK_REC_WRITTEN = 0, MK_REC_SKIP_CLEAN = 1, MK_REC_SKIP_UNCHANGED, MK_REC_SKIP_UNSUPPORTED, MK_REC_SKIP_PRIVATE };
 typedef struct {
     int                state;            /* MK_REC_* (probe, open); MK_REC_READY after a write */
@@ -842,11 +848,14 @@ typedef struct {
     unsigned long long orig_size, cur_size, tail_bytes, journal_bytes;     /* the original's size when the snapshot was made and now (probe, open); sizes of the two parts */
     int                pages, steps, pos, owner_alive;
     double             ms;               /* write and open: the time they took */
+    char               file[64];         /* 1.0.1: the name of the recovery file in the folder (write, probe, open) */
 } mk_recovery_info;
 mk_status   mk_recovery_write(mk_session *s, const char *dir_utf8, mk_recovery_info *info);
 mk_status   mk_recovery_probe(const char *dir_utf8, const char *path_utf8, mk_recovery_info *info);
 mk_status   mk_recovery_open(const char *dir_utf8, const char *path_utf8, mk_session **out, mk_recovery_info *info);
 int         mk_recovery_forget(const char *dir_utf8, const char *path_utf8);
+int         mk_recovery_forget_file(const char *dir_utf8, const char *file);
+int         mk_recovery_before_save(mk_session *s, const char *dir_utf8, const char *target_utf8);
 mk_status   mk_recovery_sweep(const char *dir_utf8, int max_age_days, int all, int *removed, int *kept);
 long long   mk_recovery_dir_size(const char *dir_utf8, int *files);
 void        mk_recovery_test_fail_reopen(void);                                    /* WP-4.G (RR-4) test switch: the next reopen of a recovery file fails as a shortage of memory does, once */

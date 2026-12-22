@@ -164,7 +164,10 @@ void mk_pages_free_sources(mk_session *s)
     int i;
     for (i = 1; i <= s->nsources; i++) { free_source(s->ctx, s->sources[i]); s->sources[i] = NULL; }
     s->nsources = 0;
+    mk_origin_clear(s, 1);
 }
+
+fz_document *mk_pages_source_doc(mk_session *s, int src) { return src > 0 && src <= s->nsources ? s->sources[src]->doc : NULL; }
 
 int mk_pages_source_pages(mk_session *s, int src)
 {
@@ -483,12 +486,11 @@ static void explicit_dest_item(fz_context *ctx, pdf_document *pdf, pdf_obj *item
     explicit_dest_of(ctx, pdf, item, PDF_NAME(Dest));
 }
 
-static void explicit_dest_outline(fz_context *ctx, pdf_document *pdf, pdf_obj *item, int depth)
+static void explicit_dest_outline(fz_context *ctx, pdf_document *pdf, pdf_obj *item, int depth, mk_objset *met)
 {
-    int guard;
-    for (guard = 0; item && guard < 200000 && depth < 40; item = pdf_dict_get(ctx, item, PDF_NAME(Next)), guard++) {
+    for (; item && depth < 40 && mk_objset_new_obj(ctx, met, item); item = pdf_dict_get(ctx, item, PDF_NAME(Next))) {
         explicit_dest_item(ctx, pdf, item);
-        explicit_dest_outline(ctx, pdf, pdf_dict_get(ctx, item, PDF_NAME(First)), depth + 1);
+        explicit_dest_outline(ctx, pdf, pdf_dict_get(ctx, item, PDF_NAME(First)), depth + 1, met);
     }
 }
 
@@ -503,7 +505,13 @@ static void explicit_nonascii_dests(fz_context *ctx, pdf_document *pdf, int npag
             if (pdf_name_eq(ctx, pdf_dict_get(ctx, a, PDF_NAME(Subtype)), PDF_NAME(Link))) explicit_dest_item(ctx, pdf, a);
         }
     }
-    if (outlines) explicit_dest_outline(ctx, pdf, pdf_dict_get(ctx, outlines, PDF_NAME(First)), 0);
+    if (outlines) {
+        mk_objset met = { NULL, 0 };
+        fz_var(met);
+        fz_try(ctx) explicit_dest_outline(ctx, pdf, pdf_dict_get(ctx, outlines, PDF_NAME(First)), 0, &met);
+        fz_always(ctx) mk_objset_drop(ctx, &met);
+        fz_catch(ctx) fz_rethrow(ctx);
+    }
     if (openaction && pdf_is_dict(ctx, openaction) && pdf_name_eq(ctx, pdf_dict_get(ctx, openaction, PDF_NAME(S)), PDF_NAME(GoTo))) explicit_dest_of(ctx, pdf, openaction, PDF_NAME(D));
 }
 
@@ -672,12 +680,12 @@ typedef struct { pdf_obj *first, *last; int vis; } olist;       /* the chain mad
 static void olist_drop(fz_context *ctx, olist *l) { pdf_drop_obj(ctx, l->first); pdf_drop_obj(ctx, l->last); l->first = l->last = NULL; }
 
 /* Copies the sibling chain starting at item (a bookmark of src) as children of parent. An item whose page is not in the plan
- * disappears; if it has children that survive, it stays as a heading without a destination (as pdf_rearrange_pages does). */
+ * disappears; if it has children that survive, it stays as a heading without a destination (as pdf_rearrange_pages does). Every bookmark
+ * is copied once (met): a chain that leads back to an entry that was already read ends there. */
 static void copy_chain(fz_context *ctx, pdf_document *dst, pdf_document *src, pdf_obj *item, pdf_obj *parent, const int *first_dst,
-                       pdf_obj **pref, int depth, olist *out)
+                       pdf_obj **pref, int depth, mk_objset *met, olist *out)
 {
-    int guard;
-    for (guard = 0; item && guard < 200000; item = pdf_dict_get(ctx, item, PDF_NAME(Next)), guard++) {
+    for (; item && mk_objset_new_obj(ctx, met, item); item = pdf_dict_get(ctx, item, PDF_NAME(Next))) {
         pdf_obj *node = NULL, *arr = NULL, *v;
         olist sub = { NULL, NULL, 0 };
         int sidx = dest_page(ctx, src, item_dest(ctx, item), &arr), valid = sidx >= 0 && first_dst[sidx] >= 0;
@@ -688,7 +696,7 @@ static void copy_chain(fz_context *ctx, pdf_document *dst, pdf_document *src, pd
             pdf_dict_put_text_string(ctx, node, PDF_NAME(Title), pdf_to_text_string(ctx, pdf_dict_get(ctx, item, PDF_NAME(Title))));
             if (parent) pdf_dict_put(ctx, node, PDF_NAME(Parent), parent);
             if (depth < 40 && pdf_dict_get(ctx, item, PDF_NAME(First)))
-                copy_chain(ctx, dst, src, pdf_dict_get(ctx, item, PDF_NAME(First)), node, first_dst, pref, depth + 1, &sub);
+                copy_chain(ctx, dst, src, pdf_dict_get(ctx, item, PDF_NAME(First)), node, first_dst, pref, depth + 1, met, &sub);
             if (valid || sub.first) {
                 if (valid) pdf_dict_put_drop(ctx, node, PDF_NAME(Dest), retarget(ctx, dst, pref[first_dst[sidx]], arr));
                 if (sub.first) {
@@ -713,14 +721,14 @@ static void copy_chain(fz_context *ctx, pdf_document *dst, pdf_document *src, pd
 /* The bookmarks of the session's own document, pruned here and not by MuPDF: pdf_rearrange_pages drops a bookmark whose page is gone
  * but forgets, for one that stays as a heading over live children, to count it and to make it the chain's first entry, so those
  * children (whose pages are kept) vanish with it. Here every entry whose page is gone disappears unless a descendant stays, then it
- * is kept as a heading without destination; /First /Last /Prev /Next /Parent /Count are rewritten for what is left. */
-static void prune_chain(fz_context *ctx, pdf_document *pdf, pdf_obj *parent, pdf_obj *first_item, const unsigned char *alive, int alen, int depth, olist *out)
+ * is kept as a heading without destination; /First /Last /Prev /Next /Parent /Count are rewritten for what is left. An entry that was met
+ * before ends its chain (met), so what is written is a tree again even when the file's own links ran in a circle. */
+static void prune_chain(fz_context *ctx, pdf_document *pdf, pdf_obj *parent, pdf_obj *first_item, const unsigned char *alive, int alen, int depth, mk_objset *met, olist *out)
 {
     pdf_obj *item = pdf_keep_obj(ctx, first_item), *next = NULL;
-    int guard = 0;
     fz_var(item); fz_var(next);
     fz_try(ctx) {
-        while (item && guard++ < 200000) {
+        while (item && mk_objset_new_obj(ctx, met, item)) {
             int open = pdf_dict_get_int(ctx, item, PDF_NAME(Count)) > 0, kids = 0, vis_sub = 0, live;
             pdf_obj *sub_first = pdf_dict_get(ctx, item, PDF_NAME(First));
             next = pdf_keep_obj(ctx, pdf_dict_get(ctx, item, PDF_NAME(Next)));
@@ -728,7 +736,7 @@ static void prune_chain(fz_context *ctx, pdf_document *pdf, pdf_obj *parent, pdf
                 olist sub = { NULL, NULL, 0 };
                 fz_var(sub);
                 fz_try(ctx) {
-                    if (depth < 40) prune_chain(ctx, pdf, item, sub_first, alive, alen, depth + 1, &sub);
+                    if (depth < 40) prune_chain(ctx, pdf, item, sub_first, alive, alen, depth + 1, met, &sub);
                     if (sub.first) {
                         pdf_dict_put(ctx, item, PDF_NAME(First), sub.first);
                         pdf_dict_put(ctx, item, PDF_NAME(Last), sub.last);
@@ -767,18 +775,19 @@ static void prune_chain(fz_context *ctx, pdf_document *pdf, pdf_obj *parent, pdf
 static void restore_outline(fz_context *ctx, pdf_document *pdf, pdf_obj *outlines, const unsigned char *alive, int alen)
 {
     olist top = { NULL, NULL, 0 };
+    mk_objset met = { NULL, 0 };
     if (!pdf_is_dict(ctx, outlines)) return;
-    fz_var(top);
+    fz_var(top); fz_var(met);
     fz_try(ctx) {
         pdf_dict_put(ctx, root_of(ctx, pdf), PDF_NAME(Outlines), outlines);
-        prune_chain(ctx, pdf, outlines, pdf_dict_get(ctx, outlines, PDF_NAME(First)), alive, alen, 0, &top);
+        prune_chain(ctx, pdf, outlines, pdf_dict_get(ctx, outlines, PDF_NAME(First)), alive, alen, 0, &met, &top);
         if (top.first) {
             pdf_dict_put(ctx, outlines, PDF_NAME(First), top.first);
             pdf_dict_put(ctx, outlines, PDF_NAME(Last), top.last);
             pdf_dict_put_int(ctx, outlines, PDF_NAME(Count), top.vis);
         } else pdf_dict_del(ctx, root_of(ctx, pdf), PDF_NAME(Outlines));
     }
-    fz_always(ctx) olist_drop(ctx, &top);
+    fz_always(ctx) { olist_drop(ctx, &top); mk_objset_drop(ctx, &met); }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
@@ -833,13 +842,14 @@ static void append_source_outline(fz_context *ctx, pdf_document *dst, pdf_docume
 {
     pdf_obj *first = pdf_dict_get(ctx, pdf_dict_get(ctx, pdf_trailer(ctx, src), PDF_NAME(Root)), PDF_NAME(Outlines));
     olist out = { NULL, NULL, 0 };
+    mk_objset met = { NULL, 0 };
     pdf_obj *g = NULL;
     first = pdf_dict_get(ctx, first, PDF_NAME(First));
     if (!first && !(title && page0)) return;
-    fz_var(out); fz_var(g);
+    fz_var(out); fz_var(g); fz_var(met);
     fz_try(ctx) {
         if (title) g = pdf_add_new_dict(ctx, dst, 6);
-        if (first) copy_chain(ctx, dst, src, first, g, first_dst, pref, 0, &out);
+        if (first) copy_chain(ctx, dst, src, first, g, first_dst, pref, 0, &met, &out);
         if (g && page0) {                                          /* the heading: a file with no bookmark, or none left in the result, still gets it */
             olist grp;
             pdf_dict_put_text_string(ctx, g, PDF_NAME(Title), title);
@@ -863,7 +873,7 @@ static void append_source_outline(fz_context *ctx, pdf_document *dst, pdf_docume
             outline_append(ctx, dst, &grp);
         } else if (out.first) outline_append(ctx, dst, &out);
     }
-    fz_always(ctx) { olist_drop(ctx, &out); pdf_drop_obj(ctx, g); }
+    fz_always(ctx) { olist_drop(ctx, &out); pdf_drop_obj(ctx, g); mk_objset_drop(ctx, &met); }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
@@ -1057,6 +1067,12 @@ static void apply_body(fz_context *ctx, mk_session *s, void *vp)
         pdf_rearrange_pages(ctx, pdf, n, w.order, PDF_CLEAN_STRUCTURE_DROP);
         w.pref = (pdf_obj **)fz_calloc(ctx, (size_t)n, sizeof(pdf_obj *));
         for (i = 0; i < n; i++) { w.pref[i] = pdf_keep_obj(ctx, pdf_lookup_page_obj(ctx, pdf, i)); w.npref++; }
+        for (i = 0; i < n; i++) {                                  /* 1.0.1: where the new pages came from: the save asks whether an error on one of them is old */
+            const mk_plan_entry *e = &plan[i];
+            if (w.order[i] < n0) continue;                         /* the page itself, wherever it stands now */
+            if (e->blank) mk_origin_note(ctx, s, w.pref[i], -1, 0);
+            else mk_origin_note(ctx, s, w.pref[i], e->src, e->src > 0 ? e->page : pdf_to_num(ctx, w.pref[w.first_dst[0][e->page]]));
+        }
         {
             int xlen = pdf_xref_len(ctx, pdf);
             w.alive = (unsigned char *)fz_calloc(ctx, (size_t)xlen + 1, 1);
@@ -1258,15 +1274,14 @@ mk_status mk_pages_extract(mk_session *s, const int *pages, int n, const char *t
 }
 
 /* First pages (0-based, each once, in outline order) of the bookmarks at the given level (1 = top). Returns the count, at most cap. */
-static void outline_walk(fz_context *ctx, pdf_document *pdf, pdf_obj *item, int depth, int level, unsigned char *seen, int pages, int *out, int *n, int cap)
+static void outline_walk(fz_context *ctx, pdf_document *pdf, pdf_obj *item, int depth, int level, unsigned char *seen, int pages, mk_objset *met, int *out, int *n, int cap)
 {
-    int guard;
-    for (guard = 0; item && guard < 200000; item = pdf_dict_get(ctx, item, PDF_NAME(Next)), guard++) {
+    for (; item && mk_objset_new_obj(ctx, met, item); item = pdf_dict_get(ctx, item, PDF_NAME(Next))) {
         if (depth == level) {
             pdf_obj *arr = NULL;
             int p = dest_page(ctx, pdf, item_dest(ctx, item), &arr);
             if (p >= 0 && p < pages && !seen[p]) { seen[p] = 1; if (*n < cap) out[(*n)++] = p; }
-        } else if (depth < level && depth < 40) outline_walk(ctx, pdf, pdf_dict_get(ctx, item, PDF_NAME(First)), depth + 1, level, seen, pages, out, n, cap);
+        } else if (depth < level && depth < 40) outline_walk(ctx, pdf, pdf_dict_get(ctx, item, PDF_NAME(First)), depth + 1, level, seen, pages, met, out, n, cap);
     }
 }
 
@@ -1274,11 +1289,14 @@ int mk_pages_outline_starts(mk_session *s, int level, int *out, int cap)
 {
     int n = 0, pages = mk_page_count(s);
     unsigned char *seen = (unsigned char *)calloc((size_t)pages + 1, 1);
+    mk_objset met = { NULL, 0 };
     if (!seen) return -1;
+    fz_var(met);
     fz_try(s->ctx) {
         pdf_obj *ol = pdf_dict_get(s->ctx, root_of(s->ctx, s->pdf), PDF_NAME(Outlines));
-        outline_walk(s->ctx, s->pdf, pdf_dict_get(s->ctx, ol, PDF_NAME(First)), 1, level, seen, pages, out, &n, cap);
+        outline_walk(s->ctx, s->pdf, pdf_dict_get(s->ctx, ol, PDF_NAME(First)), 1, level, seen, pages, &met, out, &n, cap);
     }
+    fz_always(s->ctx) mk_objset_drop(s->ctx, &met);
     fz_catch(s->ctx) n = -1;
     free(seen);
     return n;

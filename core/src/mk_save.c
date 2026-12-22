@@ -7,9 +7,8 @@
  *   Step 6 (failure): the temp file is deleted, except when the target is locked (design 4.6 step 5 keeps the finished
  *   copy for "Save as"); the original is never touched before step 5.
  *
- * The whole body runs inside one outer journal operation. pdf_write_document starts its own "Save document" operation
- * and renumbers objects in memory (appendix B10); abandoning the outer operation after a failure puts the session's
- * document back exactly as it was, edits included. */
+ * 1.0.1: steps 3 and 2 work on a second document (mk_twin.c). pdf_write_document renumbers the objects of the document it writes (appendix B10), and no journal operation takes that
+ * back; the session's own document stays as it is, its undo history included, whatever the save comes to. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,14 +59,18 @@ void mk_save_opts_init(mk_save_opts *o)
 /* ---------------------------------------------------------------- step 4 */
 
 static mk_status validate_impl(mk_session *s, const unsigned char *img, size_t n, const char *path, const char *password, int expect_pages,
-                               int check_all_pages, const unsigned char *changed, int nchanged, int changed_all)
+                               int check_all_pages, const unsigned char *changed, int nchanged, int changed_all, mk_page_fault **faults, int *nfaults)
 {
+    mk_page_fault *bad = NULL;                     /* 1.0.1: the pages with content errors are collected, not refused here (mk_faults.c) */
+    int nbad = 0, bad_cap = 0;
     fz_context *vc;
     fz_document *doc = NULL;
     fz_stream *stm = NULL;
     mk_status st = MK_OK;
     char why[300];
 
+    *faults = NULL;
+    *nfaults = 0;
     if (g_mk_test_hooks.fail_validate)
         return mk_fail(s, MK_E_VERIFY_FAILED, "VALIDATION_FAILED", "The saved copy failed its check (injected by a test switch). Nothing was saved; the original is unchanged.");
     vc = mk_new_context(0, NULL);                  /* a fresh context: nothing from the session can mask a defect */
@@ -75,6 +78,7 @@ static mk_status validate_impl(mk_session *s, const unsigned char *img, size_t n
     why[0] = '\0';
     fz_var(doc);
     fz_var(stm);
+    fz_var(bad);
     fz_try(vc) {
         pdf_document *pdf;
         int pages, i;
@@ -89,24 +93,18 @@ static mk_status validate_impl(mk_session *s, const unsigned char *img, size_t n
         for (i = 0; i < pages; i++)
             if (!pdf_lookup_page_obj(vc, pdf, i)) fz_throw(vc, FZ_ERROR_FORMAT, "page object %d does not load", i + 1);
         for (i = 0; i < pages; i++) {
-            fz_page *pg = NULL;
-            fz_device *dev = NULL;
-            fz_cookie cookie;
+            int errors;
             if (!check_all_pages && !changed_all && !(changed && i < nchanged && changed[i])) continue;
-            memset(&cookie, 0, sizeof cookie);
-            fz_var(pg);
-            fz_var(dev);
-            fz_try(vc) {
-                fz_rect box;
-                pg = fz_load_page(vc, doc, i);
-                box = fz_bound_page(vc, pg);
-                dev = fz_new_bbox_device(vc, &box);
-                fz_run_page(vc, pg, dev, fz_identity, &cookie);
-                fz_close_device(vc, dev);
+            errors = mk_page_errors(vc, doc, i);
+            if (!errors) continue;
+            if (nbad == bad_cap) {
+                mk_page_fault *more = (mk_page_fault *)realloc(bad, (size_t)(bad_cap ? 2 * bad_cap : 16) * sizeof *bad);
+                if (!more) fz_throw(vc, FZ_ERROR_SYSTEM, "out of memory");
+                bad = more;
+                bad_cap = bad_cap ? 2 * bad_cap : 16;
             }
-            fz_always(vc) { fz_drop_device(vc, dev); fz_drop_page(vc, pg); }
-            fz_catch(vc) fz_rethrow(vc);
-            if (cookie.errors) fz_throw(vc, FZ_ERROR_FORMAT, "page %d has %d content errors", i + 1, cookie.errors);
+            bad[nbad].page = i;
+            bad[nbad++].errors = errors;
         }
         if (pdf_was_repaired(vc, pdf)) fz_throw(vc, FZ_ERROR_FORMAT, "the saved file needed repair");
     }
@@ -116,21 +114,25 @@ static mk_status validate_impl(mk_session *s, const unsigned char *img, size_t n
         st = MK_E_VERIFY_FAILED;
     }
     fz_drop_context(vc);
-    if (st != MK_OK)
+    if (st != MK_OK) {
+        free(bad);
         return mk_fail(s, st, "VALIDATION_FAILED", "The saved copy failed its check (%s). Nothing was saved; the original is unchanged.", why);
+    }
+    *faults = bad;
+    *nfaults = nbad;
     return MK_OK;
 }
 
 mk_status mk_validate_image(mk_session *s, const unsigned char *img, size_t n, const char *password, int expect_pages,
-                            int check_all_pages, const unsigned char *changed, int nchanged, int changed_all)
+                            int check_all_pages, const unsigned char *changed, int nchanged, int changed_all, mk_page_fault **faults, int *nfaults)
 {
-    return validate_impl(s, img, n, NULL, password, expect_pages, check_all_pages, changed, nchanged, changed_all);
+    return validate_impl(s, img, n, NULL, password, expect_pages, check_all_pages, changed, nchanged, changed_all, faults, nfaults);
 }
 
 mk_status mk_validate_file(mk_session *s, const char *path_utf8, const char *password, int expect_pages,
-                           int check_all_pages, const unsigned char *changed, int nchanged, int changed_all)
+                           int check_all_pages, const unsigned char *changed, int nchanged, int changed_all, mk_page_fault **faults, int *nfaults)
 {
-    return validate_impl(s, NULL, 0, path_utf8, password, expect_pages, check_all_pages, changed, nchanged, changed_all);
+    return validate_impl(s, NULL, 0, path_utf8, password, expect_pages, check_all_pages, changed, nchanged, changed_all, faults, nfaults);
 }
 
 /* ---------------------------------------------------------------- helpers */
@@ -305,8 +307,11 @@ mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_
     mk_status st = MK_OK;
     char target[2048], backup[2200], kept[1100], vpw[128];
     unsigned char *img = NULL;
+    mk_twin twin = { NULL, NULL, NULL, NULL };                /* 1.0.1: the document that is written (mk_twin.c) */
+    mk_page_fault *faults = NULL;                             /* 1.0.1: pages of the finished copy with content errors (mk_faults.c) */
+    int nfaults = 0;
     size_t imgn = 0;
-    int exists, readonly = 0, is_dir = 0, expect_pages, opbegun = 0, write_failed = 0, subset_warn = 0, subset_skipped = 0, subset_done = 0, overwrote = 0;
+    int exists, readonly = 0, is_dir = 0, expect_pages, write_failed = 0, subset_warn = 0, subset_skipped = 0, subset_done = 0, overwrote = 0;
     char subset_reason[24] = "";
     double t0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0, t6 = 0, tv = 0;
     unsigned long long written = 0;
@@ -394,39 +399,33 @@ mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_
         snprintf(wo.opwd_utf8, sizeof wo.opwd_utf8, "%s", o->owner_pw);
     }
 
-    /* Steps 3 and 2, inside one outer operation that is abandoned on any later failure. */
-    fz_var(out);
-    fz_var(opbegun);
-    fz_var(subset_warn);
-    fz_var(subset_skipped);
-    fz_var(subset_done);
-    fz_try(ctx) {
-        pdf_begin_operation(ctx, s->pdf, "save");
-        opbegun = 1;
-        if (o->subset_fonts && s->needs_subset) {
-            int inner = 0;
-            /* Decision 0006: MuPDF's subsetter does not see patterns, soft masks, Type 3 procedures or /DR; the whole document is skipped when a font
-             * file it would cut is also used there. Never with a page list. */
-            if (mk_subset_guard(ctx, s->pdf, subset_reason, sizeof subset_reason)) subset_skipped = 1;
-            else {
-                fz_try(ctx) {
-                    pdf_begin_operation(ctx, s->pdf, "save.subset-fonts");
-                    inner = 1;
-                    pdf_subset_fonts(ctx, s->pdf, 0, NULL);
-                    pdf_end_operation(ctx, s->pdf);
-                    subset_done = 1;
-                }
-                fz_catch(ctx) {
-                    subset_warn = 1;                 /* design 4.6 step 3: experimental call; a failure is a warning */
-                    if (inner) { fz_try(ctx) pdf_abandon_operation(ctx, s->pdf); fz_catch(ctx) { } }
-                }
-            }
+    /* Steps 3 and 2, on the twin. */
+    st = mk_twin_open(s, target, &twin);
+    if (st != MK_OK) goto fail;
+    if (o->subset_fonts && s->needs_subset) {
+        /* Decision 0006: MuPDF's subsetter does not see patterns, soft masks, Type 3 procedures or /DR; the whole document is skipped when a font
+         * file it would cut is also used there. Never with a page list. */
+        fz_var(subset_warn);
+        fz_var(subset_skipped);
+        fz_var(subset_done);
+        fz_try(ctx) {
+            if (mk_subset_guard(ctx, twin.pdf, subset_reason, sizeof subset_reason)) subset_skipped = 1;
+            else { pdf_subset_fonts(ctx, twin.pdf, 0, NULL); subset_done = 1; }
         }
+        fz_catch(ctx) { fz_ignore_error(ctx); subset_warn = 1; }           /* design 4.6 step 3: experimental call; a failure is a warning */
+        if (subset_warn) {                                                 /* it may have stopped half way: a fresh twin, with the fonts as they are */
+            mk_twin_drop(s, &twin);
+            st = mk_twin_open(s, target, &twin);
+            if (st != MK_OK) goto fail;
+        }
+    }
+    fz_var(out);
+    fz_try(ctx) {
         t1 = mk_os_now_ms();
         if (p) p->progress = 1;
         out = fz_new_output(ctx, 1 << 16, &os, out_write, NULL, NULL);
         out->tell = out_tell;
-        pdf_write_document(ctx, s->pdf, out, &wo);
+        pdf_write_document(ctx, twin.pdf, out, &wo);
         fz_close_output(ctx, out);
     }
     fz_always(ctx) fz_drop_output(ctx, out);
@@ -437,6 +436,7 @@ mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_
         else st = mk_fail_fz(s, ctx, MK_E_INTERNAL, "WRITE_FAILED", "The document could not be written");
         goto fail;
     }
+    mk_twin_drop(s, &twin);                                   /* its memory is wanted for what follows */
     written = os.written;
     crash_point(MK_CP_FLUSH);
     if (mk_os_tmp_commit(tmp, &oe) != 0) { st = os_fail(s, oe, 0, target, NULL); goto fail; }
@@ -455,9 +455,13 @@ mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_
     {
         int check_all = 0;
         const unsigned char *ch = s->changed;
-        st = big ? mk_validate_file(s, mk_os_tmp_path(tmp), vpw, expect_pages, check_all, ch, s->changed_cap, s->changed_all)
-                 : mk_validate_image(s, img, imgn, vpw, expect_pages, check_all, ch, s->changed_cap, s->changed_all);
+        st = big ? mk_validate_file(s, mk_os_tmp_path(tmp), vpw, expect_pages, check_all, ch, s->changed_cap, s->changed_all, &faults, &nfaults)
+                 : mk_validate_image(s, img, imgn, vpw, expect_pages, check_all, ch, s->changed_cap, s->changed_all, &faults, &nfaults);
         if (st != MK_OK) goto fail;
+        if (nfaults) {                                        /* 1.0.1: only an error the page did not have before is a reason to refuse */
+            st = mk_faults_check(s, faults, nfaults);
+            if (st != MK_OK) goto fail;
+        }
     }
     crash_point(MK_CP_VALIDATE);
     t3 = mk_os_now_ms();
@@ -555,7 +559,6 @@ mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_
     mk_os_tmp_discard(tmp, 0);
     tmp = NULL;
     crash_point(MK_CP_CLEANUP);
-    if (opbegun) { fz_try(ctx) pdf_end_operation(ctx, s->pdf); fz_catch(ctx) { } opbegun = 0; }   /* close the outer operation before the old document goes */
 
     /* Step 7: the session continues from the bytes that are now on disk; the journal starts empty. */
     {
@@ -569,6 +572,7 @@ mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_
             /* The file on disk is complete and validated; only the in-memory session could not follow. */
             mk_fail(s, MK_E_INTERNAL, "RELOAD_FAILED", "The file was saved, but the session could not be reloaded from it. Close and reopen the file.");
             mk_json_free(&vj);
+            free(faults);
             return MK_E_INTERNAL;
         }
     }
@@ -589,7 +593,15 @@ mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_
         mk_json_begin_array(report);
         if (subset_warn) mk_json_str(report, "SUBSET_FONTS_FAILED");
         if (subset_skipped) mk_json_str(report, "FONT_SUBSET_SKIPPED");
+        if (nfaults) mk_json_str(report, "CONTENT_ERRORS_KEPT");
         mk_json_end_array(report);
+        if (nfaults) {                                        /* 1.0.1: the pages (from 1) with content errors that they had before this session: saved as they were */
+            int k;
+            mk_json_key(report, "content_error_pages");
+            mk_json_begin_array(report);
+            for (k = 0; k < nfaults && k < 100; k++) mk_json_int(report, faults[k].page + 1);
+            mk_json_end_array(report);
+        }
         if (verified) { mk_json_key(report, "verify"); mk_json_raw(report, mk_json_cstr(&vj)); }
         mk_json_kstr(report, "font_subset", subset_skipped ? "skipped" : subset_warn ? "failed" : subset_done ? "done" : "not_requested");
         if (subset_skipped) mk_json_kstr(report, "font_subset_reason", subset_reason);
@@ -607,15 +619,16 @@ mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_
         mk_json_end_object(report);
     }
     mk_json_free(&vj);
+    free(faults);
     mk_os_test_lock_close(hold);
     if (was_signed) mk_signed_notice_raise();               /* WP-2.9 (C14): the copy that was just written holds no valid signature */
     return MK_OK;
 
 fail:
     mk_json_free(&vj);
-    /* Step 6. The session's document goes back to the state before the save started (the outer operation also
-     * covers the renumbering done by the garbage-collecting write). */
-    if (opbegun) { fz_try(ctx) pdf_abandon_operation(ctx, s->pdf); fz_catch(ctx) s->generation++; }
+    free(faults);
+    /* Step 6. The session's document was not touched. */
+    mk_twin_drop(s, &twin);
     free(img);
     crash_point(MK_CP_FAIL_CLEANUP);
     mk_os_tmp_discard(tmp, kept_how == KEPT_RENAMED || kept_how == KEPT_IN_PLACE ? 0 : 1);       /* a copied keep leaves the temp to go, as far as a reader lets it */

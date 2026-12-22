@@ -23,6 +23,10 @@ typedef struct mk_diag {
 /* WP-1.9: a document attached to a session as a source of pages (mk_pages_attach); mk_pages.c owns the structure. */
 typedef struct mk_source mk_source;
 #define MK_MAX_SOURCES 32
+/* 1.0.1 (mk_faults.c): where a page that this session made came from, and a page of a saved copy that has content errors. */
+typedef struct { int num, src, page; } mk_origin;
+typedef struct { int page, errors; } mk_page_fault;
+#define MK_PAGE_UNREADABLE (1 << 28)      /* the errors of a page that does not run at all */
 
 struct mk_session {
     fz_context   *ctx;               /* the master context: doc thread only (design 4.2) */
@@ -46,6 +50,8 @@ struct mk_session {
     int           needs_subset;      /* mk_request_doc_subset was called: the next save subsets the fonts of the whole document IF the guard passes (decision 0006) */
     mk_source    *sources[MK_MAX_SOURCES + 1];    /* attached page sources, index 1 .. nsources (0 is this document) */
     int           nsources;
+    mk_origin    *origins;           /* 1.0.1: the pages made by page operations since the document was loaded, oldest first (mk_faults.c) */
+    int           norigins, origins_cap;
     char          base_name[260];    /* what MK_PAGES_BM_BYFILE calls this document, "" = the file name without .pdf */
     mk_diag       diag;              /* what MuPDF said while this session was open */
     char          err[640];          /* "CODE: message", the text mk_last_error() returns */
@@ -74,6 +80,13 @@ mk_status mk_open_owned_stamped(unsigned char *bytes, size_t len, const char *pa
 /* WP-2.8 (mk_recover.c): 1 when the session was opened from a recovery file and not saved since: it is unsaved although its journal is empty (MuPDF 1.28.7 cannot read a
  * journal back, decision 0012, so the undo history of a recovered document starts at the recovery). */
 int mk_recovery_forced_dirty(mk_session *s);
+
+/* 1.0.1: the objects a walk has met, by number (mk_objset.c). A file can chain its bookmarks in a circle or hang one branch under several entries; a walk that asks here first
+ * meets every object once, whatever the links say. mk_objset_new_obj: 1 the first time (and for a direct object, which cannot be part of a circle), 0 when it was met before.
+ * mk_objset_drop accepts a set that was never used. */
+typedef struct { unsigned char *bits; int n; } mk_objset;
+int  mk_objset_new_obj(fz_context *ctx, mk_objset *set, pdf_obj *o);
+void mk_objset_drop(fz_context *ctx, mk_objset *set);
 
 /* Every mutating core function runs its body through this (appendix B1): one named journal operation, abandoned on any
  * error, generation bumped on success. title is a stable English identifier such as "annot.add". fn runs inside
@@ -134,6 +147,22 @@ mk_status mk_reload_from_path(mk_session *s, const char *password, char *new_pat
 
 /* mk_pages.c: drops every attached source (the session's context must still be alive). */
 void mk_pages_free_sources(mk_session *s);
+/* The document of an attached source (1 .. nsources), NULL when there is none (the session's context). */
+fz_document *mk_pages_source_doc(mk_session *s, int src);
+
+/* mk_twin.c (1.0.1): a second document with what the session's document holds now, which a save may renumber and cut as it likes. mk_twin_drop before the session is reloaded or
+ * changed: the twin reads the session's bytes. mk_write_changes: the file as it was loaded plus a section with the changed objects, the session's document as before (0 ok, -1 the
+ * write failed, -2 the document could not be put back). */
+typedef struct { fz_document *doc; pdf_document *pdf; fz_buffer *part; mk_os_tmp *tmp; } mk_twin;
+mk_status mk_twin_open(mk_session *s, const char *near_utf8, mk_twin *t);
+void      mk_twin_drop(mk_session *s, mk_twin *t);
+int       mk_write_changes(mk_session *s, fz_output *out);
+
+/* mk_faults.c (1.0.1): content errors that a page had before this session touched it do not stop a save. */
+int       mk_page_errors(fz_context *ctx, fz_document *doc, int page);
+void      mk_origin_note(fz_context *ctx, mk_session *s, pdf_obj *page, int src, int page_or_num);
+void      mk_origin_clear(mk_session *s, int detached);
+mk_status mk_faults_check(mk_session *s, const mk_page_fault *f, int n);
 /* First pages (0-based, once each) of the bookmarks at outline level `level` (1 = top), at most cap; -1 on failure. */
 int mk_pages_outline_starts(mk_session *s, int level, int *out, int cap);
 /* mk_pages_extract with the save report (what the CLI prints for each part of a split). */
@@ -142,12 +171,13 @@ mk_status mk_pages_extract_ex(mk_session *s, const int *pages, int n, const char
 /* mk_render.c: PNG bytes from the BGRA bitmap of mk_render_list. Caller frees *png with mk_free(). */
 mk_status mk_png_from_bgra(mk_session *s, const unsigned char *bgra, int w, int h, float dpi, unsigned char **png, size_t *n);
 
-/* mk_save.c: step 4 on a file image. Returns MK_OK or MK_E_VERIFY_FAILED with s->err set. */
+/* mk_save.c: step 4 on a file image. Returns MK_OK or MK_E_VERIFY_FAILED with s->err set. 1.0.1: *faults takes the changed pages that have content errors (malloc'd, NULL when
+ * there are none, the caller frees it): whether they stop the save is for mk_faults_check to say. */
 mk_status mk_validate_image(mk_session *s, const unsigned char *img, size_t n, const char *password, int expect_pages,
-                            int check_all_pages, const unsigned char *changed, int nchanged, int changed_all);
+                            int check_all_pages, const unsigned char *changed, int nchanged, int changed_all, mk_page_fault **faults, int *nfaults);
 /* The same on a file that is read in place (img is NULL, path is the file): a saved copy above MK_MAX_FILE is never put in memory. */
 mk_status mk_validate_file(mk_session *s, const char *path_utf8, const char *password, int expect_pages,
-                           int check_all_pages, const unsigned char *changed, int nchanged, int changed_all);
+                           int check_all_pages, const unsigned char *changed, int nchanged, int changed_all, mk_page_fault **faults, int *nfaults);
 
 /* WP-2.8 (mk_cmd_recover.c): a digest of what a person can see of the document (page count, the pixels of every page at 50 %, the text of every page, the annotation
  * list) as 32 hex digits, and the first 60 characters of each page's text in `text` when it is not NULL. Two sessions with the same signature show the same document. */

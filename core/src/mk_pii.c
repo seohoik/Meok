@@ -637,7 +637,10 @@ static void np_outline(npc *c, pdf_obj *first)
     fz_context *ctx = c->ctx;
     pdf_obj *stack[32], *n = first, *kid, *next;
     int depth = 0, count = 0;
-    while (n && count++ < 50000) {
+    mk_objset met = { NULL, 0 };
+    fz_var(met);
+    fz_try(ctx) while (n && count++ < 50000) {
+        if (!mk_objset_new_obj(ctx, &met, n)) { n = depth > 0 ? pdf_dict_get(ctx, stack[--depth], PDF_NAME(Next)) : NULL; continue; }     /* 1.0.1: a chain that runs back into itself ends here */
         np_scan(c, n, np_text(c, pdf_dict_get(ctx, n, PDF_NAME(Title))), -1, MK_LOC_OUTLINE, "outline", "title");
         kid = pdf_dict_get(ctx, n, PDF_NAME(First));
         if (kid && depth < 31) { stack[depth++] = n; n = kid; continue; }
@@ -648,6 +651,8 @@ static void np_outline(npc *c, pdf_obj *first)
             n = stack[--depth];
         }
     }
+    fz_always(ctx) mk_objset_drop(ctx, &met);
+    fz_catch(ctx) fz_rethrow(ctx);
 }
 
 static void np_files(npc *c, pdf_obj *node, int depth, int *count)

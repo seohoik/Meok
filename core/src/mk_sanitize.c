@@ -341,26 +341,25 @@ static int title_hit(fz_context *ctx, const mk_san *z, pdf_obj *item)
 }
 
 /* Rebuilds one sibling chain without the bookmarks that carry a hit: their children take their place. The rest of the structure (/Parent, /Prev, /Next,
- * /First, /Last, /Count with the open or closed sign of each entry) is rewritten for what is left, as mk_pages.c does for pruned pages. */
-static void ol_prune(fz_context *ctx, mk_san *z, pdf_obj *parent, pdf_obj *first, int depth, chain *out)
+ * /First, /Last, /Count with the open or closed sign of each entry) is rewritten for what is left, as mk_pages.c does for pruned pages; an entry that was met before ends its chain. */
+static void ol_prune(fz_context *ctx, mk_san *z, pdf_obj *parent, pdf_obj *first, int depth, mk_objset *met, chain *out)
 {
     pdf_obj *item = pdf_keep_obj(ctx, first), *next = NULL;
-    int guard = 0;
     fz_var(item); fz_var(next);
     fz_try(ctx) {
-        while (item && guard++ < 200000) {
+        while (item && mk_objset_new_obj(ctx, met, item)) {
             int open = pdf_dict_get_int(ctx, item, PDF_NAME(Count)) > 0;
             pdf_obj *sub_first = pdf_dict_get(ctx, item, PDF_NAME(First));
             next = pdf_keep_obj(ctx, pdf_dict_get(ctx, item, PDF_NAME(Next)));
             if (title_hit(ctx, z, item)) {
                 z->bm_del++;
-                if (sub_first && depth < 40) ol_prune(ctx, z, parent, sub_first, depth + 1, out);
+                if (sub_first && depth < 40) ol_prune(ctx, z, parent, sub_first, depth + 1, met, out);
                 scrub_dict(ctx, item);
             } else {
                 chain sub = { NULL, NULL, 0 };
                 fz_var(sub);
                 fz_try(ctx) {
-                    if (sub_first && depth < 40) ol_prune(ctx, z, item, sub_first, depth + 1, &sub);
+                    if (sub_first && depth < 40) ol_prune(ctx, z, item, sub_first, depth + 1, met, &sub);
                     if (sub.first) {
                         pdf_dict_put(ctx, item, PDF_NAME(First), sub.first); pdf_dict_put(ctx, item, PDF_NAME(Last), sub.last);
                         pdf_dict_put_int(ctx, item, PDF_NAME(Count), open ? sub.vis : -sub.vis);
@@ -392,10 +391,14 @@ static void san_outline(fz_context *ctx, mk_san *z, pdf_document *doc)
     pdf_obj *root = pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root)), *ol = pdf_dict_get(ctx, root, PDF_NAME(Outlines)), *stack[32], *it;
     int depth = 0, count = 0, matched = 0, edit = o->bookmarks == MK_SAN_BM_KEEP, *idx = z->ix, m;
     char w[48];
+    mk_objset met = { NULL, 0 };
     if (!ol) return;
-    for (it = pdf_dict_get(ctx, ol, PDF_NAME(First)); it && count++ < 50000; ) {         /* one walk: count, JavaScript, the hits */
-        const char *title = tstr(ctx, pdf_dict_get(ctx, it, PDF_NAME(Title)));
+    fz_var(met);
+    fz_try(ctx) for (it = pdf_dict_get(ctx, ol, PDF_NAME(First)); it && count++ < 50000; ) {         /* one walk: count, JavaScript, the hits */
+        const char *title;
         pdf_obj *kid, *next;
+        if (!mk_objset_new_obj(ctx, &met, it)) { it = depth > 0 ? pdf_dict_get(ctx, stack[--depth], PDF_NAME(Next)) : NULL; continue; }     /* 1.0.1: a chain that runs back into itself ends here */
+        title = tstr(ctx, pdf_dict_get(ctx, it, PDF_NAME(Title)));
         z->bm_n++;
         js_scan(ctx, z, it);
         if (o->n_targets && (m = tmatch(z, mkw(w, "outline", "title"), -1, pdf_to_num(ctx, it), title, idx, z->nix)) > 0) {
@@ -415,16 +418,18 @@ static void san_outline(fz_context *ctx, mk_san *z, pdf_document *doc)
             it = stack[--depth];
         }
     }
+    fz_always(ctx) mk_objset_drop(ctx, &met);
+    fz_catch(ctx) fz_rethrow(ctx);
     if (o->bookmarks == MK_SAN_BM_ALL) { pdf_dict_del(ctx, root, PDF_NAME(Outlines)); z->bm_del = z->bm_n; }
     else if (o->bookmarks == MK_SAN_BM_HITS && matched > 0) {
         chain top = { NULL, NULL, 0 };
         fz_var(top);
         fz_try(ctx) {
-            ol_prune(ctx, z, ol, pdf_dict_get(ctx, ol, PDF_NAME(First)), 0, &top);
+            ol_prune(ctx, z, ol, pdf_dict_get(ctx, ol, PDF_NAME(First)), 0, &met, &top);
             if (top.first) { pdf_dict_put(ctx, ol, PDF_NAME(First), top.first); pdf_dict_put(ctx, ol, PDF_NAME(Last), top.last); pdf_dict_put_int(ctx, ol, PDF_NAME(Count), top.vis); }
             else pdf_dict_del(ctx, root, PDF_NAME(Outlines));
         }
-        fz_always(ctx) { pdf_drop_obj(ctx, top.first); pdf_drop_obj(ctx, top.last); }
+        fz_always(ctx) { pdf_drop_obj(ctx, top.first); pdf_drop_obj(ctx, top.last); mk_objset_drop(ctx, &met); }
         fz_catch(ctx) fz_rethrow(ctx);
     }
 }

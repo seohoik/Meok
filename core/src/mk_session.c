@@ -184,6 +184,7 @@ static void free_session(mk_session *s)
     mk_ocr_cache_free(s);
     if (s->ctx) {
         mk_pages_free_sources(s);
+        mk_origin_clear(s, 0);
         fz_drop_document(s->ctx, s->doc);
         fz_drop_context(s->ctx);
     }
@@ -368,6 +369,7 @@ static mk_status reload_common(mk_session *s, unsigned char *img, size_t n, int 
     if (s->changed) memset(s->changed, 0, (size_t)s->changed_cap);
     s->changed_all = 0;
     s->needs_subset = 0;
+    mk_origin_clear(s, 0);
     free(s->rec);                                    /* WP-2.8: a session reloaded from saved bytes starts over: the recovery bookkeeping (base hash, "recovered, unsaved") goes */
     s->rec = NULL;
     s->signed_known = 0;                             /* WP-2.9 (C14): counted again before the next change */
