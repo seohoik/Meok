@@ -1795,6 +1795,16 @@ int org_blocks_open(const wchar_t *path)
     return 1;
 }
 
+/* 1.0.1: the save wrote every change so far, also what a redaction removed: the pages are drawn again, and [Save] of this window means the new file, not the original. */
+void org_path_changed(const wchar_t *path)
+{
+    if (!og.open || !path) return;
+    _snwprintf(og.path, 1040, L"%ls", path);
+    th_clear();
+    request_thumbs();
+    InvalidateRect(og.view, NULL, FALSE);
+}
+
 int org_confirm_exit(void)
 {
     if (!og.open || !is_dirty() || og.warned) return 1;

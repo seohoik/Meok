@@ -417,6 +417,7 @@ int         org_is_open(void);
 int         org_dirty(void);                            /* the plan differs from the document: not saved */
 int         org_blocks_open(const wchar_t *path);       /* 1 (with a notice) when opening `path` would throw away unsaved changes */
 int         org_confirm_exit(void);                     /* the frame is closing: 1 when it may (nothing unsaved, or the second try) */
+void        org_path_changed(const wchar_t *path);        /* the document was saved under another name while the window is open: its Save goes there (1.0.1) */
 void        org_doc_opened(int pages, const wchar_t *path);   /* the frame opened a document: re-base the organiser (after its own save) or close it */
 void        org_page_command(int cmd, int page0);       /* the thumbnail menu and the 쪽 menu: delete, turn, blank, insert; open the organiser with the action done */
 void        org_save_page(int page0);                   /* 이 쪽만 따로 저장…: a one-page copy through mk_pages_extract */
@@ -432,6 +433,7 @@ unsigned    st_vk(const char *name, int *mods);                                 
 void        st_pump(double ms);                                                   /* dispatch the messages that are waiting (ms = 0: once, without waiting) */
 void        st_shot(HWND h, const char *name);                                    /* the window and its children into <name>.png in the out folder */
 void        st_resolve(const char *name, wchar_t *dst, size_t n);                 /* script path: "@out/x" is in the out folder, else relative to --base */
+void        frame_saved_as(const wchar_t *path, int page1);                       /* the document was saved under this name: the window follows it, always (1.0.1) */
 void        frame_reopen(const wchar_t *path, int page1);                         /* open this file (a saved copy) and go to the page */
 void        frame_recover_open(void);                                            /* WP-2.8: open the document of this window again, from its recovery file */
 void        st_wait_for(int (*pred)(void), double ms, const char *what);          /* WP-2.8: the script waits until pred() is true (fails after ms) */

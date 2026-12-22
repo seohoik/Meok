@@ -901,6 +901,33 @@ void frame_reopen(const wchar_t *path, int page1)
     frame_open_file_page(p, page1);                              /* the page asked for wins over the history restore (WP-1.15) */
 }
 
+/* 1.0.1: the document of this window was saved under another name, and the session goes on from that file. The window's own path changes first, whatever happens next: Ctrl+S, the
+ * organiser and the recovery copy all go by it, and a window that kept the old name would write the saved copy over the original. Then the file is opened as usual; where that has to
+ * wait (page changes that nobody has saved yet, the file is open in another window, the person keeps an edit) the window goes on with the session it has, under the new name. */
+void frame_saved_as(const wchar_t *path, int page1)
+{
+    wchar_t p[1040];
+    unsigned was = fr.serial;
+    int elsewhere;
+    _snwprintf(p, 1040, L"%ls", path);
+    p[1039] = 0;
+    frame_view_flush();                                          /* the last page and zoom of the name that goes */
+    rec_doc_gone();
+    _snwprintf(fr.path, 1040, L"%ls", p);
+    org_path_changed(p);
+    elsewhere = inst_acquire(p, page1);
+    if (!elsewhere && !(org_is_open() && org_dirty())) {
+        frame_open_file_ex(p, page1, fr.private_doc);
+        if (fr.serial != was) return;
+    }
+    hist_path_utf8(fr.path, fr.hpath, sizeof fr.hpath);
+    if (!fr.private_doc && hist_enabled()) { hist_touch(fr.hpath); hist_session_set(fr.hpath, page1); }
+    set_title(fr.path);
+    rec_doc_opened(fr.path, fr.private_doc, 0);
+    if (elsewhere) frame_notice(ui_w(US_HOME_ALREADY));
+    frame_status_changed();
+}
+
 static void on_docinfo(dt_docinfo *d)                                             /* WP-2.7: the notices of one opening: signed (C27), substituted fonts (C37) */
 {
     if (d->doc == fr.serial && canvas_state() == 2) {

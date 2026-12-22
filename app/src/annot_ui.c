@@ -390,7 +390,7 @@ void annot_on_result(void *p)
     canvas_invalidate();
     if (r->ok && r->op == AJ_SAVE && r->path[0]) {                  /* WP-1.20, Save As: the session now continues from the new file; the window follows it (nothing is unsaved: no question) */
         wchar_t *w = app_utf8_to_w(r->path);
-        if (w && _wcsicmp(w, frame_path())) { int pg = canvas_page(); items_free(r->items, r->n); free(r); frame_reopen(w, pg); free(w); return; }
+        if (w && _wcsicmp(w, frame_path())) { int pg = canvas_page(); items_free(r->items, r->n); free(r); frame_saved_as(w, pg); free(w); return; }
         free(w);
     }
     items_free(r->items, r->n);
