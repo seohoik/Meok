@@ -597,7 +597,7 @@ mk_status   mk_page_label(mk_session *s, int page, char *buf, int cap);
  * FONT_LOADER_UNAVAILABLE with nothing changed. `san` (mk_redact_apply) or mk_redact_opts.san (mk_redact_apply_ex) runs the sanitise step of WP-1.7 inside the same operation, after the clean-up; *plan_out is filled as the WP-1.8 block says.
  * mk_redact_apply_ex writes one JSON object into `result` (caller-initialised; may be NULL): marks, pages (1-based), passes, annots_created,
  * removed {annotations, widgets, links, items}, images [{object, blanked_pages, other_pages}] (V6 data: other pages that still draw the image),
- * rasterised, cleanup {...} and warnings (SCANNED_PAGE, TEXT_UNRELIABLE, IMAGE_SHARED, EXISTING_REDACT_ANNOTS).
+ * rasterised, cleanup {...} and warnings (SCANNED_PAGE, TEXT_UNRELIABLE, IMAGE_SHARED, FORM_VALUE_SHARED, EXISTING_REDACT_ANNOTS).
  * mk_redact_snap: out[0] is the rectangle, out[1..] the quads of the touched characters; MK_E_ARG SNAP_OVERFLOW when max is too small. */
 enum { MK_VEC_COVERED = 0, MK_VEC_TOUCHED = 1 };
 typedef struct {
@@ -634,7 +634,7 @@ typedef struct {
  * link to it. The report lists every target with the number of items it was applied to; a target that matched nothing is NONPAGE_TARGET_NOT_FOUND.
  *
  * REPORT (JSON object): profile-independent. "items": [{id, status "removed"|"kept"|"not_present", count (present before), removed}], ids info, xmp,
- * annotation_authors, comments, attachments, javascript, bookmarks, form_fields, hidden_layers, thumbnails, structure_tree, private_data, revisions;
+ * annotation_authors, comments, attachments, javascript, bookmarks, form_fields, hidden_layers, thumbnails, structure_tree, private_data, form_values_unshown (1.0.1), revisions;
  * "info_remaining" (the Info keys that stay), "targets" {given, applied, not_found, list[{where, page (1-based, -1), expect_gone, items, action}]},
  * "warnings". expect_gone is the hit's normalized string (else its text): the verifier's V3 input (5.6). */
 enum { MK_SAN_NONE = 0, MK_SAN_SHARE, MK_SAN_FULL, MK_SAN_HITS };

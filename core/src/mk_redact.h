@@ -61,6 +61,17 @@ void rd_spans_free(fz_context *ctx, rd_spans *sp);
  * pre may be NULL (then only empty spans are stripped). Returns the number of keys removed. May throw. */
 int  rd_strip_actualtext(fz_context *ctx, pdf_document *doc, pdf_page *page, const rd_spans *pre);
 
+/* ------------------------------------------------------------------ form values and removed annotations (mk_redact_form.c, 1.0.1; the rules are in the file header)
+ * rd_forms_before: what the pages show now; free with rd_forms_free. rd_forms_lost, after the marks were applied: a field that lost a widget loses its value too, unless a widget that
+ * can be seen still shows it (then `shared` is called with that page), and every annotation that left the pages is emptied. Returns the number of values that went.
+ * rd_forms_unshown: the fields with a value that no page shows, and the XFA copy; apply = 0 only counts (the verifier). May throw; inside a journal operation when changing. */
+typedef struct rd_forms rd_forms;
+typedef void (rd_page_fn)(fz_context *ctx, void *arg, int page);
+rd_forms *rd_forms_before(fz_context *ctx, pdf_document *doc);
+int       rd_forms_lost(fz_context *ctx, mk_session *s, const rd_forms *before, rd_page_fn *shared, void *arg);
+void      rd_forms_unshown(fz_context *ctx, pdf_document *doc, int apply, int *fields, int *xfa);
+void      rd_forms_free(fz_context *ctx, rd_forms *f);
+
 /* ------------------------------------------------------------------ text only (mk_redact.c, WP-1.11, design 5.7.2 step 5)
  * Removes the glyphs under `nq` quads (page space, as marks) from ONE page, inside the caller's journal operation, and nothing else: no black box, no
  * image or line art, and every annotation, widget and link of the page is set aside for the call and put back (a text edit must not delete the link
@@ -73,9 +84,9 @@ typedef void (mk_removed_text_fn)(fz_context *ctx, void *opaque, pdf_document *d
 void mk_redact_text_only(fz_context *ctx, mk_session *s, int pageno, const mk_quad *q, int nq, mk_text_removal *out, mk_removed_text_fn *hook, void *hook_opaque);
 
 /* ------------------------------------------------------------------ the clean-up of 5.4.4 and the sanitise step (mk_redact.c, mk_sanitize.c; WP-1.7)
- * mk_redact_cleanup is the one implementation of the mandatory clean-up: thumbnails, structure tree and mark info, private application data. The redaction
+ * mk_redact_cleanup is the one implementation of the mandatory clean-up: thumbnails, structure tree and mark info, private application data, form values that no page shows. The redaction
  * runs it on every save; a sanitise run reuses it (nothing is duplicated). apply = 0 only counts. May throw; call inside a journal operation when applying. */
-typedef struct { int thumbs, struct_tree, mark_info, piece_cat, piece_pages, page_meta, last_mod, struct_parents, xobj_meta; } mk_cleanup;     /* xobj_meta: /Metadata and /PieceInfo of image and form XObjects (WP-2.2) */
+typedef struct { int thumbs, struct_tree, mark_info, piece_cat, piece_pages, page_meta, last_mod, struct_parents, xobj_meta, form_values, xfa; } mk_cleanup;     /* xobj_meta: /Metadata and /PieceInfo of image and form XObjects (WP-2.2); form_values, xfa: 1.0.1 */
 void mk_redact_cleanup(fz_context *ctx, pdf_document *doc, mk_cleanup *c, int apply);
 
 /* One sanitise run (mk_sanitize.c). mk_san_new copies nothing: opts and its targets must outlive the run. mk_san_run does the work inside the caller's

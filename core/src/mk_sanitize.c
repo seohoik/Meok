@@ -699,6 +699,7 @@ void mk_san_report(mk_json_out *j, const mk_san *z)
     item(j, "structure_tree", p->struct_tree + p->mark_info + w->struct_tree + w->mark_info, p->struct_tree + p->mark_info + (ck ? w->struct_tree + w->mark_info : 0), 0, NULL);
     item(j, "private_data", p->piece_cat + p->piece_pages + p->page_meta + p->last_mod + w->piece_cat + w->piece_pages + w->page_meta + w->last_mod,
          p->piece_cat + p->piece_pages + p->page_meta + p->last_mod + (ck ? w->piece_cat + w->piece_pages + w->page_meta + w->last_mod : 0), 0, NULL);
+    item(j, "form_values_unshown", p->form_values + p->xfa + w->form_values + w->xfa, p->form_values + p->xfa + (ck ? w->form_values + w->xfa : 0), 0, NULL);      /* 1.0.1 */
     item(j, "revisions", z->rev_n > 1 ? z->rev_n - 1 : 0, z->rev_n > 1 ? z->rev_n - 1 : 0, 0, NULL);        /* dropped by the full rewrite of every save (4.6) */
     mk_json_end_array(j);
     mk_json_key(j, "info_remaining");

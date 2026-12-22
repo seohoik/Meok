@@ -225,6 +225,8 @@ typedef struct {
     ints raster;
     rd_shared *sh; int nsh;
     mk_cleanup cu;
+    ints form_pages;                                                      /* 1.0.1: pages that still show the value of a field that lost a widget to a mark */
+    int form_values;                                                      /* form values that went with the marked widgets */
     mk_san *san;                                  /* WP-1.7: the sanitise step that runs after the clean-up, or NULL */
     const mk_redact_opts *opt;                    /* WP-2.2: the caller's options (the sweep reads the targets, the confirmed strings and the plan from them) */
     mk_sweep_stats sweep;
@@ -245,6 +247,7 @@ static void free_state(rd_state *st)
     free(st->seg);
     free(st->pages.v);
     free(st->raster.v);
+    free(st->form_pages.v);
     for (i = 0; i < st->nsh; i++) { free(st->sh[i].blanked.v); free(st->sh[i].other.v); }
     free(st->sh);
 }
@@ -743,6 +746,7 @@ void mk_redact_cleanup(fz_context *ctx, pdf_document *doc, mk_cleanup *c, int ap
     c->struct_tree = cleanup_key(ctx, root, "StructTreeRoot", apply);
     c->mark_info = cleanup_key(ctx, root, "MarkInfo", apply);
     c->piece_cat = cleanup_key(ctx, root, "PieceInfo", apply);
+    rd_forms_unshown(ctx, doc, apply, &c->form_values, &c->xfa);
     for (i = 0; i < n; i++) {
         pdf_obj *po = pdf_lookup_page_obj(ctx, doc, i);
         c->thumbs += cleanup_key(ctx, po, "Thumb", apply);
@@ -807,14 +811,26 @@ static void reencode_non_flate_streams(fz_context *ctx, pdf_document *doc)
     }
 }
 
+static void form_shared(fz_context *ctx, void *arg, int page)
+{
+    ints *a = &((rd_state *)arg)->form_pages;
+    int n = a->n, i;
+    ints_add(a, page);
+    if (a->n > n) return;
+    for (i = 0; i < n; i++) if (a->v[i] == page) return;
+    fz_throw(ctx, FZ_ERROR_SYSTEM, "out of memory");
+}
+
 static void rd_op(fz_context *ctx, mk_session *s, void *arg)
 {
     rd_state *st = (rd_state *)arg;
+    rd_forms *forms = NULL;
     pdf_document *doc = s->pdf;
     rd_scan *before = NULL, *after = NULL;
     int pi, i, k, np;
-    fz_var(before); fz_var(after);
+    fz_var(before); fz_var(after); fz_var(forms);
     fz_try(ctx) {
+        forms = rd_forms_before(ctx, doc);
         before = rd_scan_new(ctx, doc, 1, 1);
         /* 1. what the marked pages show now: fonts with a ToUnicode map, and the images under the marks */
         for (pi = 0, i = 0; pi < st->pages.n; pi++) {
@@ -854,10 +870,11 @@ static void rd_op(fz_context *ctx, mk_session *s, void *arg)
             else redact_page(ctx, s, st, pageno, first, last);
             mk_mark_changed(s, pageno);
         }
+        st->form_values = rd_forms_lost(ctx, s, forms, form_shared, st);
         /* 3. the clean-up that every redaction needs */
         mk_redact_cleanup(ctx, doc, &st->cu, 1);
         reencode_non_flate_streams(ctx, doc);
-        if (st->san) mk_san_run(ctx, s, st->san, &st->cu, st->del_annots + st->del_widgets + st->del_links);                  /* 5: the optional sanitise profile, in the same operation (5.4) */
+        if (st->san) mk_san_run(ctx, s, st->san, &st->cu, st->del_annots + st->del_widgets + st->del_links + st->form_values);                  /* 5: the optional sanitise profile, in the same operation (5.4) */
         /* 3b. the sweep (WP-2.2): every confirmed string in every object that is not a content stream, one place, whatever the sanitise profile */
         {
             mk_sweep_list l;
@@ -892,6 +909,7 @@ static void rd_op(fz_context *ctx, mk_session *s, void *arg)
     fz_always(ctx) {
         rd_scan_free(ctx, before);
         rd_scan_free(ctx, after);
+        rd_forms_free(ctx, forms);
     }
     fz_catch(ctx)
         fz_rethrow(ctx);
@@ -913,6 +931,13 @@ static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(co
 static void append_warnings(mk_json_out *w, const rd_state *st)
 {
     int i;
+    if (st->form_pages.n > 0) {
+        mk_json_begin_object(w);
+        mk_json_kstr(w, "code", "FORM_VALUE_SHARED");
+        write_ints(w, "pages", &st->form_pages);
+        mk_json_kstr(w, "message", "A form field under a mark is also shown on these pages, so its value stays in the file. Mark those places too.");
+        mk_json_end_object(w);
+    }
     for (i = 0; i < st->nsh; i++) {
         if (st->sh[i].other.n == 0) continue;
         mk_json_begin_object(w);
@@ -969,6 +994,7 @@ static void write_result(mk_json_out *j, rd_state *st, const char *warn_json)
     mk_json_kint(j, "annotations", st->del_annots);
     mk_json_kint(j, "widgets", st->del_widgets);
     mk_json_kint(j, "links", st->del_links);
+    mk_json_kint(j, "form_values", st->form_values);
     mk_json_key(j, "items");
     mk_json_begin_array(j);
     for (i = 0; i < st->nrem; i++) { mk_json_begin_object(j); mk_json_kint(j, "page", st->removed[i].page + 1); mk_json_kstr(j, "subtype", st->removed[i].subtype); mk_json_end_object(j); }
@@ -998,6 +1024,8 @@ static void write_result(mk_json_out *j, rd_state *st, const char *warn_json)
     mk_json_kint(j, "last_modified", st->cu.last_mod);
     mk_json_kint(j, "struct_parents", st->cu.struct_parents);
     mk_json_kint(j, "xobject_private", st->cu.xobj_meta);
+    mk_json_kint(j, "form_values_unshown", st->cu.form_values);
+    mk_json_kbool(j, "xfa", st->cu.xfa);
     mk_json_kint(j, "actualtext_keys", st->actual_keys);
     mk_json_kint(j, "tounicode_fonts", st->fonts_trimmed);
     mk_json_kint(j, "tounicode_entries_removed", st->entries_removed);
@@ -1068,6 +1096,7 @@ mk_status mk_redact_apply_ex(mk_session *s, const mk_mark *marks, int n, const m
         if (o && o->plan_out) ms = build_plan(s, &st, o->san, o->plan_out);
     }
     if (ms == MK_OK) {
+        if (st.form_pages.n > 1) qsort(st.form_pages.v, (size_t)st.form_pages.n, sizeof(int), cmp_int);
         append_warnings(&warn, &st);
         mk_json_end_array(&warn);
         if (result) write_result(result, &st, mk_json_cstr(&warn));

@@ -78,6 +78,7 @@ static const ErrRow k_err[] = {
     {"SCANNED_PAGE", L"%ls쪽은 스캔 이미지입니다. 글자를 자동으로 찾을 수 없으니 영역을 직접 지정하세요.", L"Page %ls is a scan. Text cannot be found automatically, so mark areas by hand."},
     {"TEXT_UNRELIABLE", L"%ls쪽은 글자 정보가 깨져 있어 자동 탐지를 믿을 수 없습니다. 영역을 직접 지정하거나 쪽 전체를 이미지로 가리세요.", L"Text on page %ls is broken, so automatic detection cannot be trusted. Mark areas by hand or redact the page as an image."},
     {"IMAGE_SHARED", L"같은 그림이 다른 쪽(%ls)에도 쓰여 그 쪽에는 원래 그림이 남아 있습니다. 그 쪽에도 영역을 표시하세요.", L"The same picture is used on other pages (%ls) and keeps its pixels there. Mark those places too."},
+    {"FORM_VALUE_SHARED", L"가린 양식 칸의 값이 다른 쪽(%ls)에도 보여 파일에 그대로 남아 있습니다. 그 쪽에도 영역을 표시하세요.", L"A form field you covered is also shown on other pages (%ls), so its value stays in the file. Mark those places too."},
     {"NONPAGE_NOT_APPLIED", L"선택한 쪽 밖 항목 %ls개를 문서에서 지우지 못했습니다(주석·책갈피·문서 정보 등). 다시 찾은 뒤 적용하세요.", L"%ls selected items outside the pages (comments, bookmarks, properties) were not removed. Find again, then apply."},
     /* editing original text (WP-1.11 codes; shown by the text-edit screen, WP-1.17). Added by the lead at the WP-1.20 merge. */
     {"EDIT_INVISIBLE", L"스캔 문서의 글자는 그림이라 고칠 수 없습니다. 글상자 주석으로 내용을 덧붙이세요.", L"Text in a scanned page is a picture and cannot be edited. Add a text box comment instead."},

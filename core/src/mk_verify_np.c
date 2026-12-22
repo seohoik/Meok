@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "mk_redact.h"
 #include "mk_text.h"
 #include "mk_verify_int.h"
 
@@ -457,7 +458,7 @@ void vk_cleanup(vctx *v)
     fz_context *ctx = vk_session(v)->ctx;
     pdf_document *doc = vk_session(v)->pdf;
     pdf_obj *root;
-    int np, i, th = 0, sp = 0, pi = 0, md = 0;
+    int np, i, th = 0, sp = 0, pi = 0, md = 0, fv = 0, xfa = 0;
     if (!doc) return;
     fz_try(ctx) {
         root = pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root));
@@ -473,6 +474,9 @@ void vk_cleanup(vctx *v)
             if (pdf_dict_get(ctx, po, PDF_NAME(PieceInfo))) pi++;
             if (pdf_dict_get(ctx, po, PDF_NAME(Metadata)) || pdf_dict_gets(ctx, po, "LastModified")) md++;
         }
+        rd_forms_unshown(ctx, doc, 0, &fv, &xfa);                                                   /* 1.0.1: a value whose widget is gone is on no page, so no check of what the pages show can see it */
+        if (fv) vk_add(v, V7, SEV_FAIL, -1, 0, -1, 0, "form fields", "a form field that no page shows still has its value", "화면에 보이지 않는 양식 값이 남아 있습니다.");
+        if (xfa) vk_add(v, V7, SEV_FAIL, -1, 0, -1, 0, "XFA form data", "the XFA copy of the form values is still in the file", "XFA 양식 데이터가 남아 있습니다.");
         if (th) vk_add(v, V7, SEV_FAIL, -1, 0, -1, 0, "page thumbnails", "page thumbnails (/Thumb) are still in the file", "쪽 미리보기 그림이 남아 있습니다.");
         if (sp) vk_add(v, V7, SEV_FAIL, -1, 0, -1, 0, "structure tree", "pages still carry /StructParents", "구조 정보(태그)가 남아 있습니다.");
         if (pi || md) vk_add(v, V7, SEV_FAIL, -1, 0, -1, 0, "private data", "pages still carry /PieceInfo, /Metadata or /LastModified", "응용 프로그램 전용 정보가 남아 있습니다.");
