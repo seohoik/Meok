@@ -54,6 +54,12 @@ typedef struct {
  * ("주민등록번호 900101-1234568") does not label the row below. The longest label wins: a label inside a longer one is dropped. */
 void mk_pii_context(const mk_pii_stream *st, int pos, const mk_pii_label *tab, mk_pii_ctx *out);
 
+/* 1.0.1: the classes of the labels that the number at pos can belong to, and per class the label (NULL: none). A label belongs to the first number after it: one with a digit between
+ * itself and pos has its number already. The labels of the same row come first, at most one cell gap away; without any, those of the previous row: where both rows have the same number of
+ * cells the label of the same column, else every label when the number is the first of its row. mk_pii_context answers "is there such a label nearby", which may only make a finding stronger;
+ * a label that makes one weaker, or turns it into something else, has to own it. */
+unsigned mk_pii_owner(const mk_pii_stream *st, int pos, const mk_pii_label *tab, const char *label[4]);
+
 /* ---- the matchers (mk_pii_rrn.c, mk_pii_phone.c): append to *out, return the number appended ---- */
 int  mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *out);
 int  mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *out);

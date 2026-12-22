@@ -3,13 +3,15 @@
  * A hand-written scanner over the normalised stream (no regular expression, no backtracking: every candidate starts at the first
  * digit of a digit run and is parsed in a bounded number of steps, so a page costs one pass over its stream).
  *
- *   shape       D6 SEP D7 with SEP := "-" | " - " | " " | LB | "-" LB | LB "-" | (nothing); letter-spaced digits (one space between
- *               every digit) are the same shape.
+ *   shape       D6 SEP D7 with SEP := WS? "-" WS? | WS? ODD WS? | " " | LB | (nothing), WS := " " | LB | GAP (one LB at most), ODD := one of
+ *               . / _ ~ = (1.0.1; a middle dot is a full stop in the stream); letter-spaced digits (one space between every digit) are the
+ *               same shape, and a hyphen may join a spaced and a plain group.
  *   boundaries  a digit before or after the number discards the candidate; a hyphen-and-digit before or after keeps it as Low with the
- *               tag "긴 번호의 일부".
+ *               tag "긴 번호의 일부" (the same for the full stop of "1.900101.1234568").
  *   validation  a date that does not exist discards it; the checksum only raises confidence (numbers issued from October 2020 have a
  *               random tail), and a foreigner's number passes by the plain check digit or by (check + 2) mod 10.
- *   context     labels in the same row before the match, or an unbound label in the previous row (mk_pii_context).
+ *   context     labels in the same row before the match, or an unbound label in the previous row (mk_pii_context). A label that speaks
+ *               against a 주민등록번호 (a company's number, a serial number) counts only for the number it belongs to (mk_pii_owner, 1.0.1).
  *   masked      YYMMDD-G followed by six mask characters is reported as rrn_masked, unchecked. */
 #include <string.h>
 
@@ -45,6 +47,14 @@ int mk_rrn_check_ok(const char *d13, int foreigner)
     return foreigner && d13[12] - '0' == (c + 2) % 10;
 }
 
+/* The check digit of a 법인등록번호: weights 1, 2, 1, 2 ... over the first twelve digits. Evidence only, never proof: the registration rule was amended in November 2024 and newer numbers may not carry one. */
+static int corp_check_ok(const char *d13)
+{
+    int s = 0, i;
+    for (i = 0; i < 12; i++) s += (i & 1 ? 2 : 1) * (d13[i] - '0');
+    return d13[12] - '0' == (10 - s % 10) % 10;
+}
+
 int mk_rrn_date_ok(int mm, int dd)
 {
     static const int dim[13] = { 0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
@@ -61,35 +71,56 @@ int mk_rrn_implausible(int century, int yy, int mm, int dd, int ty, int tm, int 
 
 /* ====================================================================== the scanner */
 
-enum { SEP_NONE, SEP_HYPHEN, SEP_SPACE, SEP_LB };
-typedef struct { int dp[13]; int begin, end, spaced, sep, masked, chain_before, chain_after; } rcand;
+enum { SEP_NONE, SEP_HYPHEN, SEP_SPACE, SEP_LB, SEP_ODD };
+typedef struct { int dp[13]; int begin, end, sep, masked, chain_before, chain_after; } rcand;
 
 static int is_mask(uint32_t c) { return c == '*' || c == 'x' || c == 'X' || c == 0x25CF || c == 0x25CB || c == '#' || c == 0x25A0; }
+
+static int is_odd_sep(uint32_t c) { return c == '.' || c == '/' || c == '_' || c == '~' || c == '='; }
+
+/* What stands between the two groups at stream position p: its kind, and *q the position after it. A cell gap is white space only beside a mark: two cells of a table are two values. */
+static int separator(const mk_pii_stream *st, int p, int *q)
+{
+    int i = p, k, lb = 0, gap = 0, kind = SEP_NONE;
+    for (k = 0; k < 3; k++, i++) {                                                 /* white space, a mark, white space: each at most once */
+        uint32_t c = AT(i);
+        if (k == 1) {
+            if (c == '-') kind = SEP_HYPHEN; else if (is_odd_sep(c)) kind = SEP_ODD; else break;
+        } else if (c == MK_TOK_LB) { if (lb++) return -1; }
+        else if (c == MK_TOK_GAP) gap = 1;
+        else if (c != ' ') i--;                                                    /* none here */
+    }
+    if (kind == SEP_NONE) { if (gap) return -1; if (i > p) kind = lb ? SEP_LB : SEP_SPACE; }
+    *q = i;
+    return kind;
+}
+
+/* n digits from stream position p, one space between them when spaced, into dp. The position after the last, or -1. */
+static int digits(const mk_pii_stream *st, int p, int n, int spaced, int *dp)
+{
+    int k;
+    for (k = 0; k < n; k++) {
+        if (!ISD(AT(p))) return -1;
+        dp[k] = p++;
+        if (spaced && k < n - 1) { if (AT(p) != ' ') return -1; p++; }
+    }
+    return p;
+}
 
 /* Parses the candidate that starts at stream position i (a digit, not preceded by one). 0 if the shape does not fit. */
 static int parse(const mk_pii_stream *st, int i, rcand *r)
 {
-    int p = i, q, k;
+    int p, q = 0, k, front, back;                                                  /* front, back: that group is letter-spaced */
     uint32_t c;
     memset(r, 0, sizeof *r);
-    r->spaced = ISD(AT(i)) && AT(i + 1) == ' ' && ISD(AT(i + 2));
-    for (k = 0; k < 6; k++) {
-        if (!ISD(AT(p))) return 0;
-        r->dp[k] = p++;
-        if (r->spaced && k < 5) { if (AT(p) != ' ') return 0; p++; }
-    }
-    c = AT(p);
-    q = p;
-    if (r->spaced && (c == '-' || c == MK_TOK_LB)) return 0;                       /* letter-spaced numbers use " " or " - " */
-    if (c == '-') { r->sep = SEP_HYPHEN; q = AT(p + 1) == MK_TOK_LB ? p + 2 : p + 1; }
-    else if (c == ' ') {
-        if (AT(p + 1) == '-' && AT(p + 2) == ' ') { r->sep = SEP_HYPHEN; q = p + 3; }
-        else { r->sep = SEP_SPACE; q = p + 1; }
-    } else if (c == MK_TOK_LB) {
-        if (AT(p + 1) == '-') { r->sep = SEP_HYPHEN; q = p + 2; } else { r->sep = SEP_LB; q = p + 1; }
-    } else if (r->spaced) return 0;
+    front = ISD(AT(i)) && AT(i + 1) == ' ' && ISD(AT(i + 2));
+    if ((p = digits(st, i, 6, front, r->dp)) < 0) return 0;
+    if ((k = separator(st, p, &q)) < 0) return 0;
+    r->sep = k;
     if (!ISD(AT(q))) return 0;
-    if (!r->spaced) {                                                              /* already masked: G and six mask characters */
+    back = AT(q + 1) == ' ' && ISD(AT(q + 2));
+    if (r->sep != SEP_HYPHEN && (front != back || (front && r->sep != SEP_SPACE))) return 0;      /* only a hyphen joins a spaced and a plain group; without one a spaced number is spaced throughout */
+    if (!front) {                                                                  /* already masked: G and six mask characters */
         int m = 1;
         for (k = 1; k <= 6; k++) if (!is_mask(AT(q + k))) { m = 0; break; }
         r->masked = m;
@@ -99,20 +130,16 @@ static int parse(const mk_pii_stream *st, int i, rcand *r)
         r->end = q + 7;
         if (is_mask(AT(r->end)) || ISD(AT(r->end))) return 0;
     } else {
-        p = q;
-        for (k = 6; k < 13; k++) {
-            if (!ISD(AT(p))) return 0;
-            r->dp[k] = p++;
-            if (r->spaced && k < 12) { if (AT(p) != ' ') return 0; p++; }
-        }
+        if ((p = digits(st, q, 7, back, r->dp + 6)) < 0) return 0;
         r->end = p;
         if (ISD(AT(p))) return 0;
-        if (r->spaced && AT(p) == ' ' && ISD(AT(p + 1))) return 0;                 /* part of a longer letter-spaced chain */
+        if (back && AT(p) == ' ' && ISD(AT(p + 1))) return 0;                      /* part of a longer letter-spaced chain */
     }
     c = i > 0 ? AT(i - 1) : 0;
-    if (r->spaced && c == ' ' && ISD(AT(i - 2))) return 0;
-    r->chain_before = c == '-' && ISD(AT(i - 2));
-    r->chain_after = AT(r->end) == '-' && ISD(AT(r->end + 1));
+    if (front && c == ' ' && ISD(AT(i - 2))) return 0;
+    r->chain_before = (c == '-' || (r->sep == SEP_ODD && is_odd_sep(c))) && ISD(AT(i - 2));
+    c = AT(r->end);
+    r->chain_after = (c == '-' || (r->sep == SEP_ODD && is_odd_sep(c))) && ISD(AT(r->end + 1));
     r->begin = i;
     return 1;
 }
@@ -129,14 +156,28 @@ int mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *o
         mk_pii_ctx cx;
         mk_pii_m *m;
         char d[14];
-        int k, yy, mm, dd, g, century, pass, ctx, sep, lvl, corp, foreign;
+        const char *own[4];
+        unsigned owner;
+        int k, yy, mm, dd, g, century, pass, ctx, sep, lvl, corp = 0, foreign, old;
         if (!ISD(st->cp[i]) || (i > 0 && ISD(st->cp[i - 1])) || !parse(st, i, &r)) continue;
         for (k = 0; k < (r.masked ? 7 : 13); k++) d[k] = (char)st->cp[r.dp[k]];
         d[k] = '\0';
         yy = (d[0] - '0') * 10 + (d[1] - '0'); mm = (d[2] - '0') * 10 + (d[3] - '0'); dd = (d[4] - '0') * 10 + (d[5] - '0');
         g = d[6] - '0';
+        foreign = g >= 5 && g <= 8;
+        century = (g == 1 || g == 2 || g == 5 || g == 6) ? 1900 : (g == 3 || g == 4 || g == 7 || g == 8) ? 2000 : 1800;
         mk_pii_context(st, i, k_labels, &cx);
-        corp = !r.masked && (cx.classes & L_CORP) != 0;
+        owner = mk_pii_owner(st, i, k_labels, own);
+        pass = !r.masked && mk_rrn_check_ok(d, foreign);
+        ctx = (cx.classes & L_CTX) != 0;
+        old = mk_rrn_implausible(century, yy, mm, dd, cfg->year, cfg->month, cfg->day);
+        if (!r.masked && (cx.classes & L_CORP)) {                                  /* a company's number? One of a Seoul stock company begins with 110111, which is also a date, so the label decides and not the shape */
+            int co = corp_check_ok(d);
+            if (!(owner & L_CORP)) corp = !ctx && co && (!pass || old);            /* the label has its number already: only a second one that has a company's check digit */
+            else if (!mk_rrn_date_ok(mm, dd)) corp = 1;
+            else if (owner & L_CTX) corp = co && old;                              /* "주민등록번호(법인등록번호)": a person's, unless nobody can have it */
+            else corp = !(pass && !old && !co);                                    /* at a company's label: a person's only when everything in it says so */
+        }
         if (!corp && !mk_rrn_date_ok(mm, dd)) continue;                            /* a date that does not exist: not a number of this kind */
         if (!(m = mk_pii_ml_add(out))) return found;
         found++;
@@ -144,7 +185,7 @@ int mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *o
         memcpy(m->norm, d, (size_t)k + 1);
         if (r.chain_before || r.chain_after) m->tags |= MK_TAG_LONG_CHAIN;
         if (corp) {                                                                /* design 5.3.1 counter-context: reclassified, never checked */
-            m->type = MK_PII_CORPNO; m->subtype = 1; m->conf = MK_CONF_LOW; m->rule = "corpno.label"; m->label = cx.label[1];
+            m->type = MK_PII_CORPNO; m->subtype = 1; m->conf = MK_CONF_LOW; m->rule = "corpno.label"; m->label = own[1] ? own[1] : cx.label[1];
             m->score = 0.3f;
             i = r.end - 1;
             continue;
@@ -156,23 +197,20 @@ int mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *o
             i = r.end - 1;
             continue;
         }
-        foreign = g >= 5 && g <= 8;
-        century = (g == 1 || g == 2 || g == 5 || g == 6) ? 1900 : (g == 3 || g == 4 || g == 7 || g == 8) ? 2000 : 1800;
         m->subtype = foreign ? MK_RRN_SUB_FRN : MK_RRN_SUB_RRN;
-        pass = mk_rrn_check_ok(d, foreign);
-        ctx = (cx.classes & L_CTX) != 0;
-        sep = r.sep != SEP_NONE;
+        sep = r.sep != SEP_NONE && r.sep != SEP_ODD;                               /* a full stop or a slash says no more than nothing at all */
         /* confidence table of design 5.3.1 */
         lvl = sep ? ((pass || ctx) ? 3 : 2) : (pass ? (ctx ? 3 : 2) : (ctx ? 2 : 1));
         if (g == 9 || g == 0) lvl--;                                               /* born in the 1800s */
-        if (mk_rrn_implausible(century, yy, mm, dd, cfg->year, cfg->month, cfg->day)) lvl--;
-        if (cx.classes & L_SERIAL) lvl--;
+        if (old) lvl--;
+        if (owner & L_SERIAL) lvl--;
+        if ((owner & L_CORP) && !(owner & L_CTX)) lvl--;
         if (lvl < 1) lvl = 1;
         if (m->tags & MK_TAG_LONG_CHAIN) lvl = 1;
         m->conf = (mk_conf)lvl;
         m->checked = lvl >= 2;
         m->rule = k_rules[sep][pass][ctx];
-        m->label = ctx ? cx.label[0] : (cx.classes & L_SERIAL) ? cx.label[2] : NULL;
+        m->label = ctx ? cx.label[0] : (owner & L_SERIAL) ? own[2] : NULL;
         m->score = 0.3f * (float)lvl + (pass ? 0.07f : 0.0f) + (ctx ? 0.03f : 0.0f);
         if (cfg->rrn_mask == MK_RRN_BACK6) { m->mb = r.dp[7]; m->me = r.dp[12] + 1; }
         else if (cfg->rrn_mask == MK_RRN_BACK7) { m->mb = r.dp[6]; m->me = r.dp[12] + 1; }

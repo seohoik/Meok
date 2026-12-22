@@ -318,7 +318,7 @@ static void t_rrn_context(mk_test *t)
     ck1(t, "법인번호 901231-1234567", &k_cfg, "corpno", MK_CONF_LOW, 0, "9012311234567", 0);
     ck1(t, "등기번호 901231-1234567", &k_cfg, "corpno", MK_CONF_LOW, 0, "9012311234567", 0);
     ck1(t, "corporate registration no 901231-1234567", &k_cfg, "corpno", MK_CONF_LOW, 0, "9012311234567", 0);
-    ck1(t, "주민등록번호 법인번호 901231-1234567", &k_cfg, "corpno", MK_CONF_LOW, 0, "9012311234567", 0);      /* a counter label beats a context label */
+    ck1(t, "주민등록번호 법인번호 901231-1234567", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9012311234567", 0);        /* 1.0.1: one field for either number: a person's number until shown otherwise */
     none(t, "134511-0123456", &k_cfg);
     ck1(t, "법인등록번호 134511-0123456", &k_cfg, "corpno", MK_CONF_LOW, 0, "1345110123456", 0);        /* a corporate number need not hold a date */
     /* serial-number labels lower one level */
@@ -411,7 +411,9 @@ static void t_rrn_shapes(mk_test *t)
     ck1(t, "9 0 0 1 0 1 1 2 3 4 5 6 8", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
     none(t, "9 0 0 1 0 1 1 2 3 4 5 6 8 9", &k_cfg);                      /* a longer letter-spaced chain */
     none(t, "1 9 0 0 1 0 1 - 1 2 3 4 5 6 8", &k_cfg);
-    none(t, "9 0 0 1 0 1-1 2 3 4 5 6 8", &k_cfg);                        /* mixed spacing is not the uniform form */
+    ck1(t, "9 0 0 1 0 1-1 2 3 4 5 6 8", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);           /* 1.0.1: a hyphen between two spaced groups, or a spaced and a plain one */
+    ck1(t, "9 0 0 1 0 1 - 1234568", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
+    none(t, "900101 1 2 3 4 5 6 8", &k_cfg);                             /* without a hyphen a row of single digits is a row of single digits */
     none(t, "900101\t1234568", &k_cfg);                                  /* a table-cell boundary is not a separator (stated limit) */
     /* boundaries */
     none(t, "90010112345689", &k_cfg);
@@ -436,6 +438,70 @@ static void t_rrn_shapes(mk_test *t)
     ck1(t, "990630-6112233", &k_cfg, "frn", MK_CONF_MEDIUM, 1, "9906306112233", 0);        /* the check digit depends on every digit */
     ck1(t, "900101-9234567", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001019234567", 0);
     ck1(t, "900101-0234567", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001010234567", 0);
+}
+
+/* 1.0.1: a space or a cell gap on either side of the hyphen, and other marks in its place. */
+static void t_rrn_separators(mk_test *t)
+{
+    static const char *const hy[] = { "900101- 1234568", "900101 -1234568", "900101 -\n1234568", "900101\n- 1234568", "900101\t-\t1234568", "900101-\t1234568", NULL };
+    static const char *const odd[] = { "900101.1234568", "900101 . 1234568", "900101·1234568", "900101/1234568", "900101_1234568", "900101~1234568", "900101=1234568", NULL };
+    int i;
+    for (i = 0; hy[i]; i++) ck1(t, hy[i], &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
+    ck1(t, "901231- 1234567", &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9012311234567", 0);                   /* as with a plain hyphen: a failing check digit is Medium */
+    for (i = 0; odd[i]; i++) ck1(t, odd[i], &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9001011234568", 0);
+    ck1(t, "주민등록번호 900101.1234568", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
+    ck1(t, "901231.1234567", &k_cfg, "rrn", MK_CONF_LOW, 0, "9012311234567", 0);                       /* no label, no check digit: listed, not ticked */
+    ck1(t, "900101- 1******", &k_cfg, "rrn_masked", MK_CONF_LOW, 0, "9001011", 0);
+    ck1(t, "1.900101.1234568", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234568", MK_TAG_LONG_CHAIN);
+    ck1(t, "900101.1234568.2", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234568", MK_TAG_LONG_CHAIN);
+    none(t, "900101,1234568", &k_cfg);                                                                /* a comma separates the columns of a list */
+    none(t, "900101--1234568", &k_cfg); none(t, "900101 - - 1234568", &k_cfg);
+    none(t, "901332- 1234567", &k_cfg); none(t, "900101- 12345689", &k_cfg);
+    none(t, "2026.12.18 - 2027.01.17", &k_cfg);
+    {
+        mk_pii_cfg c = k_cfg;
+        sc x;
+        c.rrn_mask = MK_RRN_BACK7;
+        sc_run(&x, "900101 -1234568", &c);
+        MK_CHECK_INT(t, x.ml.n, 1);
+        if (x.ml.n == 1) { MK_CHECK_STR(t, rng(&x, x.ml.a[0].mb, x.ml.a[0].me), "1234568"); MK_CHECK_STR(t, rng(&x, x.ml.a[0].begin, x.ml.a[0].end), "900101 -1234568"); }
+        sc_free(&x);
+    }
+}
+
+/* 1.0.1: whose number is it? A 법인등록번호 label speaks for the number that stands at it, not for every number after it. */
+static void t_rrn_owner(mk_test *t)
+{
+    static const struct { const char *text; const char *k[2]; int conf[2]; } c[] = {
+        { "법인등록번호 110111-1234567 대표자 주민등록번호 900101-1234568", { "corpno", "rrn" }, { MK_CONF_LOW, MK_CONF_HIGH } },
+        { "법인등록번호 110111-1234567 대표자 900101-1234568", { "corpno", "rrn" }, { MK_CONF_LOW, MK_CONF_HIGH } },
+        { "법인등록번호 110111-1234567 대표자 홍길동 901231-1234567", { "corpno", "rrn" }, { MK_CONF_LOW, MK_CONF_MEDIUM } },
+        { "주민등록번호 901231-1234567 법인등록번호 110111-1234567", { "rrn", "corpno" }, { MK_CONF_HIGH, MK_CONF_LOW } },
+        { "주민등록번호\t법인등록번호\n901231-1234567\t110111-0085450", { "rrn", "corpno" }, { MK_CONF_HIGH, MK_CONF_LOW } },      /* a table: the header of its own column */
+        { "법인등록번호\t주민등록번호\n110111-0085450\t901231-1234567", { "corpno", "rrn" }, { MK_CONF_LOW, MK_CONF_HIGH } },
+        { "법인등록번호\n110111-0085450 901231-1234567", { "corpno", "rrn" }, { MK_CONF_LOW, MK_CONF_MEDIUM } },                    /* the first number took the label above */
+        { "법인등록번호 110111-0085450, 110111-2487050", { "corpno", "corpno" }, { MK_CONF_LOW, MK_CONF_LOW } },                      /* a list of them: the second has the check digit of one */
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof c / sizeof c[0]); i++) {
+        mk_pii_list l;
+        memset(&l, 0, sizeof l);
+        mk_pii_scan_string(c[i].text, &k_cfg, 1u << MK_PII_RRN, 0, MK_LOC_PAGE, "", &l);
+        ckf(t, l.n == 2 && !strcmp(kind_of(&l.a[0]), c[i].k[0]) && !strcmp(kind_of(&l.a[1]), c[i].k[1]) && (int)l.a[0].h.conf == c[i].conf[0] && (int)l.a[1].h.conf == c[i].conf[1],
+            "owner case %d: %d item(s), %s %d, %s %d", i, l.n, l.n > 0 ? kind_of(&l.a[0]) : "-", l.n > 0 ? (int)l.a[0].h.conf : 0, l.n > 1 ? kind_of(&l.a[1]) : "-", l.n > 1 ? (int)l.a[1].h.conf : 0);
+        mk_pii_list_free(&l);
+    }
+    /* one field for either number, as tax forms have it: a person's, unless the date cannot be a birthday and the check digit is a company's */
+    ck1(t, "주민등록번호(법인등록번호) 901231-1234567", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9012311234567", 0);
+    ck1(t, "법인등록번호(주민등록번호): 901231-1234567", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9012311234567", 0);
+    ck1(t, "주민(법인)등록번호 901231-1234567", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9012311234567", 0);
+    ck1(t, "주민등록번호(법인등록번호) 110111-0085450", &k_cfg, "corpno", MK_CONF_LOW, 0, "1101110085450", 0);
+    /* a person's number written at the wrong label: date and check digit speak for it, and a company's check digit does not */
+    ck1(t, "법인등록번호 900101-1234568", &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9001011234568", 0);
+    ck1(t, "법인등록번호 130111-0006246", &k_cfg, "corpno", MK_CONF_LOW, 0, "1301110006246", 0);
+    /* the same for a serial number: one that has its value lowers nothing after it */
+    ck1(t, "문서번호 2024-12 신청인 901231-1234567", &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9012311234567", 0);
+    ck1(t, "문서번호 901231-1234567", &k_cfg, "rrn", MK_CONF_LOW, 0, "9012311234567", 0);
 }
 
 static const mk_pii_m *only(const sc *x) { return x->ml.n == 1 ? &x->ml.a[0] : NULL; }
@@ -535,7 +601,7 @@ static void t_phone_forms(mk_test *t)
     ck1(t, "031)777-8899", &k_cfg, "landline", MK_CONF_HIGH, 1, "0317778899", 0);
     ck1(t, "(02)345-6789", &k_cfg, "landline", MK_CONF_HIGH, 1, "023456789", 0);
     ck1(t, "전화 02)3456-7890", &k_cfg, "landline", MK_CONF_HIGH, 1, "0234567890", 0);
-    none(t, "02)12-2026", &k_cfg); none(t, "02)3456", &k_cfg); none(t, "010)1234-5678", &k_cfg); none(t, "2026)12-18", &k_cfg); none(t, "(031)12-3456", &k_cfg);
+    none(t, "02)12-2026", &k_cfg); none(t, "02)3456", &k_cfg); none(t, "2026)12-18", &k_cfg); none(t, "(031)12-3456", &k_cfg);
     /* representative numbers: absent unless asked for */
     none(t, "1588-1234", &k_cfg); none(t, "1544-0000", &k_cfg); none(t, "1644-1234", &k_cfg); none(t, "1899-0000", &k_cfg); none(t, "080-123-4567", &k_cfg);
     ck1(t, "1588-1234", &rep, "representative", MK_CONF_MEDIUM, 1, "15881234", 0);
@@ -547,6 +613,26 @@ static void t_phone_forms(mk_test *t)
     none(t, "1488-1234", &rep); none(t, "1588-123", &rep); none(t, "2026-1234", &rep); none(t, "11588-1234", &rep);
     ck1(t, "1588-1234-5", &rep, "representative", MK_CONF_LOW, 0, "15881234", MK_TAG_LONG_CHAIN);
     ck1(t, "고객센터 1544-0000", &rep, "representative", MK_CONF_MEDIUM, 1, "15440000", 0);
+}
+
+/* 1.0.1: a closing bracket after any prefix, a space on one side of the hyphen, and the last two groups written as one. */
+static void t_phone_variants(mk_test *t)
+{
+    ck1(t, "010)1234-5678", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01012345678", 0);
+    ck1(t, "(010) 2345-6789", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "(010)2345-6789", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "070) 1234-5678", &k_cfg, "voip", MK_CONF_HIGH, 1, "07012345678", 0);
+    ck1(t, "010-34567890", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01034567890", 0);
+    ck1(t, "휴대폰 010 34567890", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01034567890", 0);
+    ck1(t, "010)34567890", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01034567890", 0);
+    ck1(t, "+82-10-34567890", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01034567890", 0);
+    ck1(t, "02-34567890", &k_cfg, "landline", MK_CONF_LOW, 0, "0234567890", 0);                       /* as a number without separators: a label makes it Medium */
+    ck1(t, "전화 02-34567890", &k_cfg, "landline", MK_CONF_MEDIUM, 1, "0234567890", 0);
+    ck1(t, "010- 1234- 5678", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01012345678", 0);
+    ck1(t, "연락처 010 -1234 -5678", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01012345678", 0);
+    none(t, "010-3456789", &k_cfg); none(t, "010-345678901", &k_cfg); none(t, "010)123-4567", &k_cfg);
+    none(t, "2026 -12 -18", &k_cfg); none(t, "02- 12- 2026", &k_cfg); none(t, "(010) 12-3456", &k_cfg);
+    none(t, "080)123-4567", &k_cfg);
 }
 
 static void t_phone_rows(mk_test *t)
@@ -962,6 +1048,34 @@ static void t_pdf(mk_test *t)
     mk_close(s);
 }
 
+/* 1.0.1: a number that breaks at the end of a line lies on two lines, at the right of one and the left of the next. One box around both covers the whole of both lines, so any other hit
+ * there counted as an overlap and the broken number was dropped. The parts of a hit are compared line by line. */
+static void t_pdf_rows(mk_test *t)
+{
+    static char buf[16384];
+    size_t n = build(buf, sizeof buf, "BT /F1 12 Tf 20 170 Td (Tel 010-1111-2222 RRN 900101-) Tj 0 -16 Td (1234568 Tel 010-3333-4444 end) Tj ET", 0);
+    mk_session *s = NULL;
+    mk_pii_opts o;
+    mk_hit *h = NULL;
+    mk_pii_info *x = NULL;
+    int cnt = 0, i, rrn = 0, tel = 0, alt = 0;
+    MK_CHECK_INT(t, mk_open_memory(buf, n, NULL, NULL, &s), MK_OK);
+    if (!s) return;
+    mk_pii_opts_init(&o);
+    o.scan_annotations = o.scan_forms = o.scan_outline = o.scan_metadata = 0;
+    MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, NULL, &h, &x, &cnt, NULL, NULL), MK_OK);
+    for (i = 0; i < cnt; i++) {
+        if (h[i].type == MK_PII_RRN) { rrn++; MK_CHECK_STR(t, h[i].normalized, "9001011234568"); MK_CHECK_INT(t, h[i].n_quads, 2); }
+        if (h[i].type == MK_PII_PHONE) tel++;
+        alt += x[i].n_alt;
+    }
+    MK_CHECK_INT(t, rrn, 1);
+    MK_CHECK_INT(t, tel, 2);
+    MK_CHECK_INT(t, alt, 0);
+    mk_pii_free(h, cnt); free(x);
+    mk_close(s);
+}
+
 /* The second pass (ActualText ignored) reads the number the first pass replaced, and must not report the plain line twice. */
 static void t_pdf_alt(mk_test *t)
 {
@@ -1024,8 +1138,11 @@ const mk_test_case mk_tests_pii[] = {
     { "pii.rrn.masked", t_rrn_masked },
     { "pii.rrn.context", t_rrn_context },
     { "pii.rrn.shapes", t_rrn_shapes },
+    { "pii.rrn.separators", t_rrn_separators },
+    { "pii.rrn.owner", t_rrn_owner },
     { "pii.rrn.age", t_age_boundary },
     { "pii.phone.forms", t_phone_forms },
+    { "pii.phone.variants", t_phone_variants },
     { "pii.phone.rows", t_phone_rows },
     { "pii.phone.near", t_phone_near },
     { "pii.phone.ref", t_phone_ref },
@@ -1033,6 +1150,7 @@ const mk_test_case mk_tests_pii[] = {
     { "pii.overlap", t_overlap },
     { "pii.allow", t_allow },
     { "pii.pdf", t_pdf },
+    { "pii.pdf.rows", t_pdf_rows },
     { "pii.pdf.alt", t_pdf_alt },
     { "pii.rrn.old", t_old },
     { NULL, NULL } };

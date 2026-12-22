@@ -110,13 +110,23 @@ static int collect(const mk_pii_stream *st, int from, int to, int prev, const mk
     return n;
 }
 
+static int cls_index(unsigned cls) { return cls == 1 ? 0 : cls == 2 ? 1 : cls == 4 ? 2 : 3; }
+
+/* "등록번호" inside "법인등록번호" is not a label. */
+static int is_inner(const occ *o, int n, int i)
+{
+    int j;
+    for (j = 0; j < n; j++) if (j != i && o[j].b <= o[i].b && o[i].e <= o[j].e && o[j].e - o[j].b > o[i].e - o[i].b) return 1;
+    return 0;
+}
+
 static int nearer(const occ *a, const occ *b) { return a->prev != b->prev ? !a->prev : a->e > b->e; }
 
 void mk_pii_context(const mk_pii_stream *st, int pos, const mk_pii_label *tab, mk_pii_ctx *out)
 {
     occ o[32];
     const occ *best[4] = { NULL, NULL, NULL, NULL }, *nrst = NULL;
-    int n, rs = pos, lo = pos > 100 ? pos - 100 : 0, i, j;
+    int n, rs = pos, lo = pos > 100 ? pos - 100 : 0, i;
     memset(out, 0, sizeof *out);
     while (rs > lo && st->cp[rs - 1] != MK_TOK_LB) rs--;
     n = collect(st, rs, pos, 0, tab, o, 0, 32);
@@ -126,15 +136,45 @@ void mk_pii_context(const mk_pii_stream *st, int pos, const mk_pii_label *tab, m
         n = collect(st, ps, pe, 1, tab, o, n, 32);
     }
     for (i = 0; i < n; i++) {
-        int inner = 0, k = o[i].cls == 1 ? 0 : o[i].cls == 2 ? 1 : o[i].cls == 4 ? 2 : 3;
-        for (j = 0; j < n; j++) if (j != i && o[j].b <= o[i].b && o[i].e <= o[j].e && o[j].e - o[j].b > o[i].e - o[i].b) { inner = 1; break; }
-        if (inner) continue;                                                      /* "등록번호" inside "법인등록번호" is not a label */
+        int k = cls_index(o[i].cls);
+        if (is_inner(o, n, i)) continue;
         out->classes |= o[i].cls;
         if (!best[k] || nearer(&o[i], best[k])) best[k] = &o[i];
         if (!nrst || nearer(&o[i], nrst)) nrst = &o[i];
     }
     for (i = 0; i < 4; i++) out->label[i] = best[i] ? best[i]->text : NULL;
     if (nrst) { out->nearest = nrst->text; out->nearest_cls = nrst->cls; }
+}
+
+static int gaps_in(const mk_pii_stream *st, int from, int to) { int i, n = 0; for (i = from; i < to; i++) n += st->cp[i] == MK_TOK_GAP; return n; }
+
+unsigned mk_pii_owner(const mk_pii_stream *st, int pos, const mk_pii_label *tab, const char *label[4])
+{
+    enum { ROW = 400 };                                                           /* a row is followed no further than this */
+    occ o[32];
+    unsigned cls = 0;
+    int n, i, rs = pos, re = pos, ps, pe, col, table, used = 0;
+    for (i = 0; i < 4; i++) label[i] = NULL;
+    while (rs > 0 && pos - rs < ROW && st->cp[rs - 1] != MK_TOK_LB) rs--;
+    n = collect(st, rs, pos, 1, tab, o, 0, 32);                                   /* 1: without the labels that have a digit after them */
+    for (i = 0; i < n; i++) {
+        if (is_inner(o, n, i) || gaps_in(st, o[i].e, pos) > 1) continue;
+        cls |= o[i].cls; label[cls_index(o[i].cls)] = o[i].text;
+    }
+    if (cls || rs == 0 || st->cp[rs - 1] != MK_TOK_LB) return cls;
+    for (i = rs; i < pos; i++) if (ISD(st->cp[i])) used = 1;
+    while (re < st->n && re - pos < ROW && st->cp[re] != MK_TOK_LB) re++;
+    pe = ps = rs - 1;
+    while (ps > 0 && pe - ps < ROW && st->cp[ps - 1] != MK_TOK_LB) ps--;
+    col = gaps_in(st, rs, pos);
+    table = gaps_in(st, rs, re) > 0 && gaps_in(st, rs, re) == gaps_in(st, ps, pe);
+    if (used && !table) return 0;
+    n = collect(st, ps, pe, 1, tab, o, 0, 32);
+    for (i = 0; i < n; i++) {
+        if (is_inner(o, n, i) || (table && gaps_in(st, ps, o[i].b) != col)) continue;
+        cls |= o[i].cls; label[cls_index(o[i].cls)] = o[i].text;
+    }
+    return cls;
 }
 
 /* ====================================================================== streams and strings */
@@ -322,35 +362,44 @@ int mk_pii_scan_string(const char *utf8, const mk_pii_cfg *cfg, unsigned types, 
 
 typedef struct { float x0, y0, x1, y1; } box;
 
-static box box_of(const mk_hit *h, float grow)
+static box box_of(const mk_quad *quad, float grow)
 {
     box b = { 1e30f, 1e30f, -1e30f, -1e30f };
-    int i, k;
-    for (i = 0; i < h->n_quads; i++) {
-        const float *q = &h->quads[i].ulx;
-        for (k = 0; k < 8; k += 2) {
-            if (q[k] < b.x0) b.x0 = q[k];
-            if (q[k] > b.x1) b.x1 = q[k];
-            if (q[k + 1] < b.y0) b.y0 = q[k + 1];
-            if (q[k + 1] > b.y1) b.y1 = q[k + 1];
-        }
+    const float *q = &quad->ulx;
+    int k;
+    for (k = 0; k < 8; k += 2) {
+        if (q[k] < b.x0) b.x0 = q[k];
+        if (q[k] > b.x1) b.x1 = q[k];
+        if (q[k + 1] < b.y0) b.y0 = q[k + 1];
+        if (q[k + 1] > b.y1) b.y1 = q[k + 1];
     }
     b.x0 -= grow; b.y0 -= grow; b.x1 += grow; b.y1 += grow;
     return b;
 }
 
-/* Overlapping share of the smaller of two boxes. */
-static float box_share(box a, box b)
+/* Overlapping share of the smaller of two hits, part by part: a hit that breaks at a line end has a part on each line, and one box around both would cover everything between them (1.0.1). */
+static float quads_share(const mk_hit *a, const mk_hit *b, float grow)
 {
-    float ix = (a.x1 < b.x1 ? a.x1 : b.x1) - (a.x0 > b.x0 ? a.x0 : b.x0), iy = (a.y1 < b.y1 ? a.y1 : b.y1) - (a.y0 > b.y0 ? a.y0 : b.y0);
-    float aa = (a.x1 - a.x0) * (a.y1 - a.y0), ab = (b.x1 - b.x0) * (b.y1 - b.y0), sm = aa < ab ? aa : ab;
-    return ix > 0 && iy > 0 && sm > 0 ? ix * iy / sm : 0.0f;
+    float aa = 0, ab = 0, both = 0;
+    int i, j;
+    for (j = 0; j < b->n_quads; j++) { box y = box_of(&b->quads[j], grow); ab += (y.x1 - y.x0) * (y.y1 - y.y0); }
+    for (i = 0; i < a->n_quads; i++) {
+        box x = box_of(&a->quads[i], grow);
+        aa += (x.x1 - x.x0) * (x.y1 - x.y0);
+        for (j = 0; j < b->n_quads; j++) {
+            box y = box_of(&b->quads[j], grow);
+            float ix = (x.x1 < y.x1 ? x.x1 : y.x1) - (x.x0 > y.x0 ? x.x0 : y.x0), iy = (x.y1 < y.y1 ? x.y1 : y.y1) - (x.y0 > y.y0 ? x.y0 : y.y0);
+            if (ix > 0 && iy > 0) both += ix * iy;
+        }
+    }
+    if (ab < aa) aa = ab;
+    return aa > 0 ? both / aa : 0.0f;
 }
 
 static int overlap_more_than(const mk_pii_item *a, const mk_pii_item *b, float frac, float grow)
 {
     if (a->h.page != b->h.page || a->h.location != b->h.location) return 0;
-    if (a->h.n_quads > 0 && b->h.n_quads > 0) return box_share(box_of(&a->h, grow), box_of(&b->h, grow)) > frac;
+    if (a->h.n_quads > 0 && b->h.n_quads > 0) return quads_share(&a->h, &b->h, grow) > frac;
     if (a->h.n_quads == 0 && b->h.n_quads == 0 && strcmp(a->x.where, b->x.where) == 0) {
         int lo = a->sb > b->sb ? a->sb : b->sb, hi = a->se < b->se ? a->se : b->se, la = a->se - a->sb, lb = b->se - b->sb;
         return hi > lo && (float)(hi - lo) > frac * (float)(la < lb ? la : lb);

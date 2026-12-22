@@ -1,8 +1,8 @@
 /* mk_pii_phone.c: Korean phone numbers (design 5.3.2, WP-1.4).
  *
  * The grammar of 5.3.2 as code, over the normalised stream: mobile (010, 011, 016 to 019), landline (the area codes of the design),
- * 070, 안심번호 (0502 to 0508), the +82 / 0082 / 82 forms with an optional "(0)", the parenthesised area "(02) 123-4567", numbers
- * without separators, and an extension ("내선 123", "ext 12", "x12", "교환 5"). Representative numbers (15xx, 16xx, 18xx, 080) are found only
+ * 070, 안심번호 (0502 to 0508), the +82 / 0082 / 82 forms with an optional "(0)", the bracketed prefix "(02) 123-4567" and "010)1234-5678"
+ * (1.0.1: any prefix), numbers without separators or with one after the prefix only ("010-12345678", 1.0.1), and an extension ("내선 123", "ext 12", "x12", "교환 5"). Representative numbers (15xx, 16xx, 18xx, 080) are found only
  * with cfg->phone_rep. Every candidate starts at the first digit of a digit run (or at "+" or "("), and each group is a maximal digit
  * run of the exact length the grammar allows, so nothing backtracks and "010-1234-56789" is never a phone number.
  *
@@ -63,8 +63,9 @@ static int sep_at(const mk_pii_stream *st, int p, int *kind)
 {
     uint32_t c = AT(p);
     *kind = K_NONE;
-    if (c == '-') { *kind = K_HY; return AT(p + 1) == MK_TOK_LB ? 2 : 1; }
-    if (c == ' ' && AT(p + 1) == '-' && AT(p + 2) == ' ') { *kind = K_WK; return 3; }      /* "010 - 1234 - 5678" (WP-2.3): the spaced hyphen of 5.3.1 is as common in phone numbers */
+    if (c == '-' && AT(p + 1) != ' ') { *kind = K_HY; return AT(p + 1) == MK_TOK_LB ? 2 : 1; }
+    if (c == '-') { *kind = K_WK; return 2; }                                               /* "010- 1234" and "010 -1234" (1.0.1) */
+    if (c == ' ' && AT(p + 1) == '-') { *kind = K_WK; return AT(p + 2) == ' ' || AT(p + 2) == MK_TOK_LB ? 3 : 2; }      /* "010 - 1234 - 5678" (WP-2.3): the spaced hyphen of 5.3.1 is as common in phone numbers */
     if (c == '.' || c == ' ') { *kind = K_WK; return 1; }
     if (c == MK_TOK_LB) { if (AT(p + 1) == '-') { *kind = K_HY; return 2; } *kind = K_BL; return 1; }
     return 0;
@@ -176,11 +177,15 @@ static int parse_core(const mk_pii_stream *st, int i, const mk_pii_cfg *cfg, pca
     if ((ix = prefix_at(st, p, zero, &plen)) < 0) return 0;
     pc->sub = k_pre[ix].sub;
     if (pc->sub == MK_PHONE_REPRESENTATIVE && (!cfg->phone_rep || pc->intl)) return 0;
-    if (!pc->paren && !pc->intl && pc->sub == MK_PHONE_LANDLINE && AT(p + plen) == ')') pc->paren = 1;           /* "02)345-6789", "031) 777-8899": the area code closed by a lone bracket (WP-2.3 follow-up) */
-    if (pc->paren && (pc->sub != MK_PHONE_LANDLINE || AT(p + plen) != ')')) return 0;
+    if (!pc->paren && !pc->intl && AT(p + plen) == ')') pc->paren = 1;           /* "02)345-6789", "031) 777-8899", "010)1234-5678": the prefix closed by a lone bracket (WP-2.3 follow-up; 1.0.1: any prefix) */
+    if (pc->paren && (pc->sub == MK_PHONE_REPRESENTATIVE || AT(p + plen) != ')')) return 0;
     p += plen + pc->paren;
     n = sep_at(st, p, &kind);
-    if (n > 0 || pc->paren) {                                                    /* PREFIX SEP D{3,4} SEP D4 */
+    if ((n > 0 || pc->paren) && (r = run(st, p + n)) >= k_pre[ix].mmin + 4 && r <= k_pre[ix].mmax + 4 && pc->sub != MK_PHONE_SAFE && pc->sub != MK_PHONE_REPRESENTATIVE) {
+        note_sep(pc, kind);                                                      /* PREFIX SEP D{7,8}: the last two groups in one ("010-12345678", 1.0.1); no more certain than none at all */
+        e = p + n + r;
+        pc->nosep = 1;
+    } else if (n > 0 || pc->paren) {                                             /* PREFIX SEP D{3,4} SEP D4 */
         int k2;
         if (n == 0 && !pc->paren) return 0;
         note_sep(pc, kind);
