@@ -39,6 +39,7 @@ typedef struct RHit {                                       /* one hit of a scan
     int       nq, nm;
     mk_quad  *q, *m;                                        /* what the match covers; what is removed (the back-6 part) */
     char     *text, *norm, *ctx, *where;
+    int       object;                                       /* 1.0.1: mk_pii_info.object, good for one numbering of the file (pii_searched) */
 } RHit;
 
 typedef struct RMark {                                      /* a mark of the person: an area, the selected text, or a whole page as an image */
@@ -56,6 +57,7 @@ typedef struct RMsg {                                       /* one answer of a j
     RHit     *h;  int nh;                                   /* scan */
     int      *scanned, n_scanned, *unrel, n_unrel, *picture, n_picture;      /* picture: WP-2.7, pages that are mostly picture but have real text (C50) */
     int       propagated;
+    int       numbering;                                    /* scan: mk_reload_count when the list was made (1.0.1) */
     double    ms;
     int       id, nq;                                       /* snap: the mark; its quads below */
     mk_quad  *q;
@@ -106,6 +108,7 @@ void        pii_test_delay(int ms);
 void        pii_test_ghost(const char *where, const char *text);   // self-test: add a checked non-page hit that the document does not hold                         // self-test: the scan job waits this long (a scan to cancel)
 int         pii_name_count(void);
 void        pii_name_add(const wchar_t *name, const wchar_t *latin);
+unsigned    pii_searched(int *numbering);                   // 1.0.1: the types (1 << MK_PII_*) that the list was searched for, 0 without a list; the numbering of the file that its object numbers belong to
 void        pii_options(int *rrn_mask, int *rep);           // what the hits in the list were made with (1.0.1; the panel's choice may be one search ahead)
 
 /* ------------------------------------------------------------------ redact_ui.c */

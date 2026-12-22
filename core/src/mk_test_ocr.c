@@ -147,6 +147,51 @@ static void test_scan_and_stale(mk_test *t)
     mk_close(s);
 }
 
+/* 1.0.1: a scan that carries the text of the scanner's own recognition and was recognised once more: a number that only one of the two readings has right is found, one that both have is one hit */
+static void test_scan_and_layer(mk_test *t)
+{
+    mk_session *s = open_scan(t, "900101-1234568");
+    mk_ocr_word w[2];
+    mk_pii_opts o;
+    mk_hit *h = NULL, f[4];
+    mk_pii_info *x = NULL;
+    mk_pii_run run;
+    int n = 0, i, a = 0, b = 0, img = 0, nf = 0;
+    if (!s) return;
+    mk_pii_opts_init(&o);
+    o.types = (1u << MK_PII_RRN) | (1u << MK_PII_PHONE);
+    w[0] = W("900101-I2B4S68", 50, 89, 137, 102, 0); w[1] = W("901231-1234567", 20, 30, 110, 42, 1);
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, w, 2), 0);
+    memset(&run, 0, sizeof run);
+    MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, &run, &h, &x, &n, NULL, NULL), MK_OK);
+    for (i = 0; i < n; i++) {
+        if (h[i].type != MK_PII_RRN || !h[i].normalized) continue;
+        a += strstr(h[i].normalized, "1234568") != NULL; b += strstr(h[i].normalized, "1234567") != NULL;
+    }
+    MK_CHECK_INT(t, a, 1);                                                          /* misread in the picture, right in the hidden text */
+    MK_CHECK_INT(t, b, 1);                                                          /* only in the picture */
+    mk_pii_free(h, n); free(x); mk_pii_run_free(&run); h = NULL; x = NULL; n = 0;
+    MK_CHECK_INT(t, mk_text_find(s, "1234568", 0, 0, f, 4, &nf, NULL), MK_OK);
+    MK_CHECK_INT(t, nf, 1);
+    mk_text_hits_free(f, nf);
+    mk_close(s);
+
+    if (!(s = open_scan(t, "900101-1234568"))) return;
+    w[0] = W("900101-1234568", 50, 89, 137, 102, 0);
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, w, 1), 0);
+    memset(&run, 0, sizeof run);
+    MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, &run, &h, &x, &n, NULL, NULL), MK_OK);
+    MK_CHECK_INT(t, n, 1);
+    for (i = 0; i < n; i++) img += (h[i].flags & MK_HIT_FROM_IMAGE) != 0;
+    MK_CHECK_INT(t, img, 1);                                                        /* the boxes of the picture: that is where the ink is */
+    mk_pii_free(h, n); free(x); mk_pii_run_free(&run);
+    nf = 0;
+    MK_CHECK_INT(t, mk_text_find(s, "1234568", 0, 0, f, 4, &nf, NULL), MK_OK);
+    MK_CHECK_INT(t, nf, 1);
+    mk_text_hits_free(f, nf);
+    mk_close(s);
+}
+
 static void test_find_and_forget(mk_test *t)
 {
     mk_session *s = open_scan(t, NULL);
@@ -298,6 +343,7 @@ static void test_probe(mk_test *t)
 const mk_test_case mk_tests_ocr[] = {
     { "ocr.words", test_words },
     { "ocr.scan_and_stale", test_scan_and_stale },
+    { "ocr.scan_and_layer", test_scan_and_layer },
     { "ocr.find_and_forget", test_find_and_forget },
     { "ocr.invisible_whole_word", test_invisible_whole_word },
     { "ocr.boxed_word", test_boxed_word },

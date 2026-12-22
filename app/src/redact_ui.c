@@ -36,6 +36,8 @@ typedef struct {
     int      san_only, delay;
     struct { int page, n; mk_quad *q; char *where, *norm; } *kept;      /* the hits the person left unchecked: the verifier counts them as kept by choice (5.6) */
     int      nk;
+    unsigned second;                                                    /* 1.0.1: the types of the search: V11 looks for them again in the saved file */
+    int      numbering;                                                 /* the file's numbering that t[].object belongs to */
 } ApplyArg;
 
 typedef struct { unsigned doc; int id, page; mk_rect r; } SnapArg;
@@ -487,9 +489,11 @@ static int apply_job(mk_session *s, void *arg)
         ro.raster_dpi = a->dpi; ro.san = &san; ro.san_report = &rep;
         struct mk_verify_plan *kp = plan;                                  /* the kept entries must be in a plan before the sweep runs, which leaves what the person unchecked (WP-2.2) */
         int k, fresh;
-        if (!kp && a->nk > 0) kp = mk_verify_plan_new();
+        if (!kp && (a->nk > 0 || a->second)) kp = mk_verify_plan_new();
         fresh = kp != plan;
         for (k = 0; kp && k < a->nk; k++) mk_verify_plan_add_kept(kp, a->kept[k].page, a->kept[k].q, a->kept[k].n, a->kept[k].where, a->kept[k].norm);
+        mk_verify_plan_add_second(kp, a->second);
+        for (k = 0; a->numbering != mk_reload_count(s) && k < a->nt; k++) a->t[k].object = 0;       /* the file was saved since the search: the place and the words decide, as before */
         if (a->n > 0) { ro.plan_out = &kp; san.plan = kp; }
         else san.plan = kp;
         if (a->prog->abort) st = MK_E_CANCELLED;
@@ -604,7 +608,7 @@ static int build_and_submit(void)
             n++;
         } else {
             mk_np_target *t = &a->t[a->nt++];
-            t->location = h[i].loc; t->page = h[i].page; t->where = rd_dup(h[i].where); t->text = rd_dup(h[i].text); t->normalized = rd_dup(h[i].norm);
+            t->location = h[i].loc; t->page = h[i].page; t->where = rd_dup(h[i].where); t->text = rd_dup(h[i].text); t->normalized = rd_dup(h[i].norm); t->object = h[i].object;
         }
     }
     for (i = 0; i < rd.n && !rd.san_only; i++) {
@@ -628,6 +632,7 @@ static int build_and_submit(void)
     a->n = n;
     a->doc = frame_doc();
     a->profile = rd.profile;
+    a->second = pii_searched(&a->numbering);
     a->dpi = settings_num("RasterDpi");
     a->prog = (mk_progress *)calloc(1, sizeof *a->prog);
     if (!a->prog) return 0;

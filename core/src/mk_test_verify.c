@@ -7,6 +7,7 @@
 
 #include "mk_priv.h"
 #include "mk_verify.h"
+#include "mk_verify_int.h"
 
 static size_t build_doc(char *buf, size_t cap, const char *content, int extra_revision)
 {
@@ -189,6 +190,57 @@ static void t_refuse(mk_test *t)
     mk_verify_plan_free(p);
 }
 
+/* V11 (1.0.1): what the second search takes for a number, and what it leaves. "R" a resident number, "P" a telephone number, each with its digits. A "|" stands for the line break of a page */
+static void loose(mk_test *t, const char *in, const char *expect)
+{
+    mk_norm m;
+    vloose h[8];
+    char got[200] = "";
+    int n = 0, i;
+    size_t w = 0;
+    mk_norm_init(&m);
+    if (mk_norm_utf8(&m, in) == 0) { for (i = 0; i < m.n; i++) if (m.lc[i] == '|') m.lc[i] = MK_TOK_LB; }
+    n = vk_loose_find(m.lc, m.n, 1u << MK_PII_RRN | 1u << MK_PII_PHONE, h, 8);
+    for (i = 0; i < n; i++) w += (size_t)snprintf(got + w, sizeof got - w, "%s%c%s", i ? " " : "", h[i].type == MK_PII_RRN ? 'R' : 'P', h[i].digits);
+    mk_norm_free(&m);
+    mk_test_check_str(t, got, expect, __FILE__, __LINE__);
+}
+
+static void t_loose(mk_test *t)
+{
+    loose(t, "900101-1234567", "R9001011234567");
+    loose(t, "번호 900101 / 1234567 입니다", "R9001011234567");
+    loose(t, "90 01 01 - 1234567", "R9001011234567");
+    loose(t, "9 0 0 1 0 1 - 1 2 3 4 5 6 7", "R9001011234567");
+    loose(t, "900101 \xE2\x88\xBC 1 234567", "R9001011234567");
+    loose(t, "900101 1234568", "R9001011234568");                                   /* white space alone: the check digit has to fit */
+    loose(t, "900101|1234568", "R9001011234568");
+    loose(t, "9001011234568", "R9001011234568");
+    loose(t, "250314 3456789", "R2503143456789");                                   /* 2020 and later: no check digit */
+    loose(t, "250314|3456789", "");                                                 /* but in two cells or lines it needs one */
+    loose(t, "900101 1234567", "");                                                 /* a date and an amount */
+    loose(t, "901301-1234567", "");                                                 /* month 13 */
+    loose(t, "900101-9234567", "");
+    loose(t, "1900101-1234567", "");                                                /* part of a longer number */
+    loose(t, "900101-12345678", "");
+    loose(t, "900101 A 1234567", "");
+    loose(t, "010 1234 5678, 010.2222.3333", "P01012345678 P01022223333");
+    loose(t, "010)1234-5678", "P01012345678");
+    loose(t, "01012345678", "P01012345678");
+    loose(t, "010-1234|-5678", "P01012345678");
+    loose(t, "+82 10-1234-5678 / 82-(0)10 1234 5678", "P01012345678 P01012345678");
+    loose(t, "011-234-5678", "P0112345678");
+    loose(t, "02)123-4567 031/1234/5678", "P021234567 P03112345678");
+    loose(t, "070-1234-5678 0505-123-4567", "P07012345678 P05051234567");
+    loose(t, "021234567", "");                                                      /* a landline needs its marks */
+    loose(t, "02-123|4567", "");                                                  /* and one row */
+    loose(t, "2010-1234-5678 010-1234-56789 010-123-4567", "");
+    loose(t, "1588-0000 2024-01-01 12:34:56", "");
+    loose(t, "900101 1234568|900102 1234567|900103 1234567|900104 1234567", "");     /* one of four fits: a column of dates beside a column of figures */
+    loose(t, "900101 1234568|900102 1234567|900103 1234567", "R9001011234568");
+    loose(t, "900101-1234567|900102 1234567|900103 1234567|900104 1234567", "R9001011234567");
+}
+
 const mk_test_case mk_tests_verify[] = {
     { "verify.plan", t_plan },
     { "verify.search", t_search },
@@ -196,5 +248,6 @@ const mk_test_case mk_tests_verify[] = {
     { "verify.areas", t_areas },
     { "verify.revisions_raw", t_revisions_and_raw },
     { "verify.refuse", t_refuse },
+    { "verify.loose", t_loose },
     { NULL, NULL }
 };

@@ -6,7 +6,7 @@
  * a content stream is read (the trailer, then each indirect object, dictionaries and arrays at any depth), every string that holds a confirmed string is rewritten with each
  * occurrence replaced by "***", and nothing else about it changes. Occurrences are found by the verifier's own find (mk_pfind: spaces, hyphens and dots between digits, width, NFD),
  * in the decoded text of the string (PDFDocEncoding, UTF-16BE with a byte order mark or without one), so what V3 would report is what is rewritten; the range, not the whole string,
- * is replaced, so an XML string (an annotation's /RC) stays well formed.
+ * is replaced, so an XML string (an annotation's /RC) stays well formed. Where only the words of a rich text hold it (a tag stands inside the number), or it is a stream, the key is deleted (1.0.1).
  *
  * Kept by choice. An occurrence that lies in a kept entry outside the pages (the plan's kept list: the person unchecked it) is left, one entry for one occurrence, as V3 does.
  * Named destinations. A destination whose name holds a confirmed string is dropped, never renamed in place (the name tree is sorted): first every link, bookmark and action that named it
@@ -24,7 +24,7 @@
 #include "mk_text.h"
 
 #define REPL "***"
-#define MAXSPAN 32
+#define MAXSPAN 32                      /* what fits on the stack; a string with more occurrences gets a larger list (1.0.1) */
 
 enum { SW_NONE, SW_INFO, SW_OUTLINE, SW_ANNOT, SW_FIELD, SW_ATTACH, SW_CATALOG, SW_PAGE };
 
@@ -172,11 +172,24 @@ static size_t utf8_to_utf16be(const char *s, unsigned char *out)
     return k;
 }
 
+/* An occurrence of target tg at this place is one that the person left on purpose: the kept entry is used up. */
+static int excused_by(sw *s, int tg, const char *site)
+{
+    int k;
+    if (!s->pl || !s->kused) return 0;
+    for (k = 0; k < s->pl->n_kept; k++) {
+        if (s->kused[k] || s->pl->kept[k].page >= 0 || !s->pl->kept[k].text) continue;
+        if (!mk_vp_kept_matches_place(&s->pl->kept[k], -1, site)) continue;
+        if (mk_pfind_excuses(s->f, tg, s->pl->kept[k].text)) { s->kused[k] = 1; return 1; }
+    }
+    return 0;
+}
+
 /* t with the occurrences found in one view replaced (the plain text, or its percent, entity or script decoding: mk_dec.c); a range of the decoded text is mapped back to the range of
  * t that produced it and replaced by the stars in that view's encoding. An occurrence that a kept entry covers stays (and uses the entry up). malloc'd, NULL when nothing changed. */
 static char *replace_view(sw *s, const char *t, int kind, const char *site, int *changed)
 {
-    int b[MAXSPAN], e[MAXSPAN], tg[MAXSPAN], n, i, k;
+    int b0[MAXSPAN], e0[MAXSPAN], tg0[MAXSPAN], *b = b0, *e = e0, *tg = tg0, *more = NULL, cap = MAXSPAN, n, i;
     mk_dec d;
     const char *v = t, *stars = kind ? mk_dec_stars(kind) : REPL;
     char *out;
@@ -185,24 +198,22 @@ static char *replace_view(sw *s, const char *t, int kind, const char *site, int 
     memset(&d, 0, sizeof d);
     if (kind && mk_dec_run(kind, t, &d) <= 0) return NULL;
     if (kind) v = d.s;
-    n = mk_pfind_spans(s->f, v, b, e, tg, MAXSPAN);
+    while ((n = mk_pfind_spans(s->f, v, b, e, tg, cap)) == cap) {                                       /* the list may have ended there */
+        int *m2 = (int *)realloc(more, (size_t)cap * 8 * 3 * sizeof *m2);
+        if (!m2) break;
+        more = m2; cap *= 8; b = more; e = more + cap; tg = more + 2 * cap;
+    }
     out = n > 0 ? (char *)malloc(strlen(t) + (size_t)n * sl + 1) : NULL;
     for (i = 0; out && i < n; i++) {
-        int excused = 0, sb = kind ? d.b[b[i]] : b[i], se = kind ? d.e[e[i] - 1] : e[i];
-        if (s->pl && s->kused) {
-            for (k = 0; k < s->pl->n_kept && !excused; k++) {
-                if (s->kused[k] || s->pl->kept[k].page >= 0 || !s->pl->kept[k].text) continue;
-                if (!mk_vp_kept_matches_place(&s->pl->kept[k], -1, site)) continue;
-                if (mk_pfind_excuses(s->f, tg[i], s->pl->kept[k].text)) { s->kused[k] = 1; excused = 1; }
-            }
-        }
-        if (excused) continue;
+        int sb = kind ? d.b[b[i]] : b[i], se = kind ? d.e[e[i] - 1] : e[i];
+        if (excused_by(s, tg[i], site)) continue;
         memcpy(out + w, t + at, (size_t)sb - at); w += (size_t)sb - at;
         memcpy(out + w, stars, sl); w += sl;
         at = (size_t)se;
         (*changed)++;
     }
     if (kind) mk_dec_free(&d);
+    free(more);
     if (!out) return NULL;
     memcpy(out + w, t + at, strlen(t + at) + 1);
     if (!*changed) { free(out); return NULL; }
@@ -247,6 +258,40 @@ static pdf_obj *rewrite_string(sw *s, pdf_obj *o, const char *site)
         free(u);
     }
     return nw;
+}
+
+/* ------------------------------------------------------------------ rich text (1.0.1) */
+
+/* Does this view of a text hold a confirmed string (*found), and one that nobody kept (the result)? */
+static int view_holds(sw *s, const char *v, const char *site, int *found)
+{
+    int b[MAXSPAN], e[MAXSPAN], tg[MAXSPAN], n = mk_pfind_spans(s->f, v, b, e, tg, MAXSPAN), i, bad = n == MAXSPAN;
+    if (n > 0) *found = 1;
+    for (i = 0; i < n && !bad; i++) if (!excused_by(s, tg[i], site)) bad = 1;
+    return bad;
+}
+
+/* /RC or /RV of o after its string was rewritten: 1 when the key has to go. A string is asked only for its words, and only when no other view of it holds anything (what is left there was kept);
+ * a stream was not rewritten, so it is asked as it stands as well. */
+static int rich_holds(sw *s, pdf_obj *val, const char *site)
+{
+    char *src = mk_rich_source(s->ctx, val), *words;
+    int found = 0, bad = 0, kind;
+    if (!src) return 0;
+    for (kind = MK_DEC_NONE; kind < MK_DEC_KINDS && !bad; kind++) {
+        mk_dec d;
+        int b, e, tg;
+        const char *v = src;
+        memset(&d, 0, sizeof d);
+        if (kind && mk_dec_run(kind, src, &d) <= 0) continue;
+        if (kind) v = d.s;
+        if (pdf_is_stream(s->ctx, val)) bad = view_holds(s, v, site, &found);
+        else if (mk_pfind_spans(s->f, v, &b, &e, &tg, 1) > 0) found = 1;
+        if (kind) mk_dec_free(&d);
+    }
+    if (!bad && !found && (words = mk_markup_text(src)) != NULL) { bad = view_holds(s, words, site, &found); free(words); }
+    free(src);
+    return bad;
 }
 
 /* ------------------------------------------------------------------ font names */
@@ -444,6 +489,15 @@ static void walk(sw *s, pdf_obj *o, int depth, int trailer, int role, char *kp, 
                 if (nw) pdf_dict_put_drop(ctx, o, k, nw);
             } else walk(s, v, depth + 1, 0, role, kp, kpn);
             kp[len] = '\0';
+        }
+        for (i = 0; i < 2; i++) {                                                                        /* rich text: a tag may stand inside the number (1.0.1) */
+            pdf_obj *key = i ? PDF_NAME(RV) : PDF_NAME(RC), *v = pdf_dict_get(ctx, o, key);
+            char site[128];
+            if (!v) continue;
+            snprintf(kp + len, kpn - len, "/%s", i ? "RV" : "RC");
+            sw_site_str(role, kp, site, sizeof site);
+            kp[len] = '\0';
+            if (rich_holds(s, v, site)) { pdf_dict_del(ctx, o, key); s->st->strings++; }
         }
     } else if (pdf_is_array(ctx, o)) {
         n = pdf_array_len(ctx, o);

@@ -39,6 +39,7 @@ struct mk_session {
     int           repaired;          /* pdf_was_repaired seen at open or later */
     char         *damaged_src;       /* path of a source file that needed repair: mk_save never writes to it (6.9), for the life of the session */
     int           generation;        /* incremented by every mutation, undo, redo and reload (design 4.2) */
+    int           reloads;           /* 1.0.1: incremented when the saved file takes the place of the document: the save renumbers the objects */
     unsigned char *changed;          /* per page: 1 = changed since the last save (step 4 renders these) */
     int           changed_cap;
     int           changed_all;       /* page structure changed: every page counts as changed */
@@ -152,5 +153,11 @@ mk_status mk_validate_file(mk_session *s, const char *path_utf8, const char *pas
  * list) as 32 hex digits, and the first 60 characters of each page's text in `text` when it is not NULL. Two sessions with the same signature show the same document. */
 int  mk_chain_general(fz_context *ctx, pdf_obj *flt);          /* WP-4.G (RR-2), mk_verify_raw.c: a /Filter (a name or an array) made only of the general-purpose filters: ASCIIHex, ASCII85, LZW, Flate, RunLength */
 void mk_recovery_signature(mk_session *s, char out[33], char *text, size_t text_cap);
+
+/* mk_richtext.c (1.0.1): rich text as the words a reader sees. mk_markup_text: UTF-8 with tags to plain text (NULL when there is no tag, or no memory). mk_rich_source: a /RC or /RV value, tags
+ * included. mk_rich_text: the words of an annotation's /RC, NULL when it has none or when /Contents says the same. All three malloc'd; the last two can throw. */
+char *mk_markup_text(const char *utf8);
+char *mk_rich_source(fz_context *ctx, pdf_obj *o);
+char *mk_rich_text(fz_context *ctx, pdf_obj *annot);
 
 #endif /* MK_PRIV_H */

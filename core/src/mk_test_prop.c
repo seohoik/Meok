@@ -213,6 +213,69 @@ static void scan_doc(mk_test *t, int no_prop)
     mk_close(s);
 }
 
+/* 1.0.1: 700 names confirmed in one comment and named once more, without a label, in a bookmark each: every one is promoted, and each hit says which bookmark holds it (they all share a `where`) */
+static void t_many(mk_test *t)
+{
+    enum { N = 700 };
+    static const char *const sur[] = { "김", "이", "박", "최", "정", "강", "조", "윤", "장", "임" }, *const mid[] = { "민", "서", "지", "현", "수", "영", "도", "하", "은", "태" }, *const end[] = { "호", "준", "우", "진", "아", "연", "석" };
+    size_t cap = 400000, xref;
+    char *buf = (char *)malloc(cap), *txt = (char *)malloc(N * 40), *hex = (char *)malloc(N * 160), h1[200], nm[40];
+    long *off = (long *)calloc(N + 8, sizeof *off);
+    pdfb b;
+    mk_session *s = NULL;
+    mk_pii_opts o;
+    mk_pii_run run;
+    mk_hit *h = NULL;
+    mk_pii_info *x = NULL;
+    int n = 0, i, k, prom = 0, wrong = 0;
+    size_t w = 0;
+    MK_CHECK(t, buf && txt && hex && off);
+    if (!buf || !txt || !hex || !off) { free(buf); free(txt); free(hex); free(off); return; }
+    memset(&b, 0, sizeof b);
+    b.p = buf; b.cap = cap;
+#define NAME(k) snprintf(nm, sizeof nm, "%s%s%s", sur[(k) % 10], mid[(k) / 10 % 10], end[(k) / 100 % 7])
+    for (k = 0; k < N; k++) { NAME(k); w += (size_t)snprintf(txt + w, N * 40 - w, "성명: %s\n", nm); }
+    pb_add(&b, "%%PDF-1.5\n");
+#define OBJ(i, ...) do { off[i] = (long)b.n; pb_add(&b, "%d 0 obj\n", i); pb_add(&b, __VA_ARGS__); pb_add(&b, "\nendobj\n"); } while (0)
+    OBJ(1, "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>");
+    OBJ(2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    OBJ(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Annots [6 0 R] >>");
+    OBJ(4, "<< /Length 3 >>\nstream\nq Q\nendstream");
+    OBJ(5, "<< /Type /Outlines /First 7 0 R /Last %d 0 R /Count %d >>", N + 6, N);
+    OBJ(6, "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents %s >>", hex16(txt, hex));
+    for (k = 0; k < N; k++) {
+        char title[80], next[32] = "";
+        NAME(k);
+        snprintf(title, sizeof title, "%s 이력서", nm);
+        if (k + 1 < N) snprintf(next, sizeof next, "/Next %d 0 R", k + 8);
+        OBJ(k + 7, "<< /Title %s /Parent 5 0 R /Dest [3 0 R /Fit] %s >>", hex16(title, h1), next);
+    }
+    xref = b.n;
+    pb_add(&b, "xref\n0 %d\n0000000000 65535 f \n", N + 7);
+    for (i = 1; i < N + 7; i++) pb_add(&b, "%010ld 00000 n \n", off[i]);
+    pb_add(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n", N + 7, (unsigned long)xref);
+    MK_CHECK(t, b.n < cap);
+    MK_CHECK_INT(t, mk_open_memory(buf, b.n, NULL, NULL, &s), MK_OK);
+    mk_pii_opts_init(&o);
+    memset(&run, 0, sizeof run);
+    if (s) MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, &run, &h, &x, &n, NULL, NULL), MK_OK);
+    for (i = 0; i < n; i++) {
+        if (h[i].type != MK_PII_NAME || strcmp(x[i].where, "outline:title") != 0) continue;
+        if (h[i].checked) prom++;
+        k = x[i].object - 7;
+        if (k >= 0 && k < N) { NAME(k); if (!h[i].normalized || strcmp(h[i].normalized, nm) != 0) wrong++; } else wrong++;
+    }
+    MK_CHECK_INT(t, prom, N);
+    MK_CHECK_INT(t, wrong, 0);
+#undef NAME
+#undef OBJ
+    mk_pii_run_free(&run);
+    mk_pii_free(h, n);
+    free(x);
+    mk_close(s);
+    free(buf); free(txt); free(hex); free(off);
+}
+
 static void t_scan(mk_test *t) { scan_doc(t, 0); }
 static void t_scan_off(mk_test *t) { scan_doc(t, 1); }
 
@@ -220,5 +283,6 @@ const mk_test_case mk_tests_prop[] = {
     { "prop.forms", t_forms },
     { "prop.scan", t_scan },
     { "prop.scan_off", t_scan_off },
+    { "prop.many", t_many },
     { NULL, NULL },
 };

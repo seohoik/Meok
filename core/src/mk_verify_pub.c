@@ -29,6 +29,9 @@ mk_status mk_verify_report_file(const char *report_path, const char *save_report
  * for this state of the document); the CLI's --ocr and the shell do the same through that rule. */
 void mk_verify_plan_set_ocr(struct mk_verify_plan *p, int on) { if (p) p->ocr = on != 0; }
 
+/* 1.0.1: V11, the second search, for the types that were searched for (bits 1 << type; mk_verify_loose.c knows two of them). */
+void mk_verify_plan_add_second(struct mk_verify_plan *p, unsigned types) { if (p) p->second |= types & (1u << MK_PII_RRN | 1u << MK_PII_PHONE); }
+
 /* WP-2.7 (C31, 파일 검증…): a plan the person writes by hand: strings that must be gone from the whole file (V2, V3, V8), and whether the clean-up of 5.4.4 (thumbnails, structure tags,
  * private data, earlier revisions: V7) must hold too. The command line builds the same plan from --expect-gone and --cleanup. */
 mk_status mk_verify_plan_add_expect(struct mk_verify_plan *p, const char *text_utf8)

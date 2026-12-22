@@ -22,6 +22,7 @@ struct mk_verify_plan {
     int  cleanup;                                                               /* V7 also checks thumbnails, structure tree and private data */
     int  expect_pages;                                                          /* V9: the page count the file must have, 0 = not checked */
     int  ocr;                                                                   /* WP-2.5, V10: read the marked image pages with the OCR module and look for the targets (set when OCR was used on the document) */
+    unsigned second;                                                            /* 1.0.1, V11: the types (1 << MK_PII_RRN, 1 << MK_PII_PHONE) that the second search looks for */
     char count_key[12][24]; int count_val[12]; int n_count;                     /* the report's "counts by type" */
 };
 
@@ -40,6 +41,8 @@ int  mk_vp_add_seg(struct mk_verify_plan *p, int page, const float box[4]);
 void mk_vp_count(struct mk_verify_plan *p, const char *kind, int n);            /* adds n to the counter of that kind */
 /* Records the sanitise items (flags) and the strings of the non-page targets (V3), and sets cleanup. */
 int  mk_vp_from_sanitize(struct mk_verify_plan *p, const struct mk_sanitize_opts *o);
+/* V11 for the types that a pii-scan document says it searched for ("options": {"types": [...]}). 1.0.1. */
+void mk_vp_second_from_scan(struct mk_verify_plan *p, const mk_jv *doc);
 /* The page count the saved file must have (0 = not checked) and whether the clean-up of 5.4.4 must hold (V7). */
 void mk_verify_plan_options(struct mk_verify_plan *p, int expect_pages, int cleanup);
 

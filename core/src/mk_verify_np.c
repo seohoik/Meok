@@ -263,29 +263,40 @@ static int kept_take(npc *c, int target, int pg, const char *where)
     return 0;
 }
 
-static void check_one(npc *c, const char *utf8, int num, const char *kp)
+static int check_one(npc *c, const char *utf8, int num, const char *kp)
 {
-    vhit h[16];
     int n, i;
-    n = vk_find_in_utf8(c->v, utf8, h, 16);
+    vhit *h = vk_find_in_utf8(c->v, utf8, &n);
+    if (n < 0) vk_cannot(c->v, V3, "out of memory while searching a string");
+    if (vk_loose(c->v)) {                                                    /* V11 (1.0.1) reads the same strings */
+        char where[112], ko[80];
+        int pg;
+        place(c, num, kp, where, sizeof where, ko, sizeof ko, &pg);
+        vk_loose_text(c->v, vk_loose(c->v), utf8, num, pg, where, ko);
+    }
     for (i = 0; i < n; i++) {
         char where[112], ko[80];
         int pg;
         place(c, num, kp, where, sizeof where, ko, sizeof ko, &pg);
         vk_found(c->v, V3, pg, num, h[i].target, kept_take(c, h[i].target, pg, where), where, ko, NULL);
     }
+    free(h);
+    return n;
 }
 
-/* A string is read plainly and through each decoding that a recipient applies at once (percent, numeric references, script escapes: mk_dec.c, the views of the sweep). */
+/* A string is read plainly and through each decoding that a recipient applies at once (percent, numeric references, script escapes: mk_dec.c, the views of the sweep), and, when it holds tags
+ * (an annotation's /RC, a field's /RV) and nothing was found in it as it stands, as the words a reader sees (1.0.1: a number of which one half is bold). */
 static void check_text(npc *c, const char *utf8, int num, const char *kp)
 {
-    int kind;
+    int kind, n;
+    char *words;
     if (!utf8 || !utf8[0]) return;
-    check_one(c, utf8, num, kp);
+    n = check_one(c, utf8, num, kp);
     for (kind = MK_DEC_PERCENT; kind < MK_DEC_KINDS; kind++) {
         mk_dec d;
-        if (mk_dec_run(kind, utf8, &d) > 0) { check_one(c, d.s, num, kp); mk_dec_free(&d); }
+        if (mk_dec_run(kind, utf8, &d) > 0) { n += check_one(c, d.s, num, kp); mk_dec_free(&d); }
     }
+    if (n == 0 && (words = mk_markup_text(utf8)) != NULL) { check_one(c, words, num, kp); free(words); }
 }
 
 static void sweep(npc *c, pdf_obj *o, int num, char *kp, size_t kpn, int depth)
@@ -301,6 +312,13 @@ static void sweep(npc *c, pdf_obj *o, int num, char *kp, size_t kpn, int depth)
             pdf_obj *k = pdf_dict_get_key(ctx, o, i), *val = pdf_dict_get_val(ctx, o, i);
             const char *kn = pdf_to_name(ctx, k);
             if (kn && strlen(kn) >= 3) check_text(c, kn, num, kp);      /* a key that holds a confirmed string: old-style /Dests names (WP-2.2) */
+            if (pdf_is_stream(ctx, val) && (pdf_name_eq(ctx, k, PDF_NAME(RC)) || pdf_name_eq(ctx, k, PDF_NAME(RV)))) {       /* rich text in a stream (1.0.1) */
+                char *rich = mk_rich_source(ctx, val);
+                snprintf(kp + len, kpn - len, "/%s", kn);
+                check_text(c, rich, num, kp);
+                kp[len] = '\0';
+                free(rich);
+            }
             if (pdf_is_indirect(ctx, val)) continue;             /* its own object is visited on its own */
             snprintf(kp + len, kpn - len, "/%s", kn ? kn : "?");
             sweep(c, val, num, kp, kpn, depth + 1);
@@ -425,7 +443,7 @@ void vk_nonpage(vctx *v)
     c.used = (unsigned char *)calloc((size_t)(pl->n_kept > 0 ? pl->n_kept : 1), 1);
     if (!c.used) { vk_cannot(v, V3, "out of memory"); return; }
     len = pdf_xref_len(ctx, doc);
-    for (num = 1; num < len && vk_ntargets(v) > 0; num++) {
+    for (num = 1; num < len && (vk_ntargets(v) > 0 || vk_loose(v)); num++) {
         pdf_obj *o = NULL;
         fz_var(o);
         fz_try(ctx) {

@@ -400,7 +400,7 @@ static int overlap_more_than(const mk_pii_item *a, const mk_pii_item *b, float f
 {
     if (a->h.page != b->h.page || a->h.location != b->h.location) return 0;
     if (a->h.n_quads > 0 && b->h.n_quads > 0) return quads_share(&a->h, &b->h, grow) > frac;
-    if (a->h.n_quads == 0 && b->h.n_quads == 0 && strcmp(a->x.where, b->x.where) == 0) {
+    if (a->h.n_quads == 0 && b->h.n_quads == 0 && a->place == b->place && strcmp(a->x.where, b->x.where) == 0) {       /* 1.0.1: `where` names the kind of place; two bookmarks are two places */
         int lo = a->sb > b->sb ? a->sb : b->sb, hi = a->se < b->se ? a->se : b->se, la = a->se - a->sb, lb = b->se - b->sb;
         return hi > lo && (float)(hi - lo) > frac * (float)(la < lb ? la : lb);
     }
@@ -521,11 +521,37 @@ static int page_items(const mk_textpage *t, const mk_pii_cfg *cfg, unsigned type
     return rc;
 }
 
+/* The same value found at the same place in the text read from the picture (items [b0, b1)) and in the text under it (items [b1, n)) is one hit (1.0.1): the finding of the surer one, the boxes of
+ * the picture, because that is where the ink is. Two different values at one place are two readings of one number: both stay, so that both are marked and both are looked for afterwards. */
+static void merge_ocr(mk_pii_list *L, int b0, int b1)
+{
+    int i, j, w = b1;
+    for (j = b1; j < L->n; j++) {
+        mk_pii_item *u = &L->a[j], *o = NULL;
+        for (i = b0; i < b1 && !o; i++) {
+            mk_pii_item *c = &L->a[i];
+            if (c->h.type == u->h.type && c->h.normalized && u->h.normalized && strcmp(c->h.normalized, u->h.normalized) == 0 && overlap_more_than(c, u, 0.30f, 0.0f)) o = c;
+        }
+        if (!o) { if (w != j) L->a[w] = *u; w++; continue; }
+        if (u->h.conf > o->h.conf) {
+            mk_pii_item t = *o;
+            int uid = o->uid;
+            *o = *u; *u = t;                                                         /* the boxes go back to where they were */
+            o->uid = uid;
+            u->h.quads = o->h.quads; u->h.mask = o->h.mask; u->h.n_quads = o->h.n_quads; u->h.n_mask = o->h.n_mask;
+            o->h.quads = t.h.quads; o->h.mask = t.h.mask; o->h.n_quads = t.h.n_quads; o->h.n_mask = t.h.n_mask;
+            o->h.flags = t.h.flags; o->x.pass2 = t.x.pass2;
+        }
+        mk_text_hits_free(&u->h, 1);
+    }
+    L->n = w;
+}
+
 /* ====================================================================== non-page locations (5.3.5) */
 
-typedef struct { fz_context *ctx; pdf_document *pdf; const mk_pii_cfg *cfg; unsigned types; mk_pii_list *L; int oom; } npc;
+typedef struct { fz_context *ctx; pdf_document *pdf; const mk_pii_cfg *cfg; unsigned types; mk_pii_list *L; int oom, place; } npc;      /* place: strings read so far; every pass walks them in the same order */
 
-static void np_scan(npc *c, const char *text, int page, int loc, const char *kind, const char *key)
+static void np_string(npc *c, const char *text, int page, int loc, const char *kind, const char *key)
 {
     char where[48];
     if (!text || !*text || c->oom) return;
@@ -537,6 +563,15 @@ static void np_scan(npc *c, const char *text, int page, int loc, const char *kin
         if (r > 0) { if (mk_pii_scan_string(d.s, c->cfg, c->types, page, loc, where, c->L) < 0) c->oom = 1; mk_dec_free(&d); return; }
     }
     if (mk_pii_scan_string(text, c->cfg, c->types, page, loc, where, c->L) < 0) c->oom = 1;
+}
+
+/* holder: the annotation, bookmark, field or file specification that the string belongs to (NULL: there is only one such place). */
+static void np_scan(npc *c, pdf_obj *holder, const char *text, int page, int loc, const char *kind, const char *key)
+{
+    int i = c->L->n, num = holder ? pdf_to_num(c->ctx, holder) : 0;
+    c->place++;
+    np_string(c, text, page, loc, kind, key);
+    for (; i < c->L->n; i++) { c->L->a[i].place = c->place; c->L->a[i].x.object = num; }
 }
 
 static const char *np_text(npc *c, pdf_obj *o) { return o && pdf_is_string(c->ctx, o) ? pdf_to_text_string(c->ctx, o) : NULL; }
@@ -554,23 +589,29 @@ static void np_annots(npc *c, int pg, int links)
         if (pdf_name_eq(ctx, sub, PDF_NAME(Widget))) continue;                      /* form fields: the AcroForm walk */
         snprintf(kind, sizeof kind, "annotation:%s", pdf_to_name(ctx, sub));
         if (pdf_name_eq(ctx, sub, PDF_NAME(Link))) {
-            if (links) np_scan(c, np_text(c, pdf_dict_getl(ctx, a, PDF_NAME(A), PDF_NAME(URI), NULL)), pg, MK_LOC_ANNOT, "link", "uri");
+            if (links) np_scan(c, a, np_text(c, pdf_dict_getl(ctx, a, PDF_NAME(A), PDF_NAME(URI), NULL)), pg, MK_LOC_ANNOT, "link", "uri");
             continue;
         }
         {
-            char w[48];
+            char w[48], *rich;
             const char *body = np_text(c, pdf_dict_get(ctx, a, PDF_NAME(Contents))), *fname = NULL;
             if (pdf_name_eq(ctx, sub, PDF_NAME(FileAttachment))) {                    /* the file name and its description live in the file specification */
                 pdf_obj *fs = pdf_dict_get(ctx, a, PDF_NAME(FS));
                 fname = np_text(c, pdf_dict_get(ctx, fs, PDF_NAME(UF)));
                 if (!fname) fname = np_text(c, pdf_dict_get(ctx, fs, PDF_NAME(F)));
-                np_scan(c, fname, pg, MK_LOC_ATTACHMENT_NAME, "attachment", "file");
-                np_scan(c, np_text(c, pdf_dict_get(ctx, fs, PDF_NAME(Desc))), pg, MK_LOC_ATTACHMENT_NAME, "attachment", "description");
+                np_scan(c, fs, fname, pg, MK_LOC_ATTACHMENT_NAME, "attachment", "file");
+                np_scan(c, fs, np_text(c, pdf_dict_get(ctx, fs, PDF_NAME(Desc))), pg, MK_LOC_ATTACHMENT_NAME, "attachment", "description");
             }
             snprintf(w, sizeof w, "%s:contents", kind + 11);
-            if (!fname || !body || strcmp(body, fname) != 0) np_scan(c, body, pg, MK_LOC_ANNOT, "annotation", w);     /* the same name is not reported twice */
+            if (!fname || !body || strcmp(body, fname) != 0) np_scan(c, a, body, pg, MK_LOC_ANNOT, "annotation", w);     /* the same name is not reported twice */
             snprintf(w, sizeof w, "%s:author", kind + 11);
-            np_scan(c, np_text(c, pdf_dict_get(ctx, a, PDF_NAME(T))), pg, MK_LOC_ANNOT, "annotation", w);
+            np_scan(c, a, np_text(c, pdf_dict_get(ctx, a, PDF_NAME(T))), pg, MK_LOC_ANNOT, "annotation", w);
+            snprintf(w, sizeof w, "%s:subject", kind + 11);                               /* 1.0.1: the title line of a comment, and its rich text where that says something else than /Contents */
+            np_scan(c, a, np_text(c, pdf_dict_get(ctx, a, PDF_NAME(Subj))), pg, MK_LOC_ANNOT, "annotation", w);
+            snprintf(w, sizeof w, "%s:richtext", kind + 11);
+            rich = mk_rich_text(ctx, a);
+            np_scan(c, a, rich, pg, MK_LOC_ANNOT, "annotation", w);
+            free(rich);
         }
     }
 }
@@ -584,8 +625,8 @@ static void np_fields(npc *c, pdf_obj *f, int depth, int *count)
     if (!pdf_is_dict(ctx, f) || depth > 16 || ++*count > 50000) return;
     name = np_text(c, pdf_dict_get(ctx, f, PDF_NAME(T)));
     val = np_text(c, pdf_dict_get(ctx, f, PDF_NAME(V)));
-    np_scan(c, val, -1, MK_LOC_FORM, "form", name ? name : "");
-    np_scan(c, name, -1, MK_LOC_FORM, "form-name", "");
+    np_scan(c, f, val, -1, MK_LOC_FORM, "form", name ? name : "");
+    np_scan(c, f, name, -1, MK_LOC_FORM, "form-name", "");
     kids = pdf_dict_get(ctx, f, PDF_NAME(Kids));
     n = pdf_array_len(ctx, kids);
     for (k = 0; k < n; k++) np_fields(c, pdf_array_get(ctx, kids, k), depth + 1, count);
@@ -597,7 +638,7 @@ static void np_outline(npc *c, pdf_obj *first)
     pdf_obj *stack[32], *n = first, *kid, *next;
     int depth = 0, count = 0;
     while (n && count++ < 50000) {
-        np_scan(c, np_text(c, pdf_dict_get(ctx, n, PDF_NAME(Title))), -1, MK_LOC_OUTLINE, "outline", "title");
+        np_scan(c, n, np_text(c, pdf_dict_get(ctx, n, PDF_NAME(Title))), -1, MK_LOC_OUTLINE, "outline", "title");
         kid = pdf_dict_get(ctx, n, PDF_NAME(First));
         if (kid && depth < 31) { stack[depth++] = n; n = kid; continue; }
         for (;;) {
@@ -622,9 +663,9 @@ static void np_files(npc *c, pdf_obj *node, int depth, int *count)
         const char *nm = np_text(c, pdf_dict_get(ctx, fs, PDF_NAME(UF)));
         if (!nm) nm = np_text(c, pdf_dict_get(ctx, fs, PDF_NAME(F)));
         const char *key = np_text(c, pdf_array_get(ctx, names, k));
-        if (key && (!nm || strcmp(key, nm) != 0)) np_scan(c, key, -1, MK_LOC_ATTACHMENT_NAME, "attachment", "name");   /* the tree key is usually the file name */
-        np_scan(c, nm, -1, MK_LOC_ATTACHMENT_NAME, "attachment", "file");
-        np_scan(c, np_text(c, pdf_dict_get(ctx, fs, PDF_NAME(Desc))), -1, MK_LOC_ATTACHMENT_NAME, "attachment", "description");
+        if (key && (!nm || strcmp(key, nm) != 0)) np_scan(c, fs, key, -1, MK_LOC_ATTACHMENT_NAME, "attachment", "name");   /* the tree key is usually the file name */
+        np_scan(c, fs, nm, -1, MK_LOC_ATTACHMENT_NAME, "attachment", "file");
+        np_scan(c, fs, np_text(c, pdf_dict_get(ctx, fs, PDF_NAME(Desc))), -1, MK_LOC_ATTACHMENT_NAME, "attachment", "description");
     }
     kids = pdf_dict_get(ctx, node, PDF_NAME(Kids));
     n = pdf_array_len(ctx, kids);
@@ -641,7 +682,7 @@ static void np_labels(npc *c, pdf_obj *node, int depth, int *count)
     if (!pdf_is_dict(ctx, node) || depth > 8 || ++*count > 20000) return;
     nums = pdf_dict_get(ctx, node, PDF_NAME(Nums));
     n = pdf_array_len(ctx, nums);
-    for (k = 0; k + 1 < n; k += 2) np_scan(c, np_text(c, pdf_dict_get(ctx, pdf_array_get(ctx, nums, k + 1), PDF_NAME(P))), -1, MK_LOC_METADATA, "pagelabel", "prefix");
+    for (k = 0; k + 1 < n; k += 2) np_scan(c, pdf_array_get(ctx, nums, k + 1), np_text(c, pdf_dict_get(ctx, pdf_array_get(ctx, nums, k + 1), PDF_NAME(P))), -1, MK_LOC_METADATA, "pagelabel", "prefix");
     kids = pdf_dict_get(ctx, node, PDF_NAME(Kids));
     n = pdf_array_len(ctx, kids);
     for (k = 0; k < n; k++) np_labels(c, pdf_array_get(ctx, kids, k), depth + 1, count);
@@ -652,7 +693,7 @@ static void np_info(npc *c)
     fz_context *ctx = c->ctx;
     pdf_obj *info = pdf_dict_get(ctx, pdf_trailer(ctx, c->pdf), PDF_NAME(Info));
     int i, n = pdf_is_dict(ctx, info) ? pdf_dict_len(ctx, info) : 0;
-    for (i = 0; i < n; i++) np_scan(c, np_text(c, pdf_dict_get_val(ctx, info, i)), -1, MK_LOC_METADATA, "info", pdf_to_name(ctx, pdf_dict_get_key(ctx, info, i)));
+    for (i = 0; i < n; i++) np_scan(c, NULL, np_text(c, pdf_dict_get_val(ctx, info, i)), -1, MK_LOC_METADATA, "info", pdf_to_name(ctx, pdf_dict_get_key(ctx, info, i)));
 }
 
 static void np_xmp(npc *c)
@@ -669,7 +710,7 @@ static void np_xmp(npc *c)
         n = fz_buffer_storage(ctx, b, &d);
         if (d && n && n < (1u << 20)) {                                             /* the whole packet as text; tags only add boundaries */
             char *s = dupn((const char *)d, n);
-            if (s) { np_scan(c, s, -1, MK_LOC_METADATA, "xmp", ""); free(s); } else c->oom = 1;
+            if (s) { np_scan(c, NULL, s, -1, MK_LOC_METADATA, "xmp", ""); free(s); } else c->oom = 1;
         }
     }
     fz_always(ctx) fz_drop_buffer(ctx, b);
@@ -697,7 +738,7 @@ static int scan_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg *c
     pdf_obj *root;
     if (!s->pdf) return 0;
     fz_var(failed); fz_var(cnt);
-    c.ctx = ctx; c.pdf = s->pdf; c.cfg = cfg; c.types = types; c.L = L; c.oom = 0;
+    c.ctx = ctx; c.pdf = s->pdf; c.cfg = cfg; c.types = types; c.L = L; c.oom = 0; c.place = 0;
     root = pdf_dict_get(ctx, pdf_trailer(ctx, s->pdf), PDF_NAME(Root));
     if (o->scan_annotations) NP_TRY("annotations", for (pg = 0; pg < np; pg++) np_annots(&c, pg, 1));
     if (o->scan_forms) { cnt = 0; NP_TRY("forms", { pdf_obj *fl = pdf_dict_getl(ctx, root, PDF_NAME(AcroForm), PDF_NAME(Fields), NULL); int k, n = pdf_array_len(ctx, fl);
@@ -716,34 +757,60 @@ static int scan_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg *c
 
 /* ====================================================================== confirmed names, found everywhere (decision 0008) */
 
-#define MAXPROM 256
 #define KEEP_ENTRIES 3000000        /* stream entries kept for the second pass: 12 MB; pages beyond that are read again */
 
 typedef struct { char norm[64]; int uid; } prom;
+typedef struct { prom *a; int n, cap, *slot, nslot; } proms;                      /* 1.0.1: as many names as the document confirms (a cut at 256 left the later names of a long roster in the file); slot: a hash index, -1 is free */
+
+static void proms_free(proms *p) { free(p->a); free(p->slot); memset(p, 0, sizeof *p); }
+
+static int proms_find(const proms *p, const char *norm, unsigned *at)
+{
+    unsigned h = 2166136261u;
+    const char *c;
+    if (!p->nslot) return -1;
+    for (c = norm; *c; c++) h = (h ^ (unsigned char)*c) * 16777619u;
+    for (h &= (unsigned)p->nslot - 1; p->slot[h] >= 0; h = (h + 1) & ((unsigned)p->nslot - 1)) if (strcmp(p->a[p->slot[h]].norm, norm) == 0) return p->slot[h];
+    if (at) *at = h;
+    return -1;
+}
+
+static int proms_grow(proms *p)
+{
+    int nc = p->cap ? p->cap * 2 : 64, ns = nc * 2, i, *slot;
+    prom *na = (prom *)realloc(p->a, (size_t)nc * sizeof *na);
+    if (!na) return -1;
+    p->a = na;
+    if (!(slot = (int *)malloc((size_t)ns * sizeof *slot))) return -1;
+    for (i = 0; i < ns; i++) slot[i] = -1;
+    free(p->slot); p->slot = slot; p->nslot = ns; p->cap = nc;
+    for (i = 0; i < p->n; i++) { unsigned at = 0; proms_find(p, p->a[i].norm, &at); p->slot[at] = i; }
+    return 0;
+}
 
 /* The normalised stream of a page kept from the first pass (4 bytes an entry): the second pass runs the matcher on it first and reads a page again only when
  * it finds the name there, so a document that confirms a name does not pay for a second extraction of every page. */
-typedef struct { uint32_t *cp[2]; int n[2]; unsigned char split[2]; } pkeep;       /* split: the page implies word spaces by position, which the kept copy cannot show (WP-2.3b) */
+typedef struct { uint32_t *cp[4]; int n[4]; unsigned char split[4], lost; } pkeep;       /* split: the page implies word spaces by position, which the kept copy cannot show (WP-2.3b); 2 and 3: the text read from the picture; lost: something could not be kept (1.0.1) */
 
-static void keep_page(pkeep *k, const mk_textpage *t, long *budget)
+static void keep_page(pkeep *k, const mk_textpage *t, int at, long *budget)
 {
     int pass, i;
     for (pass = 0; pass < 2; pass++) {
         const mk_textpage *p = pass == 0 ? t : t->alt;
-        if (!p || p->n_norm <= 0 || *budget < p->n_norm) continue;
-        k->cp[pass] = (uint32_t *)malloc((size_t)p->n_norm * sizeof *k->cp[pass]);
-        if (!k->cp[pass]) continue;
-        memcpy(k->cp[pass], p->norm, (size_t)p->n_norm * sizeof *k->cp[pass]);
-        k->n[pass] = p->n_norm; *budget -= p->n_norm;
-        for (i = 1; i < p->n_norm && !k->split[pass]; i++) if (mk_text_word_gap(p, i)) k->split[pass] = 1;
+        int s = at + pass;
+        if (!p || p->n_norm <= 0) continue;
+        if (*budget < p->n_norm || !(k->cp[s] = (uint32_t *)malloc((size_t)p->n_norm * sizeof *k->cp[s]))) { k->lost = 1; continue; }
+        memcpy(k->cp[s], p->norm, (size_t)p->n_norm * sizeof *k->cp[s]);
+        k->n[s] = p->n_norm; *budget -= p->n_norm;
+        for (i = 1; i < p->n_norm && !k->split[s]; i++) if (mk_text_word_gap(p, i)) k->split[s] = 1;
     }
 }
 
 static void keep_free(pkeep *k, int n)
 {
-    int i;
+    int i, s;
     if (!k) return;
-    for (i = 0; i < n; i++) { free(k[i].cp[0]); free(k[i].cp[1]); }
+    for (i = 0; i < n; i++) for (s = 0; s < 4; s++) free(k[i].cp[s]);
     free(k);
 }
 
@@ -751,8 +818,8 @@ static void keep_free(pkeep *k, int n)
 static int keep_matches(const pkeep *k, const mk_pii_cfg *cfg)
 {
     int pass, found = 0;
-    if (!k->cp[0]) return 1;                                                         /* nothing kept for this page: read it */
-    for (pass = 0; pass < 2 && !found; pass++) {
+    if (k->lost || (!k->cp[0] && !k->cp[2])) return 1;                               /* nothing kept for this page, or not all of it: read it */
+    for (pass = 0; pass < 4 && !found; pass++) {
         mk_pii_stream st;
         mk_pii_ml ml;
         if (!k->cp[pass]) continue;
@@ -776,25 +843,28 @@ static int hangul_name(const char *s)
 }
 
 /* The distinct Hangul name strings with at least one checked hit of layer (a) or (b), each with the uid of its first such hit (WP-4.7, R11). */
-static int collect_sources(const mk_pii_list *L, prom *pr, int cap)
+static int collect_sources(const mk_pii_list *L, proms *pr)
 {
-    int i, k, n = 0;
+    int i;
     for (i = 0; i < L->n; i++) {
         const mk_pii_item *it = &L->a[i];
+        char norm[sizeof pr->a[0].norm];
+        unsigned at = 0;
         if (it->h.type != MK_PII_NAME || (it->x.layer != 'b' && it->x.layer != 'a') || !it->h.checked || !it->h.normalized || !hangul_name(it->h.normalized)) continue;
-        for (k = 0; k < n && strcmp(pr[k].norm, it->h.normalized) != 0; k++) { }
-        if (k < n || n == cap) continue;
-        snprintf(pr[n].norm, sizeof pr[n].norm, "%s", it->h.normalized);
-        pr[n++].uid = it->uid;
+        if (pr->n == pr->cap && proms_grow(pr) != 0) return -1;
+        snprintf(norm, sizeof norm, "%s", it->h.normalized);
+        if (proms_find(pr, norm, &at) >= 0) continue;
+        memcpy(pr->a[pr->n].norm, norm, sizeof norm);
+        pr->a[pr->n].uid = it->uid;
+        pr->slot[at] = pr->n++;
     }
-    return n;
+    return 0;
 }
 
-static int source_uid(const prom *pr, int n, const char *norm)
+static int source_uid(const proms *pr, const char *norm)
 {
-    int k;
-    for (k = 0; k < n; k++) if (strcmp(pr[k].norm, norm) == 0) return pr[k].uid;
-    return 0;
+    int k = proms_find(pr, norm, NULL);
+    return k >= 0 ? pr->a[k].uid : 0;
 }
 
 /* The hit becomes (or is made) a propagated one: Medium, checked, from its source. */
@@ -813,9 +883,10 @@ static void make_prop(mk_pii_item *it, const char *variant, int from_uid)
 /* Any unchecked Low-confidence name hit (whether layer (b) weak context or layer (c) sweep) is upgraded when confirmed elsewhere (WP-4.7, R11). */
 static int upgradable(const mk_pii_item *it) { return it->h.type == MK_PII_NAME && !it->h.checked && it->h.conf == MK_CONF_LOW; }
 
-static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list *L, const prom *pr, int npr, int pf, int pt)
+/* base: where the hits that this pass adds for the page begin (a page has two texts when it was recognised: 1.0.1). */
+static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list *L, const proms *pr, int pf, int pt, int base)
 {
-    int base = L->n, pass, i, rc = 0;
+    int pass, i, rc = 0;
     for (pass = 0; pass < 2 && !rc; pass++) {
         const mk_textpage *p = pass == 0 ? t : t->alt;
         mk_pii_stream st;
@@ -843,7 +914,7 @@ static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list
             for (j = pf; j < pt && hit < 0; j++) if (L->a[j].h.type == MK_PII_NAME && overlap_more_than(&L->a[j], &probe, 0.5f, 1.0f)) hit = j;
             for (j = base; j < L->n && hit < 0; j++) if (L->a[j].h.type == MK_PII_NAME && overlap_more_than(&L->a[j], &probe, 0.5f, 1.0f)) hit = j;
             if (hit >= 0) {                                                          /* already reported: upgrade it in place, never a second hit */
-                if (upgradable(&L->a[hit])) make_prop(&L->a[hit], m->variant, source_uid(pr, npr, m->norm));
+                if (upgradable(&L->a[hit])) make_prop(&L->a[hit], m->variant, source_uid(pr, m->norm));
                 mk_text_hits_free(&h, 1);
                 continue;
             }
@@ -851,7 +922,7 @@ static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list
             it->h = h;
             fill_item(it, m);
             it->x.pass2 = pass;
-            make_prop(it, m->variant, source_uid(pr, npr, m->norm));
+            make_prop(it, m->variant, source_uid(pr, m->norm));
         }
         if (ml.oom) rc = -1;
         mk_pii_ml_free(&ml);
@@ -859,7 +930,7 @@ static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list
     return rc;
 }
 
-static int promote_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg *cfg, mk_pii_list *L, const prom *pr, int npr)
+static int promote_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg *cfg, mk_pii_list *L, const proms *pr)
 {
     mk_pii_list L2;
     int k, j, rc = 0;
@@ -870,7 +941,7 @@ static int promote_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg
         int hit = -1, uid;
         for (j = 0; j < L->n && hit < 0; j++) if (L->a[j].h.type == MK_PII_NAME && overlap_more_than(&L->a[j], n2, 0.5f, 0.0f)) hit = j;
         if (hit >= 0) {
-            if (upgradable(&L->a[hit])) make_prop(&L->a[hit], n2->x.variant, source_uid(pr, npr, n2->h.normalized));
+            if (upgradable(&L->a[hit])) make_prop(&L->a[hit], n2->x.variant, source_uid(pr, n2->h.normalized));
             continue;
         }
         if (!(it = list_add(L))) { rc = -1; break; }
@@ -878,7 +949,7 @@ static int promote_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg
         *it = *n2;                                                                   /* the strings move with the item */
         it->uid = uid;
         memset(&n2->h, 0, sizeof n2->h);
-        make_prop(it, it->x.variant, source_uid(pr, npr, it->h.normalized));
+        make_prop(it, it->x.variant, source_uid(pr, it->h.normalized));
     }
     mk_pii_list_free(&L2);
     return rc;
@@ -888,18 +959,20 @@ static int promote_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg
 static mk_status propagate_names(mk_session *s, const mk_pii_opts *o, mk_pii_run *run, const mk_pii_cfg *cfg, mk_pii_list *L, const int *pages, int npg,
                                  int tflags, int do_nonpage, const pkeep *pk, mk_progress *p)
 {
-    prom pr[MAXPROM];
-    int npr = collect_sources(L, pr, MAXPROM), i, j, rc = 0, np = mk_page_count(s), *pf, *pt;
+    proms pr;
+    int npr, i, j, rc = 0, np = mk_page_count(s), *pf, *pt;
     mk_name_query *q;
     mk_name_cfg nf;
     mk_name_ctx *nc2;
     mk_pii_cfg c2;
     double t0;
-    if (npr == 0) return MK_OK;
+    memset(&pr, 0, sizeof pr);
+    if (collect_sources(L, &pr) != 0) { proms_free(&pr); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
+    if ((npr = pr.n) == 0) { proms_free(&pr); return MK_OK; }
     t0 = mk_os_now_ms();
     q = (mk_name_query *)calloc((size_t)npr, sizeof *q);
     pf = (int *)malloc((size_t)(np > 0 ? np : 1) * sizeof *pf); pt = (int *)calloc((size_t)(np > 0 ? np : 1), sizeof *pt);
-    if (!q || !pf || !pt) { free(q); free(pf); free(pt); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
+    if (!q || !pf || !pt) { free(q); free(pf); free(pt); proms_free(&pr); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
     for (i = 0; i < np; i++) pf[i] = -1;
     for (j = 0; j < L->n; j++) {                                                     /* where each page's hits of the first pass sit */
         int pg = L->a[j].h.page;
@@ -907,28 +980,30 @@ static mk_status propagate_names(mk_session *s, const mk_pii_opts *o, mk_pii_run
         if (pf[pg] < 0) pf[pg] = j;
         pt[pg] = j + 1;
     }
-    for (i = 0; i < npr; i++) snprintf(q[i].display, sizeof q[i].display, "%s", pr[i].norm);
+    for (i = 0; i < npr; i++) snprintf(q[i].display, sizeof q[i].display, "%s", pr.a[i].norm);
     memset(&nf, 0, sizeof nf);
     if (run) { nf.mark_title = run->name_mark_title; nf.stop = run->stop_words; nf.n_stop = run->n_stop; }
     nc2 = mk_name_ctx_promoted(q, npr, &nf);
     free(q);
-    if (!nc2) { free(pf); free(pt); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
+    if (!nc2) { free(pf); free(pt); proms_free(&pr); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
     c2 = *cfg;
     c2.names = nc2;
     for (i = 0; i < npg && !rc; i++) {
-        mk_textpage *t = NULL;
-        int pg = pages ? pages[i] : i;
+        mk_textpage *t = NULL, *oc;
+        int pg = pages ? pages[i] : i, base = L->n, from, to;
         mk_status ts;
-        if (p && p->abort) { mk_name_ctx_free(nc2); free(pf); free(pt); return mk_fail(s, MK_E_CANCELLED, "CANCELLED", "the scan was cancelled"); }
+        if (p && p->abort) { mk_name_ctx_free(nc2); free(pf); free(pt); proms_free(&pr); return mk_fail(s, MK_E_CANCELLED, "CANCELLED", "the scan was cancelled"); }
         if (pk && !keep_matches(&pk[i], &c2)) continue;                              /* the kept stream has no promoted name: the page is not read again */
-        if ((ts = mk_text_page(s, pg, tflags, &t)) != MK_OK) { mk_name_ctx_free(nc2); free(pf); free(pt); return ts; }
-        if (t->scanned) { mk_textpage *oc = mk_ocr_cached_text(s, pg, t); if (oc) { mk_text_free(t); t = oc; } }      /* WP-2.5: the same index as the first pass */
-        rc = promote_page(t, &c2, L, pr, npr, pf[pg] < 0 ? 0 : pf[pg], pf[pg] < 0 ? 0 : pt[pg]);
+        if ((ts = mk_text_page(s, pg, tflags, &t)) != MK_OK) { mk_name_ctx_free(nc2); free(pf); free(pt); proms_free(&pr); return ts; }
+        from = pf[pg] < 0 ? 0 : pf[pg]; to = pf[pg] < 0 ? 0 : pt[pg];
+        oc = t->scanned ? mk_ocr_cached_text(s, pg, t) : NULL;                       /* WP-2.5: the same texts as the first pass */
+        if (oc) { rc = promote_page(oc, &c2, L, &pr, from, to, base); mk_text_free(oc); }
+        if (!rc) rc = promote_page(t, &c2, L, &pr, from, to, base);
         mk_text_free(t);
     }
-    if (!rc && do_nonpage) rc = promote_nonpage(s, o, &c2, L, pr, npr);
+    if (!rc && do_nonpage) rc = promote_nonpage(s, o, &c2, L, &pr);
     mk_name_ctx_free(nc2);
-    free(pf); free(pt);
+    free(pf); free(pt); proms_free(&pr);
     if (rc < 0) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory while looking for the confirmed names");
     if (run) { run->propagated_names = npr; run->ms_propagate = mk_os_now_ms() - t0; }
     return MK_OK;
@@ -949,6 +1024,7 @@ static int by_position(const void *pa, const void *pb)
     }
     if (a->h.location != b->h.location) return a->h.location < b->h.location ? -1 : 1;
     if ((c = strcmp(a->x.where, b->x.where)) != 0) return c;
+    if (a->place != b->place) return a->place < b->place ? -1 : 1;
     return a->sb - b->sb;
 }
 
@@ -1032,12 +1108,16 @@ mk_status mk_pii_scan_ex(mk_session *s, const mk_pii_opts *o, mk_pii_run *run, m
         if (run && t->unreliable && push_page(&run->unreliable, &run->n_unreliable, pg) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
         if (run && t->scanned && push_page(&run->scanned, &run->n_scanned, pg) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
         if (run && t->picture && !t->scanned && push_page(&run->picture, &run->n_picture, pg) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");    /* WP-2.7 (C50) */
-        if (st == MK_OK && t->scanned) {                                                 /* WP-2.5: a scanned page that was recognised is matched from its OCR index; the warning above stays */
-            mk_textpage *oc = mk_ocr_cached_text(s, pg, t);
-            if (oc) { mk_text_free(t); t = oc; }
+        {                                                                                /* WP-2.5: a scanned page that was recognised is matched from its OCR index; the warning above stays. 1.0.1: and from the
+                                                                                          * text that the scanner's own recognition left under the picture: either reading may have what the other misread */
+            mk_textpage *oc = st == MK_OK && t->scanned ? mk_ocr_cached_text(s, pg, t) : NULL;
+            int b0 = L.n, b1, bad = oc && page_items(oc, &cfg, p0, &L) < 0;
+            b1 = L.n;
+            if (st == MK_OK && (bad || page_items(t, &cfg, p0, &L) < 0)) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory while matching page %d", pg + 1);
+            if (st == MK_OK && b1 > b0) merge_ocr(&L, b0, b1);
+            if (pk && st == MK_OK) { keep_page(&pk[i], t, 0, &keep_budget); if (oc) keep_page(&pk[i], oc, 2, &keep_budget); }
+            mk_text_free(oc);
         }
-        if (st == MK_OK && page_items(t, &cfg, p0, &L) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory while matching page %d", pg + 1);
-        if (pk && st == MK_OK) keep_page(&pk[i], t, &keep_budget);
         t2 = mk_os_now_ms();
         if (run && run->ms_index) run->ms_index[i] = t1 - t0;
         if (run && run->ms_match) run->ms_match[i] = t2 - t1;
@@ -1131,6 +1211,7 @@ void mk_pii_items_json(mk_json_out *j, const mk_hit *hits, const mk_pii_info *in
         mk_json_kint(j, "page", h->page < 0 ? -1 : h->page + 1);
         mk_json_kstr(j, "location", h->location >= 0 && h->location <= MK_LOC_ATTACHMENT_NAME ? loc[h->location] : "?");
         if (x->where[0]) mk_json_kstr(j, "where", x->where);
+        if (x->object > 0) mk_json_kint(j, "object", x->object);
         mk_json_kstr(j, "text", h->text);
         mk_json_kstr(j, "normalized", h->normalized);
         mk_json_key(j, "quads"); write_quads(j, h->quads, h->n_quads);

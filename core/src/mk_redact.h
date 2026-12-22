@@ -110,7 +110,7 @@ void mk_sweep_list_free(mk_sweep_list *l);
 
 /* A growing list of targets whose strings it owns (the CLI builds one from a scan file or a live scan). location is an MK_LOC_*; page is 0-based or -1. */
 typedef struct { mk_np_target *t; int n, cap; } mk_np_list;
-int  mk_np_list_add(mk_np_list *l, int location, int page, const char *where, const char *text, const char *normalized);   /* 0, or -1 when out of memory */
+int  mk_np_list_add(mk_np_list *l, int location, int page, int object, const char *where, const char *text, const char *normalized);   /* 0, or -1 when out of memory */
 void mk_np_list_free(mk_np_list *l);
 int  mk_np_location(const char *name);                                  /* "annotation", "form", "outline", "metadata", "attachment_name" to MK_LOC_*; -1 otherwise */
 int  mk_np_add_item(mk_np_list *l, const mk_jv *item);                  /* mk_cmd_sanitize.c: one non-page item of a pii-scan document; 0 added, 1 unusable, -1 out of memory */

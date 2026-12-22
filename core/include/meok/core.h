@@ -366,6 +366,7 @@ mk_status   mk_render_list_ex(void *fz_ctx_clone, void *display_list, float zoom
                               int *w, int *h, unsigned char **bgra_out, mk_render_cookie *c);
 /* 1 when MuPDF had to repair the file (design 6.9 "Damaged file"): the shell shows the notice. Cheap; mk_doc_info() is not. */
 int         mk_was_repaired(mk_session *s);
+int         mk_reload_count(mk_session *s);          /* 1.0.1: how often a save has replaced the document by the saved file, which numbers its objects anew: object numbers kept from an earlier count are void */
 /* PNG file from a BGRA bitmap (alpha is written as opaque), through MuPDF's PNG writer and a private context, so it needs no
  * session: the self-test screenshots (design 8.5). */
 mk_status   mk_write_png_bgra(const char *path_utf8, const unsigned char *bgra, int w, int h);
@@ -385,7 +386,7 @@ mk_status   mk_write_png_bgra(const char *path_utf8, const unsigned char *bgra, 
  * MK_E_UNSUPPORTED with no hits at all. TEXT_UNRELIABLE, SCANNED_PAGE and PICTURE_PAGE (5.2) are written into `warnings`, which the caller opens
  * as a JSON array first (mk_text_warnings_json does the same); a page with either warning is never silently "0 found".
  *
- * Non-page locations (5.3.5, WP-1.4): annotation contents and authors, link URIs, form field names and values, outline titles, the
+ * Non-page locations (5.3.5, WP-1.4): annotation contents, authors, subjects and rich text (the last two 1.0.1), link URIs, form field names and values, outline titles, the
  * Info dictionary, XMP text and attachment names and descriptions are scanned by the same matchers (opts.scan_*). Their hits have
  * location MK_LOC_ANNOT / _FORM / _OUTLINE / _METADATA / _ATTACHMENT_NAME, no quads, and page -1 except annotations and links (their page).
  * Applying them (blanking the item) is sanitising, WP-1.7. */
@@ -406,6 +407,7 @@ typedef struct mk_pii_info {
     char        layer;              /* WP-1.5, names: 'a' typed, 'b' context, 'c' sweep; 0 for every other type */
     const char *variant;            /* WP-1.5, names: the variant of 5.3.3 ("exact", "spaced", "latin" ...) or the trigger ("label" ...), static */
     int         from;               /* decision 0008, propagated names: the id of the hit that confirmed the name, 0 for every other hit (see the block at the end) */
+    int         object;             /* 1.0.1, non-page hits: the object number of the annotation, bookmark, field or file specification that holds the string, 0 when it has none: two bookmarks share a `where` */
 } mk_pii_info;
 
 /* Inputs and outputs of one scan that the 4.5 signature cannot carry. All fields zero = defaults. */
@@ -619,12 +621,14 @@ typedef struct {
  * Hidden layers are reported only (5.5). Earlier revisions go with every save (full rewrite): the report says how many the source had.
  *
  * TARGETS (5.3.5, carried item C19). A mk_np_target is one checked hit with location != MK_LOC_PAGE (mk_np_targets_collect builds the array from a scan; the
- * strings stay owned by the hits). `where` is mk_pii_info.where ("annotation:Text:contents", "annotation:Text:author", "link:uri", "attachment:file",
+ * strings stay owned by the hits). `where` is mk_pii_info.where ("annotation:Text:contents", "annotation:Text:author", "annotation:Text:subject", "annotation:Text:richtext", "link:uri", "attachment:file",
  * "attachment:description", "attachment:name", "form:<field>", "form-name", "outline:title", "info:<Key>", "xmp"), `text` the matched text, `page` the 0-based
  * page of an annotation or link or -1. Applying a target finds the items at that place whose text contains `text` (so a scan of another session or of the
- * same file in another process works; two equal strings in two items are both treated) and then:
+ * same file in another process works; two equal strings in two items are both treated, unless `object` (1.0.1, mk_pii_info.object; 0 = any) says which one is meant) and then:
  *   annotation contents  the matched text becomes "***" in /Contents and /RC goes; an annotation whose appearance draws text (FreeText, Stamp, any with a
  *                        font in its appearance) is deleted instead; annotation author: /T is deleted; link URI: the link is deleted;
+ *   annotation subject   the matched text becomes "***" in /Subj; rich text (/RC, reported only where it says something else than /Contents): /RC is deleted, or the
+ *                        annotation when its appearance draws text (1.0.1);
  *   outline title        the matched text becomes "***" (the outline keeps its structure); with opts.bookmarks = MK_SAN_BM_HITS the bookmark is removed
  *                        instead, its children take its place and /First /Last /Prev /Next /Parent /Count are rewritten;
  *   Info field           the key is deleted; XMP: the whole packet is deleted (a packet cannot be edited safely);
@@ -643,7 +647,7 @@ enum { MK_SAN_INFO_KEEP = 0, MK_SAN_INFO_SHARE = 1, MK_SAN_INFO_ALL = 2 };      
 enum { MK_SAN_COMMENTS_KEEP = 0, MK_SAN_COMMENTS_REMOVE = 1, MK_SAN_COMMENTS_FLATTEN = 2 };
 enum { MK_SAN_BM_KEEP = 0, MK_SAN_BM_ALL = 1, MK_SAN_BM_HITS = 2 };
 enum { MK_SAN_FORMS_KEEP = 0, MK_SAN_FORMS_FLATTEN = 1 };
-typedef struct mk_np_target { int location; int page; const char *where; const char *text; const char *normalized; } mk_np_target;
+typedef struct mk_np_target { int location; int page; const char *where; const char *text; const char *normalized; int object; } mk_np_target;
 struct mk_sanitize_opts {
     int info, xmp, annot_authors, comments, attachments, javascript, bookmarks, forms, cleanup;
     const mk_np_target *targets; int n_targets;
@@ -729,14 +733,14 @@ enum { MK_NAME_SUB_PROPAGATED = 4 };
  * there is no override), and the failing report is written to mk_save's `report` as {"target", "saved": false, "verify": {...}}. On success the save report has "verify" and ms.verify.
  *
  * mk_verify_file (4.5): reads the file and runs the same checks; MK_OK when every check passed, MK_E_VERIFY_FAILED otherwise, `report` receives the "verify" object either way:
- *   result "pass"|"fail", passed, remaining (failures), warnings, kept_by_choice, summary and summary_ko (5.6 wording), counts, checks[{id V1..V10, name, status pass|warn|fail|cannot_verify|not_run,
+ *   result "pass"|"fail", passed, remaining (failures), warnings, kept_by_choice, possible (V11), summary and summary_ko (5.6 wording), counts, checks[{id V1..V11, name, status pass|warn|fail|cannot_verify|not_run,
  *   failures, warnings, note, ms}], findings[{check, severity fail|warning|info, page (1-based, absent for the file), where, object, target (index in the plan's strings), kept_by_choice, message,
  *   message_ko}], tool. A finding names its place and the start of the string ("901..."), never the whole value, so a report can be filed. Checks: V1 no character of the text index
  *   (both ActualText passes, every layer on) has its centre inside a mark; V2 every confirmed string is absent from every page's text (spaces, line breaks, width and dashes tolerated), an occurrence
  *   inside a kept entry is only counted; V3 every string object and XML stream of the file (annotations, authors, form values, bookmarks, Info, XMP, attachment names, link URIs, page labels, stamp text) and
  *   the sanitise items applied; V4 99 % of each mark's interior is black at 100 dpi; V5 a recording device finds no text, no image with pixels and no stencil under a mark (vector items warn); V6 pages that
  *   still draw the original of a blanked image (warning); V7 one revision and, for a redaction, no thumbnails, structure tree or private data; V8 the bytes of the file and of every inflated stream, in the
- *   ASCII, UTF-8, UTF-16BE and hex forms; V9 the file opens, was not repaired, has the page count and its marked pages run; V10 (OCR) is not built and says not_run. A check that cannot run is cannot_verify
+ *   ASCII, UTF-8, UTF-16BE and hex forms; V9 the file opens, was not repaired, has the page count and its marked pages run; V10 (OCR) is not built and says not_run; V11 the second search (below). A check that cannot run is cannot_verify
  *   and fails the result; one with nothing to check is not_run. */
 typedef struct mk_verify_plan mk_verify_plan;
 mk_verify_plan *mk_verify_plan_new(void);
@@ -806,6 +810,10 @@ int         mk_ocr_pages(mk_session *s, int *pages, int max);       /* how many 
 void        mk_ocr_forget(mk_session *s);
 /* V10 of the verifier on or off for a plan (mk_verify_pub.c); mk_redact_apply_ex sets it itself when the document's OCR index was used. */
 void        mk_verify_plan_set_ocr(mk_verify_plan *p, int on);
+/* 1.0.1, V11: a second, looser search of the saved file. V2, V3 and V8 prove that what was chosen is gone; they cannot say whether the search missed something. V11 reads the pages and every
+ * string of the file with its own simple rules (mk_verify_loose.c, no code shared with the matchers) for anything that looks like a number of these types (bits 1 << MK_PII_RRN and
+ * 1 << MK_PII_PHONE: what the person had searched for; other bits are ignored) and warns; it never fails a save. Kept entries are left out. The types add up; a plan without any has no V11. */
+void        mk_verify_plan_add_second(mk_verify_plan *p, unsigned types);
 #endif /* MK_CORE_WP25_H */
 /* ===== WP-2.8 addition (mk_recover.c): the recovery snapshot =====
  * Every call takes the recovery folder (the shell passes <profile>\recovery; the core never looks for the profile) and runs on the doc thread. One file per document, `<key>.mkrec`,

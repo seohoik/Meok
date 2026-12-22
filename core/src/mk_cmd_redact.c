@@ -4,6 +4,7 @@
  *          marks (any mix):  --text STR ...            every occurrence of STR (find across lines and widths), exact glyph quads
  *                            --rect PAGE:x0,y0,x1,y1 ...  a rectangle in page points (page 1-based, origin top left), snapped to whole glyphs
  *                            --auto [--types rrn,phone] [--rrn-mask back6|back7|full] [--phone-representative] [--accept high,medium,low]
+ *                                                      without --accept the low ones stay in the file and are counted in the warning LOW_CONFIDENCE_LEFT (1.0.1)
  *                            --pii TYPES               = --auto --types TYPES
  *                            --from-scan FILE [--only high,medium,low]   the document `pii-scan` printed from this very file (SCAN_OTHER_FILE otherwise, 1.0.1); default: the items it checked
  *                            --plan FILE               {"marks":[{"page":N,"quads":[[8 numbers]..] | "rect":[x0,y0,x1,y1],"vector":"touched","rasterise":true,
@@ -249,6 +250,7 @@ static int load_json(mk_cli *cli, const char *path, const char *in, int *unbound
             if (mk_sweep_list_add(&l->conf, nm) != 0 || (!hit && mk_sweep_list_add(&l->nomatch, nm) != 0)) { mk_jv_free(doc); return mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); }
         }
     }
+    if (items && l->pl) mk_vp_second_from_scan(l->pl, doc);                                /* 1.0.1: V11 */
     for (i = 0; items && i < mk_jv_size(items); i++) {
         const mk_jv *it = mk_jv_at(items, i), *pg = mk_jv_get(it, "page"), *loc = mk_jv_get(it, "location");
         const mk_jv *mask = mk_jv_get(it, "mask"), *quads = mk_jv_get(it, "quads");
@@ -353,7 +355,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     const char *in = NULL, *out = NULL, *password = NULL, *from_scan = NULL, *plan = NULL, *only_s = NULL, *accept_s = "high,medium", *rr_s = NULL, *raster_s = NULL;
     const char *lines_s = "covered", *sanitize_s = "share", *types_s = NULL, *report_f = NULL;
     const char **texts = NULL, **rects = NULL;
-    int nt = 0, nrc = 0, i, rc = 0, auto_ = 0, no_prop = 0, overwrite = 0, strict = 0, phone_rep = 0, test_undo = 0, raster_dpi = 0, npages, vec, no_verify = 0, crash_at = 0, unbound = 0;
+    int nt = 0, nrc = 0, i, rc = 0, auto_ = 0, no_prop = 0, overwrite = 0, strict = 0, phone_rep = 0, test_undo = 0, raster_dpi = 0, npages, vec, no_verify = 0, crash_at = 0, unbound = 0, accept_chosen = 0, left = 0;
     struct mk_verify_plan *vplan = NULL;
     char *vjson = NULL;
     unsigned only = 0, accept = 0, types = 0;
@@ -398,7 +400,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
             else if (strcmp(a, "--types") == 0) types_s = v;
             else if (strcmp(a, "--pii") == 0) { types_s = v; auto_ = 1; }
             else if (strcmp(a, "--rrn-mask") == 0) rr_s = v;
-            else if (strcmp(a, "--accept") == 0) accept_s = v;
+            else if (strcmp(a, "--accept") == 0) { accept_s = v; accept_chosen = 1; }
             else if (strcmp(a, "--rasterise") == 0) raster_s = v;
             else if (strcmp(a, "--raster-dpi") == 0) { char *end; long d = strtol(v, &end, 10); if (*end || d < 72 || d > 600) { rc = mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--raster-dpi takes 72 to 600"); goto done; } raster_dpi = (int)d; }
             else if (strcmp(a, "--lines") == 0) lines_s = v;
@@ -504,6 +506,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
         ms = mk_pii_scan_ex(s, &po, &run, &hits, &info, &nh, &scanw, NULL);
         mk_json_end_array(&scanw);
         if (ms != MK_OK) { mk_pii_run_free(&run); rc = mk_cli_session_failed(cli, s, ms); goto done; }
+        mk_verify_plan_add_second(ml.pl, po.types);                                       /* 1.0.1: V11 looks for the same types in the saved file, by other rules */
         for (k = 0; k < nh; k++) {
             unsigned bit = 1u << hits[k].conf;
             mk_quad *q;
@@ -512,6 +515,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
             char expect[40];
             if (!(accept & bit) || (hits[k].flags & (MK_HIT_ALLOWLISTED | MK_HIT_MASKED_ALREADY)) ||
                 (info[k].from > 0 && info[k].from <= nh && !(accept & (1u << hits[info[k].from - 1].conf)))) {          /* not accepted, or a propagated name whose source is not (0008): kept by choice (5.6) */          /* not accepted: kept by choice for the verifier (5.6) */
+                if (!(hits[k].flags & (MK_HIT_ALLOWLISTED | MK_HIT_MASKED_ALREADY))) left++;
                 if (!(hits[k].flags & MK_HIT_MASKED_ALREADY) && hits[k].normalized && hits[k].normalized[0]) {
                     if (hits[k].location == MK_LOC_PAGE && hits[k].page >= 0 && hits[k].n_quads > 0) mk_vp_add_kept(ml.pl, hits[k].page, hits[k].quads, hits[k].n_quads, "page", hits[k].normalized);
                     else if (hits[k].location != MK_LOC_PAGE) mk_vp_add_kept(ml.pl, -1, NULL, 0, info[k].where, hits[k].normalized);
@@ -519,7 +523,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
                 continue;
             }
             if (hits[k].location != MK_LOC_PAGE || hits[k].page < 0) {
-                if (hits[k].location != MK_LOC_PAGE && mk_np_list_add(&np, hits[k].location, hits[k].page, info[k].where, hits[k].text, hits[k].normalized) < 0) {
+                if (hits[k].location != MK_LOC_PAGE && mk_np_list_add(&np, hits[k].location, hits[k].page, info[k].object, info[k].where, hits[k].text, hits[k].normalized) < 0) {
                     mk_pii_free(hits, nh); free(info); mk_pii_run_free(&run); rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); goto done;
                 }
                 skipped_nonpage++; ml.by[SRC_SKIP]++; continue;
@@ -591,6 +595,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     mk_json_kint(j, "text", ml.by[SRC_TEXT]); mk_json_kint(j, "rect", ml.by[SRC_RECT]); mk_json_kint(j, "scan", ml.by[SRC_SCAN]);
     mk_json_kint(j, "auto", ml.by[SRC_AUTO]); mk_json_kint(j, "plan", ml.by[SRC_PLAN]); mk_json_kint(j, "rasterise", ml.by[SRC_RASTER]);
     mk_json_kint(j, "skipped_nonpage", skipped_nonpage);
+    mk_json_kint(j, "not_accepted", left);                               /* 1.0.1: found by --auto or --pii, below --accept: still in the file */
     mk_json_end_object(j);
     mk_json_kbool(j, "undone_before_save", undone);
     mk_json_kbool(j, "can_undo_after_apply", can_undo_apply > 0);
@@ -631,6 +636,13 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
         mk_json_kstr(j, "message", "The scan document does not say which file it was made from (an older pii-scan wrote it), so nobody checked that its marks belong to this file.");
         mk_json_end_object(j);
     }
+    if (left > 0 && !accept_chosen) {                                                     /* 1.0.1: nobody looked at these; the verifier counts them as kept, so its summary does not name them */
+        mk_json_begin_object(j);
+        mk_json_kstr(j, "code", "LOW_CONFIDENCE_LEFT");
+        mk_json_kint(j, "count", left);
+        mk_json_kstr(j, "message", "The search found these items with low confidence and left them in the file. pii-scan lists them; --accept high,medium,low redacts them as well.");
+        mk_json_end_object(j);
+    }
     if (np_unapplied > 0) {
         mk_json_begin_object(j);
         mk_json_kstr(j, "code", "NONPAGE_NOT_APPLIED");
@@ -650,9 +662,12 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     }
     {
         mk_jv *rv = mk_json_parse(mk_json_cstr(&red), strlen(mk_json_cstr(&red)), NULL, 0);
-        const mk_jv *w = rv ? mk_jv_get(rv, "warnings") : NULL;
-        warned = (w && mk_jv_size(w) > 0) || np_unapplied > 0 || ml.nomatch.n > 0 || s->repaired || unbound ||
+        const mk_jv *w = rv ? mk_jv_get(rv, "warnings") : NULL, *ps;
+        mk_jv *vv = vjson ? mk_json_parse(vjson, strlen(vjson), NULL, 0) : NULL;
+        warned = (w && mk_jv_size(w) > 0) || np_unapplied > 0 || (left > 0 && !accept_chosen) || ml.nomatch.n > 0 || s->repaired || unbound ||
                  strlen(mk_json_cstr(&scanw)) > 2 || strlen(mk_json_cstr(&ocrw)) > 2;       /* 1.0.1: a page that the search could not read is a warning, whether or not it was marked; "[]" is none */
+        if (vv && (ps = mk_jv_get(vv, "possible")) != NULL && mk_jv_num(ps) > 0) warned = 1;        /* 1.0.1: V11 found what the search may have missed */
+        mk_jv_free(vv);
         mk_jv_free(rv);
     }
     rc = strict && warned ? MK_EXIT_WARN : MK_EXIT_OK;

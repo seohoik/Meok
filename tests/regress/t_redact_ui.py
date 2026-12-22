@@ -100,8 +100,15 @@ def status_is(want):
     return check
 
 
+def possible_number(d, state):
+    """The saved file holds a number that the search does not list: the result is amber and says so."""
+    v = state["redact"]["dialog"]
+    return [] if (v["banner"], v.get("possible"), v["passed"]) == ("possible", 1, True) else ["the result is %r with %r possible number(s)" % (v["banner"], v.get("possible"))]
+
+
 TWO = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Resident %s end" % B), (40, 620, 12, "Signed by Alice Example today")]
 TABLE = [(30 + 70 * (i % COLS), 760 - 18 * (i // COLS), 8, "C%03d" % i) for i in range(ROWS * COLS)]
+SPACED = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Other 90 01 01 - 1234567 end")]
 # name: (page, script, check)
 CASES = {
     "mask_after_search": (TWO, OPEN + SCAN + "pii-button rrn7\nsleep 300\nwait-idle 10000\n" + APPLY + END, digits_gone),
@@ -109,6 +116,7 @@ CASES = {
     "mask_keeps_ticks": (TWO, OPEN + SCAN + "pii-row 1\nsleep 100\npii-button rrn7\nsleep 300\nwait-idle 10000\n" + APPLY + END, one_left),
     "mask_search_cancelled": (TWO, OPEN + SCAN + "pii-delay 3000\npii-button rrn7\nsleep 200\nkey Esc\nsleep 600\nwait-idle 10000\n" + END, back_to_list),
     "name_during_search": (TWO, OPEN + "pii-delay 1200\ncmd CmdPiiScan\nsleep 200\npii-focus name\ntype \"Alice Example\"\npii-button plus\npii-delay 0\nsleep 1800\nwait-idle 10000\n" + END, name_found),
+    "possible_number": (SPACED, OPEN + SCAN + APPLY.replace("vd-click close\nsleep 200\n", "") + END, possible_number),
     "select_all_table": (TABLE, OPEN + "cmd CmdSelectAll\nsleep 500\ncmd CmdMarkSelection\nsleep 300\n" + APPLY + END, cells_gone),
     "status_after_save": (TWO, OPEN + SCAN + APPLY + END, status_is(True)),
     "status_other_file": (TWO, OPEN + SCAN + APPLY + "open other.pdf\nwait-idle 20000\nsleep 300\n" + END, status_is(False)),

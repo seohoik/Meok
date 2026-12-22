@@ -99,7 +99,7 @@ void mk_pii_stream_of(const mk_norm *m, mk_pii_stream *st);
 /* The matchers selected by a bit mask of (1 << mk_pii_type). */
 int  mk_pii_run_matchers(const mk_pii_stream *st, const mk_pii_cfg *cfg, unsigned types, mk_pii_ml *out);
 /* Overlap rule of design 5.3.6 for two matches in one stream: how many were dropped; the winner keeps the loser as an alternate. */
-typedef struct { mk_hit h; mk_pii_info x; int sb, se; int uid, from_uid; } mk_pii_item;      /* sb, se: the stream range (non-page overlap tests); uid: serial number in the scan, from_uid: the source of a propagated name (decision 0008), 0 for none */
+typedef struct { mk_hit h; mk_pii_info x; int sb, se; int uid, from_uid; int place; } mk_pii_item;      /* sb, se: the stream range (non-page overlap tests); uid: serial number in the scan, from_uid: the source of a propagated name (decision 0008), 0 for none; place: 1.0.1, which string of the walk outside the pages it is (two bookmarks share a `where`) */
 typedef struct { mk_pii_item *a; int n, cap, oom, serial; } mk_pii_list;
 void mk_pii_list_free(mk_pii_list *l);
 /* Drops, among items[from, n), the loser of every overlap by more than 30 % of the smaller (user-supplied beats rule; then higher

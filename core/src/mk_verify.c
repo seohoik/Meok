@@ -14,6 +14,8 @@
  *   V9 file is sound               opens, was not repaired, page count, every marked page runs
  *   V10 OCR                        (WP-2.5) each marked page that is mostly picture is rendered and read by the OCR module (mk_ocr.c); a target that it can still read fails. Only when the
  *                                  plan asks for it (the document's OCR index was used), at most 30 pages; otherwise not_run, and cannot_verify when it was asked for and the engine failed
+ *   V11 second search              (1.0.1, mk_verify_loose.c) the pages and every string once more for anything that looks like a number of a type the person searched for and that the search
+ *                                  did not list. It warns and never fails; not_run when nothing was searched for
  *
  * A check that cannot run is "cannot_verify" and fails the whole result; a check with nothing to check is "not_run" and says so. Nothing passes by default. */
 #include <math.h>
@@ -165,9 +167,13 @@ int mk_vp_kept_matches_place(const mk_vp_kept *k, int page, const char *place_en
     if (strncmp(w, "annotation", 10) == 0) {
         if (!strstr(place_en, "annotation") && strncmp(place_en, "annotation", 10) != 0) return 0;
         if (strstr(w, ":author")) {
-            if (strstr(place_en, "/Contents") || strstr(place_en, "/RC") || strstr(place_en, ":contents")) return 0;
+            if (strstr(place_en, "/Contents") || strstr(place_en, "/RC") || strstr(place_en, ":contents") || strstr(place_en, "/Subj") || strstr(place_en, ":subject") || strstr(place_en, ":richtext")) return 0;
         } else if (strstr(w, ":contents")) {
-            if (strstr(place_en, "/T") || strstr(place_en, ":author")) return 0;
+            if (strstr(place_en, "/T") || strstr(place_en, ":author") || strstr(place_en, "/Subj") || strstr(place_en, ":subject")) return 0;
+        } else if (strstr(w, ":subject")) {                                                /* 1.0.1 */
+            return strstr(place_en, "/Subj") != NULL || strstr(place_en, ":subject") != NULL;
+        } else if (strstr(w, ":richtext")) {
+            return strstr(place_en, "/RC") != NULL || strstr(place_en, ":richtext") != NULL;
         }
         return 1;
     }
@@ -234,6 +240,17 @@ int mk_vp_from_sanitize(mk_verify_plan *p, const struct mk_sanitize_opts *o)
         if (s && s[0]) { if (mk_vp_add_expect(p, s, "nonpage") < 0) return -1; mk_vp_count(p, "nonpage", 1); }
     }
     return 0;
+}
+
+void mk_vp_second_from_scan(mk_verify_plan *p, const mk_jv *doc)
+{
+    const mk_jv *opt = doc ? mk_jv_get(doc, "options") : NULL, *ty = opt ? mk_jv_get(opt, "types") : NULL;
+    size_t i;
+    for (i = 0; p && ty && mk_jv_type(ty) == MK_JV_ARR && i < mk_jv_size(ty); i++) {
+        const char *t = mk_jv_str(mk_jv_at(ty, i));
+        if (t && !strcmp(t, mk_pii_type_name(MK_PII_RRN))) mk_verify_plan_add_second(p, 1u << MK_PII_RRN);
+        else if (t && !strcmp(t, mk_pii_type_name(MK_PII_PHONE))) mk_verify_plan_add_second(p, 1u << MK_PII_PHONE);
+    }
 }
 
 void mk_verify_plan_options(mk_verify_plan *p, int expect_pages, int cleanup)
@@ -320,11 +337,12 @@ struct vctx {
     void *cache;                           /* the role map of mk_verify_np.c */
     unsigned char *kept_counted;           /* per kept entry of the plan: counted in kept_n */
     int unrel[64], n_unrel;                /* WP-4.G (RR-3): the pages (0-based) whose text layer cannot be trusted, in the order read: a pass is no proof for them */
+    vloose_state *loose;                   /* V11 (1.0.1); NULL: not asked for */
     int standalone;                        /* WP-2.7 (C30): the verifier was asked about a file on its own (no save is waiting on it): the failure text must not say "nothing was saved" */
 };
 
 static const char *const k_names[NV] = { "area_empty", "targets_gone_pages", "targets_gone_other", "pixels_covered", "nothing_under_marks", "shared_images",
-                                         "cleanup_held", "raw_scan", "file_sound", "ocr" };
+                                         "cleanup_held", "raw_scan", "file_sound", "ocr", "second_search" };
 
 const char *vk_name(int chk) { return k_names[chk]; }
 
@@ -366,6 +384,7 @@ void vk_add(vctx *v, int chk, int sev, int page, int object, int target, int kep
 const mk_verify_plan *vk_plan(const vctx *v) { return v->pl; }
 int vk_ntargets(const vctx *v) { return v->pl->n_expect; }
 const char *vk_target(const vctx *v, int i) { return v->pl->expect[i]; }
+vloose_state *vk_loose(const vctx *v) { return v->loose; }
 int vk_is_digits_target(const vctx *v, int i) { const char *t = v->pl->expect[i]; int d = 0; for (; *t; t++) { if (*t >= '0' && *t <= '9') d++; else if (*t != '-' && *t != ' ') return 0; } return d >= 4; }
 
 /* A target found at `where` (page text, non-page places and the raw scan): one finding with the hint, or a kept-by-choice note. where_ko is the same place in Korean.
@@ -424,17 +443,37 @@ static int find_all(const vctx *v, const uint32_t *s, int n, vhit *out, int max)
     return c;
 }
 
-/* Does a plain string (UTF-8) contain a target? Reports through the callback of the caller via the returned list. */
-int vk_find_in_utf8(const vctx *v, const char *utf8, vhit *out, int max)
+/* All of them, malloc'd: NULL with *cnt 0 when there is none, with *cnt -1 when out of memory. */
+static vhit *find_every(const vctx *v, const uint32_t *s, int n, int *cnt)
+{
+    vhit few[32], *h;
+    int cap = 32, c = find_all(v, s, n, few, 32);
+    *cnt = 0;
+    if (c == 0) return NULL;
+    for (;;) {
+        if (!(h = (vhit *)malloc((size_t)cap * sizeof *h))) { *cnt = -1; return NULL; }
+        if (c < cap) { memcpy(h, few, (size_t)c * sizeof *h); *cnt = c; return h; }
+        free(h);
+        cap *= 8;
+        if (!(h = (vhit *)malloc((size_t)cap * sizeof *h))) { *cnt = -1; return NULL; }
+        if ((*cnt = find_all(v, s, n, h, cap)) < cap) return h;
+        free(h);
+        c = cap;
+    }
+}
+
+/* The targets that a plain string (UTF-8) contains (mk_verify_int.h). */
+vhit *vk_find_in_utf8(const vctx *v, const char *utf8, int *n)
 {
     mk_norm m;
-    int c;
-    if (!utf8 || !utf8[0] || v->npat == 0) return 0;
+    vhit *h;
+    *n = 0;
+    if (!utf8 || !utf8[0] || v->npat == 0) return NULL;
     mk_norm_init(&m);
-    if (mk_norm_utf8(&m, utf8) != 0 || m.oom) { mk_norm_free(&m); return 0; }
-    c = find_all(v, m.lc, m.n, out, max);
+    if (mk_norm_utf8(&m, utf8) != 0 || m.oom) { mk_norm_free(&m); *n = -1; return NULL; }
+    h = find_every(v, m.lc, m.n, n);
     mk_norm_free(&m);
-    return c;
+    return h;
 }
 
 /* A target string "belongs" to a kept entry when the entry's text contains it (digits compared without separators). */
@@ -573,10 +612,11 @@ static void v1_ink(vctx *v, int page)
 
 static void v2_page(vctx *v, int page, const mk_textpage *t, int alt)
 {
-    vhit hits[64];
+    vhit *hits;
     int n, i;
     if (v->npat == 0) return;
-    n = find_all(v, t->norm_lc, t->n_norm, hits, 64);
+    hits = find_every(v, t->norm_lc, t->n_norm, &n);
+    if (n < 0) vk_cannot(v, V2, "out of memory while searching a page");
     for (i = 0; i < n; i++) {
         int b = hits[i].b, e = hits[i].e, k, nin = 0, ncount = 0, entry = 0;
         for (k = b; k < e; k++) {
@@ -599,15 +639,40 @@ static void v2_page(vctx *v, int page, const mk_textpage *t, int alt)
             vk_found(v, V2, page, 0, hits[i].target, kept, where, ko, NULL);
         }
     }
+    free(hits);
+}
+
+/* V11 (1.0.1): what the second search leaves out on a page. The person saw a kept entry and left it; and the visible start of a masked number ("900101-1") followed by the digits of the next column is
+ * not one number, which the mark between them shows. */
+int vk_place_excused(const vctx *v, int page, const mk_textpage *t, int b, int e)
+{
+    int k, nin = 0, ncount = 0, have = 0;
+    float px = 0, py = 0;
+    for (k = b; k < e; k++) {
+        int src = t->norm_src[k], i;
+        float x, y;
+        if (src < 0 || src >= t->n || is_space_cp(t->ch[src].cp)) continue;
+        char_centre(&t->ch[src], &x, &y);
+        ncount++;
+        if (centre_in_kept(v->pl, page, x, y)) nin++;
+        for (i = 1; have && i < 12; i++) {
+            float f = (float)i / 12.0f;
+            int a = -1;
+            if (centre_in_areas(v->pl, page, px + (x - px) * f, py + (y - py) * f, &a)) return 1;
+        }
+        px = x; py = y; have = 1;
+    }
+    return ncount > 0 && nin * 2 >= ncount;
 }
 
 /* V10 (WP-2.5): the targets in the OCR index of a marked image page. Same search as V2 over the recognised words; a hit inside a kept-by-choice entry is counted, not a failure. */
 static void v10_page(vctx *v, int page, const mk_textpage *t)
 {
-    vhit hits[64];
+    vhit *hits;
     int n, i;
     if (v->npat == 0) return;
-    n = find_all(v, t->norm_lc, t->n_norm, hits, 64);
+    hits = find_every(v, t->norm_lc, t->n_norm, &n);
+    if (n < 0) vk_cannot(v, V10, "out of memory while searching a page");
     for (i = 0; i < n; i++) {
         int b = hits[i].b, e = hits[i].e, k, nin = 0, ncount = 0, entry = 0;
         for (k = b; k < e; k++) {
@@ -630,6 +695,7 @@ static void v10_page(vctx *v, int page, const mk_textpage *t)
             vk_found(v, V10, page, 0, hits[i].target, kept, where, ko, NULL);
         }
     }
+    free(hits);
 }
 
 #define V10_MAX_PAGES 30
@@ -711,7 +777,7 @@ static void write_finding(mk_json_out *j, const vfind *f)
     (void)hint;
     mk_json_begin_object(j);
     mk_json_kstr(j, "check", f->check == V1 ? "V1" : f->check == V2 ? "V2" : f->check == V3 ? "V3" : f->check == V4 ? "V4" : f->check == V5 ? "V5" :
-                              f->check == V6 ? "V6" : f->check == V7 ? "V7" : f->check == V8 ? "V8" : f->check == V9 ? "V9" : "V10");
+                              f->check == V6 ? "V6" : f->check == V7 ? "V7" : f->check == V8 ? "V8" : f->check == V9 ? "V9" : f->check == V10 ? "V10" : "V11");
     mk_json_kstr(j, "severity", f->sev == SEV_FAIL ? "fail" : f->sev == SEV_WARN ? "warning" : "info");
     if (f->page >= 0) mk_json_kint(j, "page", f->page + 1);
     mk_json_kstr(j, "where", f->where);
@@ -725,9 +791,10 @@ static void write_finding(mk_json_out *j, const vfind *f)
 
 static void write_report(vctx *v, mk_json_out *j, int passed, double total_ms)
 {
-    static const char *const ids[NV] = { "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10" };
+    static const char *const ids[NV] = { "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11" };
+    int possible = v->loose ? v->loose->found : 0;
     int i, fails = 0, warns = 0, c;
-    char ko[300];
+    char ko[480];
     for (i = 0; i < v->nf; i++) { if (v->f[i].sev == SEV_FAIL) fails++; else if (v->f[i].sev == SEV_WARN) warns++; }
     mk_json_begin_object(j);
     mk_json_kstr(j, "result", passed ? "pass" : "fail");
@@ -735,18 +802,29 @@ static void write_report(vctx *v, mk_json_out *j, int passed, double total_ms)
     mk_json_kint(j, "remaining", fails);
     mk_json_kint(j, "warnings", warns);
     mk_json_kint(j, "kept_by_choice", v->kept_n);
+    mk_json_kint(j, "possible", possible);                                              /* V11 (1.0.1): what looks like a number and was not listed by the search */
     mk_json_key(j, "unreliable_pages");                                                 /* WP-4.G (RR-3): 1-based */
     mk_json_begin_array(j);
     for (c = 0; c < v->n_unrel; c++) mk_json_int(j, v->unrel[c] + 1);
     mk_json_end_array(j);
     if (passed && v->n_unrel > 0) {                                                       /* WP-4.G (RR-3): verified, but not by the text of these pages */
-        char en[240], pl[80];
+        char en[440], pl[80];
         int n, k, w = 0;
         for (k = 0; k < v->n_unrel && k < 4; k++) w += snprintf(pl + w, sizeof pl - (size_t)w, "%s%d", k ? ", " : "", v->unrel[k] + 1);
         if (v->n_unrel > 4) snprintf(pl + w, sizeof pl - (size_t)w, ", ...");
-        snprintf(en, sizeof en, "Verified, but the text of page%s %s cannot be trusted: check %s by eye.", v->n_unrel > 1 ? "s" : "", pl, v->n_unrel > 1 ? "them" : "it");
+        w = snprintf(en, sizeof en, "Verified, but the text of page%s %s cannot be trusted: check %s by eye.", v->n_unrel > 1 ? "s" : "", pl, v->n_unrel > 1 ? "them" : "it");
         n = snprintf(ko, sizeof ko, "검증은 끝났지만 %s쪽의 글자 정보를 믿을 수 없습니다. 눈으로 직접 확인하세요.", pl);
+        if (possible > 0) {
+            snprintf(en + w, sizeof en - (size_t)w, " %d possible number%s that the search did not list also remain%s.", possible, possible > 1 ? "s" : "", possible > 1 ? "" : "s");
+            n += snprintf(ko + n, sizeof ko - (size_t)n, " 검색이 찾지 못한 번호로 보이는 것도 %d개 있습니다.", possible);
+        }
         if (v->kept_n > 0) n += snprintf(ko + n, sizeof ko - (size_t)n, " (의도적으로 남긴 항목 %d개)", v->kept_n);
+        mk_json_kstr(j, "summary", en);
+    } else if (passed && possible > 0) {                                                  /* V11 (1.0.1): what was chosen is gone, but the search may have missed something */
+        char en[240];
+        int n = snprintf(ko, sizeof ko, "선택한 항목은 모두 지워졌습니다. 다만 검색이 찾지 못한 번호로 보이는 것이 %d개 있습니다. 눈으로 직접 확인하세요.", possible);
+        if (v->kept_n > 0) n += snprintf(ko + n, sizeof ko - (size_t)n, " (의도적으로 남긴 항목 %d개)", v->kept_n);
+        snprintf(en, sizeof en, "Verified: everything chosen is gone, but %d possible number%s that the search did not list remain%s: check %s by eye.", possible, possible > 1 ? "s" : "", possible > 1 ? "" : "s", possible > 1 ? "them" : "it");
         mk_json_kstr(j, "summary", en);
     } else if (passed) {
         int n = snprintf(ko, sizeof ko, "검증 완료: 남은 항목 0개. 본문·주석·양식·책갈피·문서 정보를 확인했습니다.");
@@ -802,6 +880,7 @@ static void free_ctx(vctx *v)
     for (i = 0; i < v->npat; i++) vpat_free(&v->pat[i]);
     free(v->pat); free(v->f); free(v->next); free(v->kept_counted);
     vk_roles_free(v->cache);
+    vk_loose_free(v->loose);
 }
 
 /* The patterns of n strings, searchable by their first character (find_all). 0, or -1 when out of memory. */
@@ -849,7 +928,7 @@ mk_status mk_verify_image(const unsigned char *img, size_t n, const char *passwo
         char en[300];
         snprintf(en, sizeof en, "the saved file cannot be opened for checking (%s)", mk_last_error(NULL));
         vk_add(&v, V9, SEV_FAIL, -1, 0, -1, 0, "file", en, "저장한 파일을 다시 열 수 없습니다.");
-        for (i = 0; i < NV; i++) if (i != V9 && i != V7 && i != V8 && i != V10) vk_cannot(&v, i, "the file could not be opened");
+        for (i = 0; i < NV; i++) if (i != V9 && i != V7 && i != V8 && i != V10 && i != V11) vk_cannot(&v, i, "the file could not be opened");
     } else {
         v.s = s;
         np = mk_page_count(s);
@@ -864,15 +943,18 @@ mk_status mk_verify_image(const unsigned char *img, size_t n, const char *passwo
 
     if (s) {
         /* V1 and V2: one text index per page that is marked or (when there are targets) every page */
-        int want1 = plan->n_area > 0, want2 = plan->n_expect > 0;
+        int want1 = plan->n_area > 0, want2 = plan->n_expect > 0, second;
+        if (plan->second && !(v.loose = vk_loose_new())) { mk_close(s); free_ctx(&v); return MK_E_INTERNAL; }
+        second = v.loose != NULL;
         if (want1) vk_ran(&v, V1);
         if (want2) vk_ran(&v, V2);
+        if (second) vk_ran(&v, V11);
         if (p) { p->progress = 0; p->progress_max = np + 4; }
         t0 = mk_os_now_ms();
-        for (pg = 0; pg < np && (want1 || want2); pg++) {
+        for (pg = 0; pg < np && (want1 || want2 || second); pg++) {
             mk_textpage *t = NULL;
             int marked = page_has_area(plan, pg);
-            if (!marked && !want2) continue;
+            if (!marked && !want2 && !second) continue;
             if (p && p->abort) break;
             if (mk_text_page(s, pg, 0, &t) != MK_OK) {
                 char en[160];
@@ -890,6 +972,7 @@ mk_status mk_verify_image(const unsigned char *img, size_t n, const char *passwo
             }
             if (marked) { v1_page(&v, pg, t, 0); if (t->alt) v1_page(&v, pg, t->alt, 1); v1_ink(&v, pg); }
             if (want2) { v2_page(&v, pg, t, 0); if (t->alt) v2_page(&v, pg, t->alt, 1); }
+            if (second) { vk_loose_page(&v, v.loose, pg, t, 0); if (t->alt) vk_loose_page(&v, v.loose, pg, t->alt, 1); }
             mk_text_free(t);
             if (p) p->progress = pg + 1;
         }
@@ -933,6 +1016,12 @@ mk_status mk_verify_image(const unsigned char *img, size_t n, const char *passwo
     ms_of(&v, V8, t0);
     if (plan->ocr && s) { t0 = mk_os_now_ms(); v10_run(&v, s, np); ms_of(&v, V10, t0); }
     else vk_note(&v, V10, "not asked for: image text recognition was not used on this document");
+    if (v.loose) {
+        char note[200];
+        snprintf(note, sizeof note, "%d possible number(s) that the search did not list; read: the text of %d page(s) and every string outside them; %d page(s) are pictures, which this check cannot read",
+                 v.loose->found, v.loose->pages, v.loose->blind);
+        vk_note(&v, V11, note);
+    } else vk_note(&v, V11, "not asked for: no resident registration or telephone numbers were searched for");
 
     for (i = 0; i < NV; i++) { int sc = status_of(&v, i); if (sc == VS_FAIL || sc == VS_CANNOT) any_fail = 1; }
     if (plan->n_area == 0 && plan->n_expect == 0 && !plan->san_set && !plan->cleanup) {
@@ -998,16 +1087,17 @@ int mk_pfind_excuses(const mk_pfind *f, int target, const char *kept_text) { ret
 int mk_pfind_spans(const mk_pfind *f, const char *utf8, int *begin, int *end, int *target, int max)
 {
     mk_norm m;
-    vhit hits[64];
+    vhit *hits;
     int *off = NULL, ncp = 0, n, i, out = 0;
     const char *p = utf8;
     if (!utf8 || !utf8[0] || f->n == 0 || max <= 0) return 0;
     mk_norm_init(&m);
     if (mk_norm_utf8(&m, utf8) != 0 || m.oom) { mk_norm_free(&m); return 0; }
-    n = find_all(&f->v, m.lc, m.n, hits, max < 64 ? max : 64);
+    if (!(hits = (vhit *)malloc((size_t)max * sizeof *hits))) { mk_norm_free(&m); return 0; }
+    n = find_all(&f->v, m.lc, m.n, hits, max);
     if (n > 0) {                                                   /* byte offset of every code point of the string, to turn the normalised range into a byte range */
         off = (int *)malloc((size_t)(strlen(utf8) + 2) * sizeof *off);
-        if (!off) { mk_norm_free(&m); return 0; }
+        if (!off) { free(hits); mk_norm_free(&m); return 0; }
         while (*p) { off[ncp++] = (int)(p - utf8); mk_utf8_next(&p); }
         off[ncp] = (int)(p - utf8);
     }
@@ -1019,7 +1109,7 @@ int mk_pfind_spans(const mk_pfind *f, const char *utf8, int *begin, int *end, in
         if (stop <= first) continue;
         begin[out] = off[first]; end[out] = off[stop]; target[out] = hits[i].target; out++;
     }
-    free(off);
+    free(off); free(hits);
     mk_norm_free(&m);
     return out;
 }

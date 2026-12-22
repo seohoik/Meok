@@ -33,9 +33,10 @@ static struct {
     wchar_t  body[700], warn[900], title[80], target[400], orig_name[400];
     /* result */
     int      banner_kind, remaining, kept, unverified, saved_ok, passed, nwarn, nfix_pages, nfix_other, fix_pages[64], fix_ocr[64];
+    int      nposs;                                                   /* 1.0.1, V11: possible numbers that the search did not list: a pass is shown in amber as well */
     int      nunrel;                                                  /* WP-4.G (RR-3): pages whose text layer cannot be trusted: a pass is no proof for them */
     wchar_t  summary[240];
-    wchar_t  banner_text[200], last[260];
+    wchar_t  banner_text[260], last[260];
     wchar_t *lines[MAX_LINES];
     int      nlines;
     char    *json;
@@ -321,7 +322,7 @@ static const wchar_t *st_text(const char *s)
            !strcmp(s, "cannot_verify") ? rs(R_V_ST_CANNOT) : rs(R_V_ST_FAIL);
 }
 
-static const wchar_t *check_name(int n) { static const int ids[10] = {R_V_C1, R_V_C2, R_V_C3, R_V_C4, R_V_C5, R_V_C6, R_V_C7, R_V_C8, R_V_C9, R_V_C10}; return n >= 1 && n <= 10 ? rs(ids[n - 1]) : L""; }
+static const wchar_t *check_name(int n) { static const int ids[11] = {R_V_C1, R_V_C2, R_V_C3, R_V_C4, R_V_C5, R_V_C6, R_V_C7, R_V_C8, R_V_C9, R_V_C10, R_V_C11}; return n >= 1 && n <= 11 ? rs(ids[n - 1]) : L""; }
 
 /* The object that mk_save writes into its report (WP-1.8): {"target", "saved", "verify": {result "pass"|"fail", passed, remaining (the failures), warnings, kept_by_choice,
  * summary, summary_ko, checks[{id, name, status, failures, warnings}], findings[{check, severity fail|warning|info, page (1-based, absent for the file), where, message, message_ko}]}}.
@@ -332,7 +333,7 @@ static int vd_parse(const char *json)
     const mk_jv *v, *checks, *finds, *x;
     size_t i;
     int ok = 0;
-    vd.passed = vd.remaining = vd.kept = vd.nfix_pages = vd.nfix_other = vd.nwarn = vd.nunrel = 0;
+    vd.passed = vd.remaining = vd.kept = vd.nfix_pages = vd.nfix_other = vd.nwarn = vd.nunrel = vd.nposs = 0;
     vd.summary[0] = 0;
     if (!root) return 0;
     v = mk_jv_get(root, "verify");
@@ -342,6 +343,7 @@ static int vd_parse(const char *json)
     x = mk_jv_get(v, "remaining"); vd.remaining = x ? (int)mk_jv_num(x) : 0;
     x = mk_jv_get(v, "warnings"); vd.nwarn = x ? (int)mk_jv_num(x) : 0;
     x = mk_jv_get(v, "unreliable_pages"); vd.nunrel = x ? (int)mk_jv_size(x) : 0;
+    x = mk_jv_get(v, "possible"); vd.nposs = x ? (int)mk_jv_num(x) : 0;
     x = mk_jv_get(v, "kept_by_choice"); vd.kept = x ? (int)mk_jv_num(x) : 0;
     x = mk_jv_get(v, ui_is_ko() ? "summary_ko" : "summary");
     if (x && mk_jv_str(x)) { wchar_t *w = app_utf8_to_w(mk_jv_str(x)); _snwprintf(vd.summary, 240, L"%ls", w ? w : L""); free(w); }
@@ -405,12 +407,12 @@ static void show_result(const char *json, int unverified, int failed)
     if (failed || (parsed && !vd.passed)) {
         bkind = BN_FAIL;
         if (vd.remaining < 1) vd.remaining = 1;
-        if (vd.summary[0]) _snwprintf(vd.banner_text, 200, L"%ls", vd.summary); else _snwprintf(vd.banner_text, 200, rs(R_V_FAIL), vd.remaining);
+        if (vd.summary[0]) _snwprintf(vd.banner_text, 260, L"%ls", vd.summary); else _snwprintf(vd.banner_text, 200, rs(R_V_FAIL), vd.remaining);
     } else if (unverified) { bkind = BN_AMBER; _snwprintf(vd.banner_text, 200, L"%ls", rs(R_V_NONE)); }
     else if (!parsed) { bkind = BN_AMBER; _snwprintf(vd.banner_text, 200, L"%ls", rs(R_V_BADREPORT)); }
-    else if (vd.nunrel > 0 && vd.summary[0]) {                                      // WP-4.G (RR-3): "verified, but the text of page N cannot be trusted: check it by eye", in amber, never the plain pass
+    else if ((vd.nunrel > 0 || vd.nposs > 0) && vd.summary[0]) {                                      // WP-4.G (RR-3): "verified, but the text of page N cannot be trusted: check it by eye", in amber, never the plain pass
         bkind = BN_AMBER;
-        _snwprintf(vd.banner_text, 200, L"%ls", vd.summary);
+        _snwprintf(vd.banner_text, 260, L"%ls", vd.summary);
     }
     else {
         bkind = BN_PASS;
@@ -432,6 +434,7 @@ static void show_result(const char *json, int unverified, int failed)
     }
     if (bkind == BN_PASS) para(rs(R_V_PASS2));
     else if (bkind == BN_AMBER && vd.nunrel > 0 && !unverified) para(rs(R_V_UNREL2));
+    else if (bkind == BN_AMBER && vd.nposs > 0 && !unverified) para(rs(R_V_POSS2));
     else if (bkind == BN_AMBER) para(rs(R_V_NONE2));
     else if (bkind == BN_FAIL && vd.nfix_other > 0 && vd.nfix_pages == 0) para(rs(R_V_NONPAGE));
     if (vd.report_path[0] && !failed) {
@@ -586,8 +589,9 @@ void vd_dump(mk_json_out *j)
     mk_json_kbool(j, "overwrite", vd.over && vd.win && SendMessageW(vd.over, BM_GETCHECK, 0, 0) == BST_CHECKED);
     mk_json_kbool(j, "overwrite_warning_shown", vd.over_warn && vd.win && IsWindowVisible(vd.over_warn));
     mk_json_kbool(j, "name_enabled", vd.name && vd.win && IsWindowEnabled(vd.name));
-    mk_json_kstr(j, "banner", vd.banner_kind == BN_PASS ? "pass" : vd.banner_kind == BN_AMBER ? (vd.nunrel > 0 && !vd.unverified ? "unreliable" : "unverified") : vd.banner_kind == BN_FAIL ? "fail" : "");
+    mk_json_kstr(j, "banner", vd.banner_kind == BN_PASS ? "pass" : vd.banner_kind == BN_AMBER ? (vd.unverified ? "unverified" : vd.nunrel > 0 ? "unreliable" : vd.nposs > 0 ? "possible" : "unverified") : vd.banner_kind == BN_FAIL ? "fail" : "");
     mk_json_kint(j, "unreliable_pages", vd.nunrel);
+    mk_json_kint(j, "possible", vd.nposs);
     u = app_w_to_utf8(vd.banner_text); mk_json_kstr(j, "banner_text", u ? u : ""); free(u);
     u = app_w_to_utf8(vd.last); mk_json_kstr(j, "last_word", u ? u : ""); free(u);
     mk_json_kint(j, "remaining", vd.remaining);

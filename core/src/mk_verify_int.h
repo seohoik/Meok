@@ -1,11 +1,12 @@
-/* mk_verify_int.h: what the parts of the verifier share (mk_verify.c, mk_verify_np.c, mk_verify_pix.c, mk_verify_raw.c). Internal. */
+/* mk_verify_int.h: what the parts of the verifier share (mk_verify.c, mk_verify_np.c, mk_verify_pix.c, mk_verify_raw.c, mk_verify_loose.c). Internal. */
 #ifndef MK_VERIFY_INT_H
 #define MK_VERIFY_INT_H
 
 #include "mk_priv.h"
+#include "mk_text.h"
 #include "mk_verify.h"
 
-enum { V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, NV };
+enum { V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, NV };
 enum { SEV_INFO, SEV_WARN, SEV_FAIL };
 
 typedef struct vctx vctx;
@@ -23,8 +24,9 @@ const mk_vopts *vk_opts(const vctx *v);
 const mk_verify_plan *vk_plan(const vctx *v);
 int  vk_ntargets(const vctx *v);
 const char *vk_target(const vctx *v, int i);
-/* the tolerant find of V2 on a plain UTF-8 string: matches of every target (at most max) */
-int  vk_find_in_utf8(const vctx *v, const char *utf8, vhit *out, int max);
+/* the tolerant find of V2 on a plain UTF-8 string: every match of every target (malloc'd; NULL with *n 0 when there is none, with *n -1 when out of memory). 1.0.1: a cut at 16 or 64 could end
+ * the list with entries that were kept by choice, before one that was not */
+vhit *vk_find_in_utf8(const vctx *v, const char *utf8, int *n);
 int  vk_kept_text_matches(const vctx *v, int target, const char *kept_text);
 int  vk_target_is_global(const vctx *v, int target);
 int  vk_is_digits_target(const vctx *v, int target);
@@ -45,5 +47,17 @@ void mk_verify_raw_entry(vctx *v);
 void vk_undrawn(vctx *v);           /* mk_verify_form.c: V2 for forms and appearance streams that no page draws */
 int  vk_replay_page(vctx *v, int page);   /* mk_verify_pix.c: V4 and V5 of one page */
 void vk_shared(vctx *v);            /* mk_verify_pix.c: V6 */
+
+/* mk_verify_loose.c: V11 (1.0.1), the second, looser search for numbers that the first one did not list. digits: as a report never shows them; b, e: the range in the stream;
+ * weak: only white space or nothing between the halves of a resident number, so it stands on its check digit */
+typedef struct { int type, b, e, weak; char digits[20]; } vloose;
+typedef struct { int found, pages, blind; struct vloose_seen *seen; } vloose_state;      /* found: all of them, also those that the report does not list; blind: pages that are a picture */
+int  vk_loose_find(const uint32_t *lc, int n, unsigned types, vloose *out, int max);      /* weak ones only where they are more than chance: see mk_verify_loose.c */
+vloose_state *vk_loose_new(void);
+void vk_loose_free(vloose_state *z);
+void vk_loose_page(vctx *v, vloose_state *z, int page, const mk_textpage *t, int alt);
+void vk_loose_text(vctx *v, vloose_state *z, const char *utf8, int object, int page, const char *where, const char *where_ko);
+vloose_state *vk_loose(const vctx *v);                                                    /* NULL when the plan does not ask for V11 */
+int  vk_place_excused(const vctx *v, int page, const mk_textpage *t, int b, int e);       /* the characters [b, e) of the stream lie in a kept entry, or a mark lies between two of them */
 
 #endif

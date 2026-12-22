@@ -49,6 +49,8 @@ static struct {
     int      bold_dpi;
     /* options */
     int      t_name, t_rrn, t_phone, rrn_mask, rep, propagate;
+    unsigned run_types, list_types;                /* 1.0.1: the same for the types: the verifier looks for them once more (V11) */
+    int      list_numbering;                       /* 1.0.1: RMsg.numbering of the list */
     int      run_mask, list_mask;                  /* 1.0.1: the mask that the search in flight and the list were made with; the marks and what the verifier looks for go by the list's */
     RName    names[MAX_NAMES];
     int      nnames;
@@ -135,6 +137,7 @@ static const wchar_t *where_label(const char *w)
     if (!strncmp(w, "info:", 5)) return rs(R_W_INFO);
     if (!strcmp(w, "xmp")) return rs(R_W_XMP);
     if (strstr(w, ":author")) return rs(R_W_ANN_A);
+    if (!strncmp(w, "annotation:", 11) && strstr(w, ":subject")) return rs(R_W_ANN_S);
     if (!strncmp(w, "annotation:", 11)) return rs(R_W_ANN_C);
     if (!strncmp(w, "link:", 5)) return rs(R_W_LINK);
     if (!strncmp(w, "attachment", 10)) return rs(R_W_ATT);
@@ -267,6 +270,7 @@ int pii_selected(void)
 
 int pii_have_list(void) { int nm; red_marks(&nm); return pp.nh > 0 || nm > 0; }
 const RHit *pii_hits(int *n) { *n = pp.nh; return pp.h; }
+unsigned pii_searched(int *numbering) { *numbering = pp.list_numbering; return pp.have_scan ? pp.list_types : 0u; }
 void pii_options(int *rrn_mask, int *rep) { *rrn_mask = pp.have_scan ? pp.list_mask : pp.rrn_mask; *rep = pp.rep; }
 int pii_page_is_scan(int page0) { int i; for (i = 0; i < pp.n_scanned; i++) if (pp.scanned[i] == page0) return 1; return 0; }
 int pii_page_picture(int page0) { int i; for (i = 0; i < pp.n_picture; i++) if (pp.picture[i] == page0) return 1; return 0; }
@@ -680,7 +684,7 @@ static int scan_job(mk_session *s, void *arg)
                 r->layer = info[i].layer; r->checked = h->checked != 0; r->flags = h->flags; r->tags = info[i].tags;
                 r->nq = h->n_quads; r->nm = h->n_mask;
                 copy_quads(h->quads, h->n_quads, &r->q); copy_quads(h->mask, h->n_mask, &r->m);
-                r->text = rd_dup(h->text); r->norm = rd_dup(h->normalized); r->ctx = rd_dup(h->context); r->where = rd_dup(info[i].where);
+                r->text = rd_dup(h->text); r->norm = rd_dup(h->normalized); r->ctx = rd_dup(h->context); r->where = rd_dup(info[i].where); r->object = info[i].object;
             }
             m->n_scanned = run.n_scanned;
             if (run.n_scanned > 0 && run.scanned) { m->scanned = (int *)malloc((size_t)run.n_scanned * sizeof(int)); if (m->scanned) memcpy(m->scanned, run.scanned, (size_t)run.n_scanned * sizeof(int)); else m->n_scanned = 0; }
@@ -689,6 +693,7 @@ static int scan_job(mk_session *s, void *arg)
             m->n_unrel = run.n_unreliable;
             if (run.n_unreliable > 0 && run.unreliable) { m->unrel = (int *)malloc((size_t)run.n_unreliable * sizeof(int)); if (m->unrel) memcpy(m->unrel, run.unreliable, (size_t)run.n_unreliable * sizeof(int)); else m->n_unrel = 0; }
             m->propagated = run.propagated_names;
+            m->numbering = mk_reload_count(s);
         }
         if (hits) mk_pii_free(hits, n);
         free(info);
@@ -717,6 +722,7 @@ void pii_scan_start(void)
     a->serial = ++pp.serial;
     { char pv[8]; settings_value("NamePropagate", pv, sizeof pv); pp.propagate = strcmp(pv, "0") != 0; }      /* decision 0008: the setting is read at every scan, so the settings dialog takes effect at once */
     a->types = (pp.t_name || pp.nnames ? 1u << MK_PII_NAME : 0) | (pp.t_rrn ? 1u << MK_PII_RRN : 0) | (pp.t_phone ? 1u << MK_PII_PHONE : 0);
+    pp.run_types = a->types;
     a->rrn_mask = pp.run_mask = pp.rrn_mask; a->rep = pp.rep;
     a->ctx = pp.t_name && settings_num("NameContext"); a->sweep = pp.t_name && settings_num("NameSweep");
     a->propagate = pp.propagate;
@@ -756,22 +762,23 @@ static void set_mask(int mask)
 }
 
 /* Ticks that the person set or cleared stay as they are in the new list (1.0.1). Both lists are in the order of the search, so each item is looked for from the last one found, once round. */
-static int same_hit(const RHit *a, const RHit *b)
+static int same_hit(const RHit *a, const RHit *b, int same_numbers)
 {
     const char *an = a->norm ? a->norm : "", *bn = b->norm ? b->norm : "", *aw = a->where ? a->where : "", *bw = b->where ? b->where : "";
     if (a->type != b->type || a->loc != b->loc || a->page != b->page || strcmp(an, bn) || strcmp(aw, bw)) return 0;
+    if (same_numbers && a->object != b->object) return 0;                                   /* two bookmarks with the same words are two items; a save renumbers them */
     if (a->nq < 1 || b->nq < 1) return a->nq == b->nq;
     return fabsf(a->q[0].llx - b->q[0].llx) < 1.0f && fabsf(a->q[0].lly - b->q[0].lly) < 1.0f;
 }
 
-static void keep_ticks(const RHit *old, int nold, RHit *now, int nnow)
+static void keep_ticks(const RHit *old, int nold, RHit *now, int nnow, int same_numbers)
 {
     int i, k, at = 0;
     for (i = 0; i < nold; i++) {
         if (!old[i].by_hand) continue;
         for (k = 0; k < nnow; k++) {
             RHit *h = &now[(at + k) % nnow];
-            if (h->by_hand || !same_hit(&old[i], h)) continue;                             /* taken: two mentions in one place are two items */
+            if (h->by_hand || !same_hit(&old[i], h, same_numbers)) continue;                             /* taken: two mentions in one place are two items */
             h->checked = old[i].checked; h->by_hand = 1;
             at = (at + k + 1) % nnow;
             break;
@@ -872,7 +879,8 @@ void pii_on_scan(RMsg *m)
         refresh();
         return;
     }
-    keep_ticks(pp.h, pp.nh, m->h, m->nh);
+    keep_ticks(pp.h, pp.nh, m->h, m->nh, m->numbering == pp.list_numbering);
+    pp.list_types = pp.run_types; pp.list_numbering = m->numbering;
     hits_free(pp.h, pp.nh);
     pp.list_mask = pp.run_mask;
     free(pp.scanned); free(pp.unrel);

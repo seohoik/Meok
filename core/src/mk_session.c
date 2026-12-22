@@ -372,6 +372,7 @@ static mk_status reload_common(mk_session *s, unsigned char *img, size_t n, int 
     s->rec = NULL;
     s->signed_known = 0;                             /* WP-2.9 (C14): counted again before the next change */
     s->generation++;
+    s->reloads++;
     record_src_stamp(s, NULL, 1);                    /* WP-4.8 (C150, R9): the newly saved file is the new baseline */
     fz_empty_store(s->ctx);                      /* cached objects belong to the old document */
     return MK_OK;
@@ -451,6 +452,8 @@ mk_status mk_open(const char *path_utf8, const char *password_or_null, mk_sessio
 void mk_close(mk_session *s) { free_session(s); }
 
 /* ---------------------------------------------------------------- simple accessors */
+
+int mk_reload_count(mk_session *s) { return s ? s->reloads : 0; }
 
 int mk_page_count(mk_session *s)
 {

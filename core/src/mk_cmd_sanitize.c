@@ -27,10 +27,10 @@ static const char *k_usage = "sanitize <in> -o <out> [--profile share|full|hits|
 /* One non-page item of a pii-scan document as a target. 0 added, 1 not usable (no `where` or no text), -1 out of memory. */
 int mk_np_add_item(mk_np_list *l, const mk_jv *it)
 {
-    const mk_jv *wh = mk_jv_get(it, "where"), *tx = mk_jv_get(it, "text"), *nz = mk_jv_get(it, "normalized"), *pg = mk_jv_get(it, "page"), *lc = mk_jv_get(it, "location");
-    int loc = lc ? mk_np_location(mk_jv_str(lc)) : -1, page = pg ? (int)mk_jv_num(pg) : -1;
+    const mk_jv *wh = mk_jv_get(it, "where"), *tx = mk_jv_get(it, "text"), *nz = mk_jv_get(it, "normalized"), *pg = mk_jv_get(it, "page"), *lc = mk_jv_get(it, "location"), *ob = mk_jv_get(it, "object");
+    int loc = lc ? mk_np_location(mk_jv_str(lc)) : -1, page = pg ? (int)mk_jv_num(pg) : -1, obj = ob ? (int)mk_jv_num(ob) : 0;
     if (!wh || !mk_jv_str(wh) || !mk_jv_str(wh)[0] || !tx || !mk_jv_str(tx) || !mk_jv_str(tx)[0] || loc <= 0) return 1;
-    return mk_np_list_add(l, loc, page < 1 ? -1 : page - 1, mk_jv_str(wh), mk_jv_str(tx), nz && mk_jv_str(nz) ? mk_jv_str(nz) : "") < 0 ? -1 : 0;
+    return mk_np_list_add(l, loc, page < 1 ? -1 : page - 1, obj, mk_jv_str(wh), mk_jv_str(tx), nz && mk_jv_str(nz) ? mk_jv_str(nz) : "") < 0 ? -1 : 0;
 }
 
 static int item_on(const mk_jv *it, unsigned only, int flagged_never)
@@ -261,7 +261,7 @@ int mk_cmd_sanitize(mk_cli *cli, int argc, char **argv)
         mk_pii_run_free(&run);
         if (ms != MK_OK) { rc = mk_cli_session_failed(cli, s, ms); goto done; }
         if (mk_np_targets_collect(hits, info, nh, &t, &nt) != MK_OK) { mk_pii_free(hits, nh); free(info); rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); goto done; }
-        for (k = 0; k < nt; k++) if (mk_np_list_add(&np, t[k].location, t[k].page, t[k].where, t[k].text, t[k].normalized) < 0) { rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); break; }
+        for (k = 0; k < nt; k++) if (mk_np_list_add(&np, t[k].location, t[k].page, t[k].object, t[k].where, t[k].text, t[k].normalized) < 0) { rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); break; }
         for (k = 0; k < nh && !rc; k++) {                                                    /* what sanitise leaves: the page hits and the unchecked non-page hits (kept by choice, 5.6) */
             if ((hits[k].flags & MK_HIT_MASKED_ALREADY) || !hits[k].normalized || !hits[k].normalized[0]) continue;
             if (hits[k].location == MK_LOC_PAGE) { if (hits[k].page >= 0 && hits[k].n_quads > 0 && mk_vp_add_kept(vplan, hits[k].page, hits[k].quads, hits[k].n_quads, "page", hits[k].normalized) < 0) rc = -1; }

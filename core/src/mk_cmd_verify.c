@@ -89,7 +89,8 @@ char *mk_json_extract(const char *json, const char *key)
 /* ---------------------------------------------------------------- the text record */
 
 static const char *k_check_ko[] = { "가림 영역에 글자가 없음", "본문에서 지울 문자열이 사라짐", "주석·양식·책갈피·문서 정보에서 사라짐", "가림 상자가 검게 덮임",
-                                    "가림 영역 아래에 다른 내용이 없음", "공유 이미지", "정리 항목 유지·이전 판 없음", "파일 내부 원본 검색", "파일 상태", "이미지 글자 인식" };
+                                    "가림 영역 아래에 다른 내용이 없음", "공유 이미지", "정리 항목 유지·이전 판 없음", "파일 내부 원본 검색", "파일 상태", "이미지 글자 인식",
+                                    "두 번째 검색(놓친 번호)" };
 
 static const char *status_ko(const char *s)
 {
@@ -138,7 +139,7 @@ char *mk_verify_report_text(const char *verify_json, const char *in_path, const 
     for (i = 0; chk && i < mk_jv_size(chk); i++) {
         const mk_jv *c = mk_jv_at(chk, i), *id = mk_jv_get(c, "id"), *st = mk_jv_get(c, "status"), *nt = mk_jv_get(c, "note");
         int idx = id && mk_jv_str(id) ? atoi(mk_jv_str(id) + 1) - 1 : -1;
-        PUT("  %s %s: %s (%s)%s%s\n", id ? mk_jv_str(id) : "?", idx >= 0 && idx < 10 ? k_check_ko[idx] : "", st ? status_ko(mk_jv_str(st)) : "?", st ? mk_jv_str(st) : "?",
+        PUT("  %s %s: %s (%s)%s%s\n", id ? mk_jv_str(id) : "?", idx >= 0 && idx < (int)(sizeof k_check_ko / sizeof *k_check_ko) ? k_check_ko[idx] : "", st ? status_ko(mk_jv_str(st)) : "?", st ? mk_jv_str(st) : "?",
             nt && mk_jv_str(nt) ? " - " : "", nt && mk_jv_str(nt) ? mk_jv_str(nt) : "");
     }
     fnd = mk_jv_get(v, "findings");
@@ -247,6 +248,7 @@ static int load_doc(mk_cli *cli, const char *path, struct mk_verify_plan *pl, un
         }
     }
     if (!items && !marks && !ex && !kept) { mk_jv_free(doc); return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "'%s' has none of \"items\", \"marks\", \"expect_gone\" or \"kept\"", path); }
+    if (items) mk_vp_second_from_scan(pl, doc);                                       /* 1.0.1: what the scan searched for is searched for once more, by other rules (V11) */
     for (i = 0; items && i < mk_jv_size(items); i++) {
         const mk_jv *it = mk_jv_at(items, i), *chk = mk_jv_get(it, "checked"), *cf = mk_jv_get(it, "confidence"), *loc = mk_jv_get(it, "location"), *pg = mk_jv_get(it, "page");
         const mk_jv *nz = mk_jv_get(it, "normalized"), *tx = mk_jv_get(it, "text"), *wh = mk_jv_get(it, "where"), *ty = mk_jv_get(it, "type"), *mask = mk_jv_get(it, "mask"), *fl = mk_jv_get(it, "flags");

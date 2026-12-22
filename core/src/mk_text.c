@@ -1712,11 +1712,11 @@ static int overlaps_any(const mk_hit *hs, int n, const mk_hit *h)
     return 0;
 }
 
-/* Appends the hits of one page (both passes) to *hits. Returns 0, or -1 when out of memory. */
-int mk_text_find_in_page(const mk_textpage *t, const char *needle, int flags, mk_hit **hits, int *n, int *cap)
+/* Appends the hits of one page (both passes) to *hits, but for those that lie on a hit from `base` on. Returns 0, or -1 when out of memory. */
+static int find_in_page(const mk_textpage *t, const char *needle, int flags, mk_hit **hits, int *n, int *cap, int base)
 {
     mk_span *sp;
-    int pass, i, base = *n;
+    int pass, i, first = *n;
     for (pass = 0; pass < 2; pass++) {
         const mk_textpage *p = pass == 0 ? t : t->alt;
         int cnt;
@@ -1727,7 +1727,7 @@ int mk_text_find_in_page(const mk_textpage *t, const char *needle, int flags, mk
         for (i = 0; i < cnt; i++) {
             mk_hit h;
             if (mk_text_hit_from_span(p, sp[i], &h) < 0) { free(sp); return -1; }
-            if (pass == 1 && overlaps_any(*hits + base, *n - base, &h)) { mk_text_hits_free(&h, 1); continue; }
+            if ((pass == 1 && overlaps_any(*hits + base, *n - base, &h)) || (pass == 0 && first > base && overlaps_any(*hits + base, first - base, &h))) { mk_text_hits_free(&h, 1); continue; }
             if (*n == *cap) {
                 int nc = *cap ? *cap * 2 : 16;
                 mk_hit *nh = (mk_hit *)realloc(*hits, (size_t)nc * sizeof **hits);
@@ -1742,6 +1742,8 @@ int mk_text_find_in_page(const mk_textpage *t, const char *needle, int flags, mk
     return 0;
 }
 
+int mk_text_find_in_page(const mk_textpage *t, const char *needle, int flags, mk_hit **hits, int *n, int *cap) { return find_in_page(t, needle, flags, hits, n, cap, *n); }
+
 mk_status mk_text_find(mk_session *s, const char *needle, int flags, int from_page, mk_hit *out, int max, int *n, mk_progress *p)
 {
     mk_hit *hits = NULL;
@@ -1753,12 +1755,14 @@ mk_status mk_text_find(mk_session *s, const char *needle, int flags, int from_pa
     if (from_page < 0 || from_page > pages) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "page %d is outside the document (%d pages)", from_page + 1, pages);
     if (p) { p->progress = 0; p->progress_max = pages - from_page; }
     for (pg = from_page; pg < pages && nh < max; pg++) {
-        mk_textpage *t = NULL;
+        mk_textpage *t = NULL, *oc;
+        int base = nh;
         if (p && p->abort) { st = mk_fail(s, MK_E_CANCELLED, "CANCELLED", "the search was cancelled"); break; }
         if ((st = mk_text_page(s, pg, tf, &t)) != MK_OK) break;
-        if (t->scanned) { mk_textpage *oc = mk_ocr_cached_text(s, pg, t); if (oc) { mk_text_free(t); t = oc; } }      /* WP-2.5: a scan that was recognised is searched through its OCR index */
-        if (mk_text_find_in_page(t, needle, flags, &hits, &nh, &cap) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
+        oc = t->scanned ? mk_ocr_cached_text(s, pg, t) : NULL;                        /* WP-2.5: a scan that was recognised is searched through its OCR index; 1.0.1: and through the text that lies under the picture */
+        if ((oc && find_in_page(oc, needle, flags, &hits, &nh, &cap, base) < 0) || find_in_page(t, needle, flags, &hits, &nh, &cap, base) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
         mk_text_free(t);
+        mk_text_free(oc);
         if (st != MK_OK) break;
         if (p) p->progress = pg - from_page + 1;
     }

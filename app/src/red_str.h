@@ -26,7 +26,7 @@
     X(R_PAGE, L"%d쪽", L"p. %d") X(R_B_SCANPAGE, L"스캔", L"Scan") \
     X(R_M_AREA, L"%d쪽 영역", L"Area, page %d") X(R_M_RASTER, L"%d쪽 전체를 이미지로 가림", L"Page %d as an image") X(R_M_CHARS, L"글자 %d줄", L"%d text runs") \
     X(R_M_RASTER_NOTE, L"이 쪽은 그림으로 바뀌어 글자 검색과 복사가 되지 않습니다.", L"This page becomes a picture: text search and copy stop working.") \
-    X(R_W_INFO, L"문서 정보", L"Document info") X(R_W_XMP, L"XMP", L"XMP") X(R_W_ANN_C, L"주석 내용", L"Comment text") X(R_W_ANN_A, L"주석 작성자", L"Comment author") \
+    X(R_W_INFO, L"문서 정보", L"Document info") X(R_W_XMP, L"XMP", L"XMP") X(R_W_ANN_C, L"주석 내용", L"Comment text") X(R_W_ANN_A, L"주석 작성자", L"Comment author") X(R_W_ANN_S, L"주석 제목", L"Comment subject") \
     X(R_W_LINK, L"링크", L"Link") X(R_W_ATT, L"첨부 파일", L"Attachment") X(R_W_FORM, L"입력 양식", L"Form field") X(R_W_BM, L"책갈피", L"Bookmark") X(R_W_OTHER, L"쪽 밖", L"Outside pages") \
     X(R_ST_MARKS, L"가림 표시 %d개", L"%d redaction marks") \
     X(R_N_ADDED, L"이름 추가: %ls", L"Name added: %ls") X(R_N_DUP, L"이미 추가한 이름입니다.", L"That name is already added.") \
@@ -81,13 +81,14 @@
     X(R_V_NONE, L"검증하지 않았습니다: 가림 표시 없이 공유용 정리만 한 저장입니다.", L"Not verified: this save only sanitised the file, with no redaction marks.") \
     X(R_V_NONE2, L"파일은 저장했습니다. 검증은 가림 표시가 있을 때만 합니다. 정리한 내용은 [파일 검증]이나 다른 방법으로 확인하세요.", L"The file was saved. Verification needs redaction marks; check what was cleaned by other means.") \
     X(R_V_UNREL2, L"파일은 저장했습니다. 글자 정보를 믿을 수 없는 쪽은 글자로 확인하지 못했습니다. 목록의 쪽을 눈으로 직접 보고 지워졌는지 확인하세요.", L"The file was saved. A page whose text cannot be trusted was not verified by its text: look at the pages listed and check by eye that nothing is left.") \
+    X(R_V_POSS2, L"파일은 저장했습니다. 아래 목록의 자리에 번호처럼 보이는 글자가 남아 있습니다. 지워야 하면 가림 표시를 추가해 다시 저장하세요.", L"The file was saved. What looks like a number is still at the places listed below. If it has to go, mark it and save again.") \
     X(R_V_BADREPORT, L"검증 결과를 읽지 못했습니다. 파일은 저장하지 않았거나 확인되지 않았습니다.", L"The verification result could not be read.") \
     X(R_V_NONPAGE, L"쪽 밖(주석·책갈피·문서 정보·첨부)에 남은 항목은 표시로 지울 수 없습니다. 공유용 정리를 \u201C전체\u201D로 하고 다시 적용하세요.", L"Items left outside the pages cannot be marked. Apply again with the sanitise level set to Full.") \
     X(R_V_C1, L"가림 영역에 글자 없음", L"No text inside the marks") X(R_V_C2, L"본문에 지운 글자 없음", L"Removed text gone from the pages") \
     X(R_V_C3, L"주석·책갈피·문서 정보에 지운 글자 없음", L"Removed text gone from comments, bookmarks, properties") X(R_V_C4, L"가림 영역이 검게 칠해짐", L"The marked areas are black") \
     X(R_V_C5, L"가림 영역 아래에 다른 내용 없음", L"Nothing else under the marks") X(R_V_C6, L"같은 그림을 쓰는 다른 쪽", L"Other pages that draw the same picture") \
     X(R_V_C7, L"썸네일·구조 정보·이전 판 정리", L"Thumbnails, tags and earlier revisions gone") X(R_V_C8, L"파일 원시 데이터 검색", L"Raw search of the file") \
-    X(R_V_C9, L"파일이 온전함", L"The file is sound") X(R_V_C10, L"이미지 글자 인식", L"Text recognition in images") \
+    X(R_V_C9, L"파일이 온전함", L"The file is sound") X(R_V_C10, L"이미지 글자 인식", L"Text recognition in images") X(R_V_C11, L"두 번째 검색(놓친 번호)", L"Second search for missed numbers") \
     X(R_V_ST_NOTRUN, L"해당 없음", L"not needed") X(R_V_ST_CANNOT, L"확인 못 함", L"could not check") \
     X(R_V_OPENSUM, L"SumatraPDF에서 열기", L"Open in SumatraPDF") X(R_V_SAVED, L"저장한 파일: %ls", L"Saved file: %ls") X(R_V_REPORT, L"보고서 파일: %ls", L"Report file: %ls") X(R_V_WARN, L"적용 중 알림", L"Notes from the apply") X(R_V_CHECKS, L"검사", L"Checks") X(R_V_REMAIN, L"남은 항목", L"Remaining") \
     X(R_V_ROW, L"%d쪽 %ls", L"p. %d %ls") X(R_V_FIX_MARK, L"표시 추가", L"add a mark") X(R_V_FIX_RASTER, L"이 쪽 이미지로 가림", L"redact the page as an image") X(R_V_FIX_VECTOR, L"닿은 선까지 지우기", L"remove touching lines") \

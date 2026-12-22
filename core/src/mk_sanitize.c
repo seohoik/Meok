@@ -18,12 +18,12 @@
 #include "mk_text.h"
 
 #define REPL "***"
-#define MAXIDX 16
 
 struct mk_san {
     const mk_sanitize_opts *o;
     int         *tapp;                     /* per target: the number of items it was applied to */
     const char **tact;                     /* per target: what was done (static text) */
+    int *ix, nix;                          /* the targets that one item holds (1.0.1: all of them; a cut at 16 left the later names of a long title, and the verifier then refused the save) */
     int info_n, info_del, xmp_n, xmp_del, au_n, au_del, cm_n, cm_del, cm_flat, at_n, at_del, js_n, js_del;
     int bm_n, bm_del, bm_edit, fm_n, fm_flat, fm_blank, ly_n, ly_hidden, rev_n;
     char left[16][32]; int nleft;
@@ -39,14 +39,16 @@ mk_san *mk_san_new(const mk_sanitize_opts *o)
     z->o = o;
     z->tapp = (int *)calloc((size_t)o->n_targets + 1, sizeof *z->tapp);
     z->tact = (const char **)calloc((size_t)o->n_targets + 1, sizeof *z->tact);
-    if (!z->tapp || !z->tact) { mk_san_free(z); return NULL; }
+    z->nix = o->n_targets * 3 + 1;         /* an attachment is asked for its file name, its description and its key */
+    z->ix = (int *)malloc((size_t)z->nix * sizeof *z->ix);
+    if (!z->tapp || !z->tact || !z->ix) { mk_san_free(z); return NULL; }
     return z;
 }
 
 void mk_san_free(mk_san *z)
 {
     if (!z) return;
-    free(z->tapp); free(z->tact); free(z);
+    free(z->tapp); free(z->tact); free(z->ix); free(z);
 }
 
 /* ------------------------------------------------------------------ targets */
@@ -58,8 +60,8 @@ static const char *mkw(char *buf, const char *kind, const char *key)
     return buf;
 }
 
-/* The targets of this place whose text occurs in value (page -1 on either side matches any page). */
-static int tmatch(const mk_san *z, const char *where, int page, const char *value, int *idx, int cap)
+/* The targets of this place whose text occurs in value (page -1 on either side matches any page, object 0 any object). obj: the annotation, bookmark, field or file specification that holds value. */
+static int tmatch(const mk_san *z, const char *where, int page, int obj, const char *value, int *idx, int cap)
 {
     int i, n = 0;
     if (!value || !*value) return 0;
@@ -67,6 +69,7 @@ static int tmatch(const mk_san *z, const char *where, int page, const char *valu
         const mk_np_target *t = &z->o->targets[i];
         if (!t->where || !t->text || !t->text[0] || strcmp(t->where, where) != 0) continue;
         if (t->page >= 0 && page >= 0 && t->page != page) continue;
+        if (t->object > 0 && obj > 0 && t->object != obj) continue;                        /* 1.0.1: the same words in another bookmark are another hit, which may have been left on purpose */
         if (strstr(value, t->text) || mk_dec_contains(value, t->text, !strcmp(where, "link:uri") ? MK_DEC_PERCENT : !strcmp(where, "xmp") ? MK_DEC_ENTITY : MK_DEC_NONE)) idx[n++] = i;      /* a URI and an XMP packet are read as they are decoded (WP-2.2) */
     }
     return n;
@@ -172,10 +175,11 @@ static void san_page(fz_context *ctx, mk_session *s, mk_san *z, int pg)
 {
     const mk_sanitize_opts *o = z->o;
     pdf_obj *po = pdf_lookup_page_obj(ctx, s->pdf, pg), *arr = pdf_dict_get(ctx, po, PDF_NAME(Annots));
-    int n = pdf_array_len(ctx, arr), i, j, nrem = 0, idx[MAXIDX], m;
+    int n = pdf_array_len(ctx, arr), i, j, nrem = 0, *idx = z->ix, m;
     unsigned char *del = NULL;
     int *gone = NULL;
-    fz_var(del); fz_var(gone);
+    char *rich = NULL;
+    fz_var(del); fz_var(gone); fz_var(rich);
     js_scan(ctx, z, po);
     if (o->attachments) pdf_dict_del(ctx, po, PDF_NAME(AF));
     if (n == 0) return;
@@ -197,19 +201,20 @@ static void san_page(fz_context *ctx, mk_session *s, mk_san *z, int pg)
             if (fa) z->at_n++;
             if (o->n_targets) {
                 if (link) {
-                    if ((m = tmatch(z, mkw(w, "link", "uri"), pg, tstr(ctx, pdf_dict_getl(ctx, a, PDF_NAME(A), PDF_NAME(URI), NULL)), idx, MAXIDX)) > 0) { del[i] = 1; credit(z, idx, m, "link deleted"); }
+                    if ((m = tmatch(z, mkw(w, "link", "uri"), pg, pdf_to_num(ctx, a), tstr(ctx, pdf_dict_getl(ctx, a, PDF_NAME(A), PDF_NAME(URI), NULL)), idx, z->nix)) > 0) { del[i] = 1; credit(z, idx, m, "link deleted"); }
                 } else {
                     const char *body = tstr(ctx, pdf_dict_get(ctx, a, PDF_NAME(Contents)));
+                    rich = mk_rich_text(ctx, a);
                     if (fa) {
                         pdf_obj *fs = pdf_dict_get(ctx, a, PDF_NAME(FS));
                         const char *fn = tstr(ctx, pdf_dict_get(ctx, fs, PDF_NAME(UF)));
                         if (!fn) fn = tstr(ctx, pdf_dict_get(ctx, fs, PDF_NAME(F)));
-                        m = tmatch(z, mkw(w, "attachment", "file"), pg, fn, idx, MAXIDX);
-                        m += tmatch(z, mkw(w, "attachment", "description"), pg, tstr(ctx, pdf_dict_get(ctx, fs, PDF_NAME(Desc))), idx + m, MAXIDX - m);
+                        m = tmatch(z, mkw(w, "attachment", "file"), pg, pdf_to_num(ctx, fs), fn, idx, z->nix);
+                        m += tmatch(z, mkw(w, "attachment", "description"), pg, pdf_to_num(ctx, fs), tstr(ctx, pdf_dict_get(ctx, fs, PDF_NAME(Desc))), idx + m, z->nix - m);
                         if (m > 0) { del[i] = 1; credit(z, idx, m, "attachment removed"); }
                     }
                     snprintf(key, sizeof key, "%s:contents", sub);
-                    if ((m = tmatch(z, mkw(w, "annotation", key), pg, body, idx, MAXIDX)) > 0) {          /* a hit in an annotation that goes anyway is still applied */
+                    if ((m = tmatch(z, mkw(w, "annotation", key), pg, pdf_to_num(ctx, a), body, idx, z->nix)) > 0) {          /* a hit in an annotation that goes anyway is still applied */
                         if (del[i]) credit(z, idx, m, "annotation deleted");
                         else if (draws_text(ctx, a, sub)) { del[i] = 1; credit(z, idx, m, "annotation deleted"); }
                         else {
@@ -220,10 +225,23 @@ static void san_page(fz_context *ctx, mk_session *s, mk_san *z, int pg)
                         }
                     }
                     snprintf(key, sizeof key, "%s:author", sub);
-                    if ((m = tmatch(z, mkw(w, "annotation", key), pg, tstr(ctx, pdf_dict_get(ctx, a, PDF_NAME(T))), idx, MAXIDX)) > 0) {
+                    if ((m = tmatch(z, mkw(w, "annotation", key), pg, pdf_to_num(ctx, a), tstr(ctx, pdf_dict_get(ctx, a, PDF_NAME(T))), idx, z->nix)) > 0) {
                         if (!del[i]) { pdf_dict_del(ctx, a, PDF_NAME(T)); z->au_del++; }
                         credit(z, idx, m, del[i] ? "annotation deleted" : "author deleted");
                     }
+                    snprintf(key, sizeof key, "%s:subject", sub);                         /* 1.0.1 */
+                    body = tstr(ctx, pdf_dict_get(ctx, a, PDF_NAME(Subj)));
+                    if ((m = tmatch(z, mkw(w, "annotation", key), pg, pdf_to_num(ctx, a), body, idx, z->nix)) > 0) {
+                        if (!del[i]) { char *r = scrub_text(z, idx, m, body); if (r) { pdf_dict_put_text_string(ctx, a, PDF_NAME(Subj), r); free(r); } }
+                        credit(z, idx, m, del[i] ? "annotation deleted" : "text replaced");
+                    }
+                    snprintf(key, sizeof key, "%s:richtext", sub);                        /* 1.0.1: rich was read at the top, because a hit in /Contents deletes /RC */
+                    if (rich && (m = tmatch(z, mkw(w, "annotation", key), pg, pdf_to_num(ctx, a), rich, idx, z->nix)) > 0) {
+                        if (!del[i] && draws_text(ctx, a, sub)) del[i] = 1;
+                        else if (!del[i]) pdf_dict_del(ctx, a, PDF_NAME(RC));
+                        credit(z, idx, m, del[i] ? "annotation deleted" : "rich text deleted");
+                    }
+                    free(rich); rich = NULL;
                 }
             }
             if (fa && o->attachments) del[i] = 1;
@@ -258,7 +276,7 @@ static void san_page(fz_context *ctx, mk_session *s, mk_san *z, int pg)
             mk_mark_changed(s, pg);
         }
     }
-    fz_always(ctx) { fz_free(ctx, del); fz_free(ctx, gone); }
+    fz_always(ctx) { fz_free(ctx, del); fz_free(ctx, gone); free(rich); }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
@@ -294,14 +312,14 @@ static void san_field(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *f,
 {
     pdf_obj *kids;
     const char *name;
-    int k, idx[MAXIDX], m;
+    int k, *idx = z->ix, m;
     char w[48];
     if (!pdf_is_dict(ctx, f) || depth > 16 || ++*cnt > 50000) return;
     js_scan(ctx, z, f);
     name = tstr(ctx, pdf_dict_get(ctx, f, PDF_NAME(T)));
     if (z->o->n_targets) {
-        if ((m = tmatch(z, mkw(w, "form", name ? name : ""), -1, tstr(ctx, pdf_dict_get(ctx, f, PDF_NAME(V))), idx, MAXIDX)) > 0) { blank_field(ctx, doc, f); credit(z, idx, m, "value cleared"); z->fm_blank++; }
-        if ((m = tmatch(z, mkw(w, "form-name", ""), -1, name, idx, MAXIDX)) > 0) {
+        if ((m = tmatch(z, mkw(w, "form", name ? name : ""), -1, pdf_to_num(ctx, f), tstr(ctx, pdf_dict_get(ctx, f, PDF_NAME(V))), idx, z->nix)) > 0) { blank_field(ctx, doc, f); credit(z, idx, m, "value cleared"); z->fm_blank++; }
+        if ((m = tmatch(z, mkw(w, "form-name", ""), -1, pdf_to_num(ctx, f), name, idx, z->nix)) > 0) {
             char *r = scrub_text(z, idx, m, name);
             if (r) { pdf_dict_put_text_string(ctx, f, PDF_NAME(T), r); free(r); }
             credit(z, idx, m, "name replaced");
@@ -317,9 +335,9 @@ typedef struct { pdf_obj *first, *last; int vis; } chain;
 
 static int title_hit(fz_context *ctx, const mk_san *z, pdf_obj *item)
 {
-    int idx[MAXIDX];
+    int idx[1];
     char w[48];
-    return tmatch(z, mkw(w, "outline", "title"), -1, tstr(ctx, pdf_dict_get(ctx, item, PDF_NAME(Title))), idx, MAXIDX) > 0;
+    return tmatch(z, mkw(w, "outline", "title"), -1, pdf_to_num(ctx, item), tstr(ctx, pdf_dict_get(ctx, item, PDF_NAME(Title))), idx, 1) > 0;
 }
 
 /* Rebuilds one sibling chain without the bookmarks that carry a hit: their children take their place. The rest of the structure (/Parent, /Prev, /Next,
@@ -372,7 +390,7 @@ static void san_outline(fz_context *ctx, mk_san *z, pdf_document *doc)
 {
     const mk_sanitize_opts *o = z->o;
     pdf_obj *root = pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root)), *ol = pdf_dict_get(ctx, root, PDF_NAME(Outlines)), *stack[32], *it;
-    int depth = 0, count = 0, matched = 0, edit = o->bookmarks == MK_SAN_BM_KEEP, idx[MAXIDX], m;
+    int depth = 0, count = 0, matched = 0, edit = o->bookmarks == MK_SAN_BM_KEEP, *idx = z->ix, m;
     char w[48];
     if (!ol) return;
     for (it = pdf_dict_get(ctx, ol, PDF_NAME(First)); it && count++ < 50000; ) {         /* one walk: count, JavaScript, the hits */
@@ -380,7 +398,7 @@ static void san_outline(fz_context *ctx, mk_san *z, pdf_document *doc)
         pdf_obj *kid, *next;
         z->bm_n++;
         js_scan(ctx, z, it);
-        if (o->n_targets && (m = tmatch(z, mkw(w, "outline", "title"), -1, title, idx, MAXIDX)) > 0) {
+        if (o->n_targets && (m = tmatch(z, mkw(w, "outline", "title"), -1, pdf_to_num(ctx, it), title, idx, z->nix)) > 0) {
             credit(z, idx, m, edit ? "text replaced" : "bookmark removed");
             if (edit) {
                 char *r = scrub_text(z, idx, m, title);
@@ -417,7 +435,7 @@ static void san_outline(fz_context *ctx, mk_san *z, pdf_document *doc)
 static void san_labels(fz_context *ctx, mk_san *z, pdf_obj *node, int depth, int *cnt)
 {
     pdf_obj *nums, *kids;
-    int k, n, idx[MAXIDX], m;
+    int k, n, *idx = z->ix, m;
     char w[48];
     if (!pdf_is_dict(ctx, node) || depth > 8 || ++*cnt > 20000) return;
     nums = pdf_dict_get(ctx, node, PDF_NAME(Nums));
@@ -425,7 +443,7 @@ static void san_labels(fz_context *ctx, mk_san *z, pdf_obj *node, int depth, int
     for (k = 0; k + 1 < n; k += 2) {
         pdf_obj *lab = pdf_array_get(ctx, nums, k + 1);
         const char *pre = tstr(ctx, pdf_dict_get(ctx, lab, PDF_NAME(P)));
-        if ((m = tmatch(z, mkw(w, "pagelabel", "prefix"), -1, pre, idx, MAXIDX)) > 0) {
+        if ((m = tmatch(z, mkw(w, "pagelabel", "prefix"), -1, pdf_to_num(ctx, lab), pre, idx, z->nix)) > 0) {
             char *r = scrub_text(z, idx, m, pre);
             if (r) { pdf_dict_put_text_string(ctx, lab, PDF_NAME(P), r); free(r); }
             credit(z, idx, m, "text replaced");
@@ -441,7 +459,7 @@ static void san_labels(fz_context *ctx, mk_san *z, pdf_obj *node, int depth, int
 static void san_files(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *node, int depth, int *cnt, int *left)
 {
     pdf_obj *names, *kids;
-    int k, n, idx[MAXIDX], m;
+    int k, n, *idx = z->ix, m;
     char w[48];
     if (!pdf_is_dict(ctx, node) || depth > 8 || ++*cnt > 20000) return;
     names = pdf_dict_get(ctx, node, PDF_NAME(Names));
@@ -451,9 +469,9 @@ static void san_files(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *no
         int hit;
         if (!nm) nm = tstr(ctx, pdf_dict_get(ctx, fs, PDF_NAME(F)));
         z->at_n++;
-        m = tmatch(z, mkw(w, "attachment", "file"), -1, nm, idx, MAXIDX);
-        m += tmatch(z, mkw(w, "attachment", "description"), -1, tstr(ctx, pdf_dict_get(ctx, fs, PDF_NAME(Desc))), idx + m, MAXIDX - m);
-        m += tmatch(z, mkw(w, "attachment", "name"), -1, key, idx + m, MAXIDX - m);
+        m = tmatch(z, mkw(w, "attachment", "file"), -1, pdf_to_num(ctx, fs), nm, idx, z->nix);
+        m += tmatch(z, mkw(w, "attachment", "description"), -1, pdf_to_num(ctx, fs), tstr(ctx, pdf_dict_get(ctx, fs, PDF_NAME(Desc))), idx + m, z->nix - m);
+        m += tmatch(z, mkw(w, "attachment", "name"), -1, pdf_to_num(ctx, fs), key, idx + m, z->nix - m);
         hit = m > 0;
         if (hit) {
             credit(z, idx, m, "attachment removed");
@@ -471,14 +489,14 @@ static void san_files(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *no
 static void san_info(fz_context *ctx, mk_san *z, pdf_document *doc)
 {
     pdf_obj *tr = pdf_trailer(ctx, doc), *info = pdf_dict_get(ctx, tr, PDF_NAME(Info));
-    int i, idx[MAXIDX], m;
+    int i, *idx = z->ix, m;
     char w[48], kb[48];
     if (!pdf_is_dict(ctx, info)) return;
     z->info_n = pdf_dict_len(ctx, info);
     for (i = z->info_n - 1; i >= 0; i--) {
         int kill;
         snprintf(kb, sizeof kb, "%s", pdf_to_name(ctx, pdf_dict_get_key(ctx, info, i)));
-        m = tmatch(z, mkw(w, "info", kb), -1, tstr(ctx, pdf_dict_get_val(ctx, info, i)), idx, MAXIDX);
+        m = tmatch(z, mkw(w, "info", kb), -1, 0, tstr(ctx, pdf_dict_get_val(ctx, info, i)), idx, z->nix);
         kill = m > 0 || z->o->info == MK_SAN_INFO_ALL ||
                (z->o->info == MK_SAN_INFO_SHARE && (!strcmp(kb, "Author") || !strcmp(kb, "Subject") || !strcmp(kb, "Keywords")));
         if (!kill) continue;
@@ -493,7 +511,7 @@ static void san_info(fz_context *ctx, mk_san *z, pdf_document *doc)
 static void san_xmp(fz_context *ctx, mk_san *z, pdf_obj *root)
 {
     pdf_obj *md = pdf_dict_get(ctx, root, PDF_NAME(Metadata));
-    int kill = z->o->xmp, idx[MAXIDX], m;
+    int kill = z->o->xmp, *idx = z->ix, m;
     if (!md) return;
     z->xmp_n = 1;
     if (z->o->n_targets) {
@@ -508,7 +526,7 @@ static void san_xmp(fz_context *ctx, mk_san *z, pdf_obj *root)
                 char *t = (char *)malloc(n + 1);
                 if (t) {
                     memcpy(t, d, n); t[n] = '\0';
-                    if ((m = tmatch(z, "xmp", -1, t, idx, MAXIDX)) > 0) { credit(z, idx, m, "packet deleted"); kill = 1; }
+                    if ((m = tmatch(z, "xmp", -1, 0, t, idx, z->nix)) > 0) { credit(z, idx, m, "packet deleted"); kill = 1; }
                     free(t);
                 }
             }
@@ -788,7 +806,7 @@ mk_status mk_np_targets_collect(const mk_hit *hits, const mk_pii_info *info, int
     if (!(t = (mk_np_target *)calloc((size_t)c, sizeof *t))) return MK_E_INTERNAL;
     for (c = 0, i = 0; i < n; i++) {
         if (hits[i].location == MK_LOC_PAGE || !hits[i].checked) continue;
-        t[c].location = hits[i].location; t[c].page = hits[i].page; t[c].where = info[i].where; t[c].text = hits[i].text; t[c].normalized = hits[i].normalized;
+        t[c].location = hits[i].location; t[c].page = hits[i].page; t[c].object = info[i].object; t[c].where = info[i].where; t[c].text = hits[i].text; t[c].normalized = hits[i].normalized;
         c++;
     }
     *out = t; *n_out = c;
@@ -797,7 +815,7 @@ mk_status mk_np_targets_collect(const mk_hit *hits, const mk_pii_info *info, int
 
 /* ------------------------------------------------------------------ target lists for the command line */
 
-int mk_np_list_add(mk_np_list *l, int location, int page, const char *where, const char *text, const char *normalized)
+int mk_np_list_add(mk_np_list *l, int location, int page, int object, const char *where, const char *text, const char *normalized)
 {
     mk_np_target *t;
     char *w, *x, *nz;
@@ -811,7 +829,7 @@ int mk_np_list_add(mk_np_list *l, int location, int page, const char *where, con
     if (!w || !x || !nz) { free(w); free(x); free(nz); return -1; }
     strcpy(w, where); strcpy(x, text); strcpy(nz, normalized ? normalized : "");
     t = &l->t[l->n++];
-    t->location = location; t->page = page; t->where = w; t->text = x; t->normalized = nz;
+    t->location = location; t->page = page; t->object = object; t->where = w; t->text = x; t->normalized = nz;
     return 0;
 }
 

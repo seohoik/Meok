@@ -130,10 +130,11 @@ void vk_undrawn(vctx *v)
         if (!o) continue;
         for (alt = 0; alt < 2; alt++) {
             char *t = form_text(ctx, doc, o, alt);
-            vhit hits[16];
+            vhit *hits;
             int h, c;
             if (!t) continue;
-            c = vk_find_in_utf8(v, t, hits, 16);
+            hits = vk_find_in_utf8(v, t, &c);
+            if (c < 0) vk_cannot(v, V2, "out of memory while searching a form");
             for (h = 0; h < c; h++) {
                 char en[80], ko[80], where[120], where_ko[120];
                 int pg = -1;
@@ -142,7 +143,7 @@ void vk_undrawn(vctx *v)
                 snprintf(where_ko, sizeof where_ko, "%s(개체 %d, 어느 쪽의 본문에도 없음)", ko, i);
                 vk_found(v, V2, pg, i, hits[h].target, 0, where, where_ko, NULL);
             }
-            free(t);
+            free(hits); free(t);
             if (c > 0) break;
         }
         pdf_drop_obj(ctx, o);
