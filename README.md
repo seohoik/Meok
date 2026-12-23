@@ -47,4 +47,4 @@ Meok(먹)은 PDF의 글자를 고치고, 주석을 달고, 개인정보(이름, 
 
 Meok is free software under the [GNU Affero General Public License, version 3](LICENSE) or later.
 
-It is built on **MuPDF**, Copyright (C) 2006-2026 Artifex Software, Inc., used under the same licence with three small patches (`third_party/patches/`). The program also contains FreeType, lcms2, OpenJPEG, libjpeg, zlib, jbig2dec and others. [THIRD-PARTY.md](THIRD-PARTY.md) lists every component and its licence. Meok is not affiliated with Artifex or with SumatraPDF.
+It is built on **MuPDF**, Copyright (C) 2006-2026 Artifex Software, Inc., used under the same licence with four small patches (`third_party/patches/`). The program also contains FreeType, lcms2, OpenJPEG, libjpeg, zlib, jbig2dec and others. [THIRD-PARTY.md](THIRD-PARTY.md) lists every component and its licence. Meok is not affiliated with Artifex or with SumatraPDF.

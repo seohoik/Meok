@@ -1180,7 +1180,7 @@ mk_ocr_word *mk_ocr_join_numbers(const mk_ocr_word *w, int n, int *nout)
     return m;
 }
 
-mk_textpage *mk_text_from_ocr(const mk_ocr_word *w0, int n0, int page, float pw, float ph, float image_cover)
+mk_textpage *mk_text_from_ocr(const mk_ocr_word *w0, int n0, int page, const mk_ocr_map *map, float lw, float lh, float pw, float ph, float image_cover)
 {
     raw_t r;
     mk_textpage *t = NULL;
@@ -1188,7 +1188,7 @@ mk_textpage *mk_text_from_ocr(const mk_ocr_word *w0, int n0, int page, float pw,
     int i = 0, n = n0;
     if (!w) return NULL;
     memset(&r, 0, sizeof r);
-    r.w = pw; r.h = ph; r.image_cover = image_cover;
+    r.w = lw; r.h = lh; r.image_cover = image_cover;
     while (i < n && !r.oom) {
         int j = i, first;
         float ly0 = 1e30f, ly1 = -1e30f, prev_x1 = 0.0f;
@@ -1256,6 +1256,19 @@ mk_textpage *mk_text_from_ocr(const mk_ocr_word *w0, int n0, int page, float pw,
     raw_free(&r);
     for (i = 0; i < n; i++) mk_ocr_word_free(&w[i]);
     free(w);
+    if (t) {                                                                  /* 1.1: from the levelled page, where the rows are rows, to the page as it lies */
+        t->width = pw; t->height = ph;
+        for (i = 0; map && i < t->n; i++) {
+            float *q = &t->ch[i].quad.ulx;
+            int k;
+            for (k = 0; k < 8; k += 2) { float x = q[k], y = q[k + 1]; q[k] = map->a * x + map->c * y + map->e; q[k + 1] = map->b * x + map->d * y + map->f; }
+        }
+        for (i = 0; map && i < t->n_rows; i++) {
+            float b[4];
+            mk_ocr_box(map, t->rows[i].box.x0, t->rows[i].box.y0, t->rows[i].box.x1, t->rows[i].box.y1, b);
+            t->rows[i].box.x0 = b[0]; t->rows[i].box.y0 = b[1]; t->rows[i].box.x1 = b[2]; t->rows[i].box.y1 = b[3];
+        }
+    }
     return t;
 }
 
@@ -1803,14 +1816,17 @@ mk_status mk_text_find(mk_session *s, const char *needle, int flags, int from_pa
     if (from_page < 0 || from_page > pages) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "page %d is outside the document (%d pages)", from_page + 1, pages);
     if (p) { p->progress = 0; p->progress_max = pages - from_page; }
     for (pg = from_page; pg < pages && nh < max; pg++) {
-        mk_textpage *t = NULL, *oc;
-        int base = nh;
+        mk_textpage *t = NULL;
+        int base = nh, k, bad = 0;
         if (p && p->abort) { st = mk_fail(s, MK_E_CANCELLED, "CANCELLED", "the search was cancelled"); break; }
         if ((st = mk_text_page(s, pg, tf, &t)) != MK_OK) break;
-        oc = t->scanned ? mk_ocr_cached_text(s, pg, t) : NULL;                        /* WP-2.5: a scan that was recognised is searched through its OCR index; 1.0.1: and through the text that lies under the picture */
-        if ((oc && find_in_page(oc, needle, flags, &hits, &nh, &cap, base) < 0) || find_in_page(t, needle, flags, &hits, &nh, &cap, base) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
+        for (k = 0; k < MK_OCR_READS && !bad && t->scanned; k++) {                    /* WP-2.5: a scan that was recognised is searched through its OCR index (1.1: through every reading of it); 1.0.1: and through the text that lies under the picture */
+            mk_textpage *oc = mk_ocr_cached_text(s, pg, k, t);
+            bad = oc && find_in_page(oc, needle, flags, &hits, &nh, &cap, base) < 0;
+            mk_text_free(oc);
+        }
+        if (bad || find_in_page(t, needle, flags, &hits, &nh, &cap, base) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
         mk_text_free(t);
-        mk_text_free(oc);
         if (st != MK_OK) break;
         if (p) p->progress = pg - from_page + 1;
     }

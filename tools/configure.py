@@ -92,7 +92,7 @@ def main():
     builddir = os.path.join(CACHE, "build", cfg + tree_tag)
     outdir = os.path.join(SRC, "build", "out", cfg)
 
-    for tool in ("x86_64-w64-mingw32-clang", "llvm-ar", "llvm-windres"):
+    for tool in ("x86_64-w64-mingw32-clang", "x86_64-w64-mingw32-clang++", "llvm-ar", "llvm-windres"):
         if not os.path.exists(os.path.join(TCBIN, tool)):
             die("%s not found in %s; run tools/bootstrap.sh" % (tool, TCBIN))
     for lib in ("libmupdf.a", "libmupdf-third.a"):
@@ -153,7 +153,19 @@ def main():
         if opt == [f for f in cflags if f in levels][0]:
             return None
         return " ".join(opt if f in levels else f for f in cflags)
-    incs = ["-I%s/core/include" % SRC, "-I%s/core/src" % SRC, "-I%s" % gen_dir, "-isystem", "%s/include" % MUPDF_SRC]
+
+    # 1.1: the engine that reads scans (Tesseract, in libmupdf-third.a) is C++; one file of ours talks to it (core/src/mk_tess.cpp). Its trained data (third_party/tessdata) is assembled into
+    # mk_ocr_read.o with .incbin, which -I finds.
+    c_only = ("-std=c11", "-Wstrict-prototypes", "-Werror=implicit-function-declaration")
+
+    def as_cxx(flags):
+        return ["-std=c++17"] + [f for f in flags if f not in c_only]
+    tessdata = os.path.join(SRC, "third_party", "tessdata")
+    traineddata = os.path.join(tessdata, "hangul-lstm.traineddata")
+    if not os.path.isfile(traineddata):
+        die("%s is missing" % traineddata)
+    incs = ["-I%s/core/include" % SRC, "-I%s/core/src" % SRC, "-I%s" % gen_dir, "-isystem", "%s/include" % MUPDF_SRC,
+            "-isystem", "%s/thirdparty/tesseract/include" % MUPDF_SRC, "-isystem", "%s/scripts/tesseract" % MUPDF_SRC]
     syslibs = ["-luser32", "-lgdi32", "-lcomctl32", "-lcomdlg32", "-lshell32", "-lshlwapi", "-limm32", "-lole32", "-luuid",
                "-ldwmapi", "-luxtheme", "-lmsimg32", "-ladvapi32", "-lpsapi"]
     mupdf = ["-L%s" % MUPDF_LIBS, "-lmupdf", "-lmupdf-third", "-lm"]
@@ -176,9 +188,11 @@ def main():
     w("ninja_required_version = 1.10")
     w("builddir = %s" % builddir)
     w("cc = %s" % cc)
+    w("cxx = %s++" % cc)
     w("ar = %s/llvm-ar" % TCBIN)
     w("windres = %s/llvm-windres" % TCBIN)
     w("cflags = %s" % " ".join(cflags))
+    w("cxxflags = %s" % " ".join(as_cxx(cflags)))
     w("incs = %s" % " ".join(incs))
     w("ldflags = %s" % " ".join(ldflags))
     w("syslibs = %s" % " ".join(syslibs))
@@ -189,6 +203,11 @@ def main():
     w("  depfile = $out.d")
     w("  deps = gcc")
     w("  description = CC $in")
+    w("rule cxx")
+    w("  command = $cxx $cxxflags $incs $extra -MD -MF $out.d -c $in -o $out")
+    w("  depfile = $out.d")
+    w("  deps = gcc")
+    w("  description = CXX $in")
     w("rule ar")
     w("  command = rm -f $out && $ar rcsD $out $in")
     w("  description = AR $out")
@@ -197,6 +216,9 @@ def main():
     w("  description = RC $in")
     w("rule link")
     w("  command = $cc $in -o $out $ldflags $extra $mupdf $syslibs")
+    w("  description = LINK $out")
+    w("rule linkxx")                        # a program that holds the engine: the C++ library comes with it
+    w("  command = $cxx $in -o $out $ldflags $extra $mupdf $syslibs")
     w("  description = LINK $out")
     # N1 gate: runs only when the binary or the checker changed. Output is kept only on success.
     w("rule check")
@@ -219,9 +241,15 @@ def main():
     core_objs = []
     core_cf = with_opt(opt_core)
     for s in core_src:
-        w("build %s: cc %s/%s | gen/meok_version.h" % (obj(s), SRC, s))
+        data = " " + traineddata if os.path.basename(s) == "mk_ocr_read.c" else ""
+        w("build %s: cc %s/%s | gen/meok_version.h%s" % (obj(s), SRC, s, data))
         if core_cf:
             w("  cflags = %s" % core_cf)
+        if data:
+            w("  extra = -I%s" % tessdata)
+        core_objs.append(obj(s))
+    for s in glob_sorted("core/src", ".cpp"):
+        w("build %s: cxx %s/%s | gen/meok_version.h" % (obj(s), SRC, s))
         core_objs.append(obj(s))
     w("build libmeokcore.a: ar %s" % " ".join(core_objs))
     for s in test_src:
@@ -246,9 +274,9 @@ def main():
     # that contains it; without this, ninja kept the old engine and the build reported success.
     mupdf_deps = " | %s %s" % (os.path.join(MUPDF_LIBS, "libmupdf.a"), os.path.join(MUPDF_LIBS, "libmupdf-third.a"))
     app_in += mupdf_deps
-    w("build Meok.exe: link %s" % app_in)
+    w("build Meok.exe: linkxx %s" % app_in)
     w("  extra = -Wl,--subsystem,windows")
-    w("build meok-cli.exe: link %s" % app_in)
+    w("build meok-cli.exe: linkxx %s" % app_in)
     w("  extra = -Wl,--subsystem,console")
     w("")
 
@@ -260,7 +288,7 @@ def main():
     w("  mupdf =")
     w("  syslibs =")
     # the test objects come before libmeokcore.a: their mk_cmd_selftest wins over the one in mk_selftest_none.o, which is then never pulled in
-    w("build meokdev.dll: link %s/cli/meokdev.def %s %s libmeokcore.a%s" % (SRC, dev_app_objs, test_objs, mupdf_deps))
+    w("build meokdev.dll: linkxx %s/cli/meokdev.def %s %s libmeokcore.a%s" % (SRC, dev_app_objs, test_objs, mupdf_deps))
     w("  extra = -shared")
     w("")
 

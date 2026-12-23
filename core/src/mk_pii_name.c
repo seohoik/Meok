@@ -1213,6 +1213,16 @@ static int word_at(const mk_pii_stream *st, int p, const char *w)
 /* A separator that a list or a table puts between a person and the number (comma, colon, semicolon, bracket, slash, bar, cell gap) is strong; a space, a hyphen or a telephone sign alone is weak: "문자 010-..." and "허준 010-..." look alike. */
 static int num_strong(uint32_t c) { return c == MK_TOK_GAP || c == ',' || c == ':' || c == ';' || c == '(' || c == '[' || c == '/' || c == '|'; }
 
+/* An identity card gives no label: the name has a row of its own, perhaps with the same name in Hanja in brackets after it, and the next row begins with the 주민등록번호 ("홍길동(洪吉東)" over "800101-2345678"). */
+static int card_evidence(const mk_pii_stream *st, int ws, int we)
+{
+    int p = we, k;
+    if (ws > 0 && AT(ws - 1) != MK_TOK_LB && AT(ws - 1) != MK_TOK_PAGE_END) return 0;
+    while (AT(p) == ' ') p++;
+    if (AT(p) == '(') for (k = 0; k < 12 && p < st->n && AT(p) != MK_TOK_LB && AT(p) != MK_TOK_PAGE_END; k++) p++;
+    return AT(p) == MK_TOK_LB && anchor_at(st, p + 1) == 1;
+}
+
 /* 0: no number of a person after the word; 1: one after a strong separator, after a word that names the number, or with no separator at all; 2: after a space, a hyphen or a telephone sign alone. A name in its own
  * brackets ("(백도윤) 010-1234-5678") is read as the name followed by the number. ws, we: the word. *kind: the kind of the number (1 주민등록번호, 2 mobile); *colon: a colon stands between the word and the number. */
 static int number_evidence(const mk_pii_stream *st, int ws, int we, int *kind, int *colon)
@@ -1220,6 +1230,7 @@ static int number_evidence(const mk_pii_stream *st, int ws, int we, int *kind, i
     int p = we, n = 0, k, strong = 0, a;
     *kind = 0; *colon = 0;
     if (st->nanc <= 0 || !st->anc) return 0;
+    if (card_evidence(st, ws, we)) { *kind = 1; return 1; }
     if (((AT(we) == ')' && AT(ws - 1) == '(') || (AT(we) == ']' && AT(ws - 1) == '[')) && !HS(AT(ws - 2)) && !IS_ALPHA(AT(ws - 2)) && !(AT(ws - 2) >= '0' && AT(ws - 2) <= '9')) { p++; strong = 1; }      /* a bracket stuck to the word before it ("밖(아래):") qualifies that word */
     while (n < 4 && num_sep(AT(p))) { if (num_strong(AT(p))) strong = 1; if (AT(p) == ':') *colon = 1; p++; n++; }
     if ((a = anchor_at(st, p)) != 0) { *kind = a; return n && !strong ? 2 : 1; }          /* with no separator at all too: the runs of a page that spaces its words by position only ("백도윤010-1234-5678") */
@@ -1246,7 +1257,11 @@ static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *o
     nm_word w;
     char norm[40];
     mk_pii_m *mm;
-    if (n < 2 || !parse_word(wp, 0, n, &w) || (sk = stop_kind(c, wp, 0, n)) == 1) return 0;
+    if (n < 2 || !parse_word(wp, 0, n, &w)) return 0;
+    if ((sk = stop_kind(c, wp, 0, n)) == 1) {                                                  /* 1.1: on an identity card a word of three common name syllables over the number is the name, also when it begins like a noun (신원하) */
+        if (!(c->context && !map && n == 3 && w.nsyl == 3 && !w.comp && IS_GIV(wp[1]) && IS_GIV(wp[2]) && st->nanc > 0 && st->anc && card_evidence(st, ws, we))) return 0;
+        sk = 2;
+    }
     sb = map ? map[w.ns] : ws + w.ns;
     se = map ? map[w.ne - 1] + 1 : ws + w.ne;
     if (overlaps(out, a0, a1, sb, se)) return 0;

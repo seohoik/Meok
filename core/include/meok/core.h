@@ -807,22 +807,57 @@ void        mk_verify_plan_set_cleanup(mk_verify_plan *p, int on);
  * position only (no space glyph, gap above 0.2 em). Without the flag the text is the stream's, which is what find, the scan and a redaction by selected text match on. */
 enum { MK_SEL_COPY = 0x100 };
 
-/* ===== WP-2.5 additions (mk_ocr.c, design 5.4.5): optional OCR of scanned pages through Windows.Media.Ocr =====
- * An operating-system component, loaded at run time (combase.dll), offline, nothing in the installer. Everything runs on the doc thread. mk_ocr_probe says whether this PC
- * has a recogniser and which ("ko,en-US"), and why not when it has none. mk_ocr_page renders one page (0-based) at o->dpi (default 200, cut down so that the longer side stays
- * within the engine's limit), recognises it with the language o->lang (default "ko", a prefix is enough) and keeps the words in the session: an in-memory text index,
- * nothing is written into the PDF. Asking again for a page that is cached returns at once (stats->cached = 1) unless o->force. The cache is dropped when the document changes
- * (any mutation, undo, reload) and with the session. mk_pii_scan_ex, text and the verifier read the cache through mk_ocr.h: a scanned page that has an entry is scanned from
- * its words (hits carry MK_HIT_INVISIBLE_TEXT and MK_HIT_FROM_IMAGE; their quads are the word boxes grown by 15 % of the line height, the position is the engine's).
- * Failure is MK_E_UNSUPPORTED (OCR_UNAVAILABLE: no module, OCR_NO_LANGUAGE: no recogniser for the language) or MK_E_INTERNAL (OCR_FAILED) and leaves no entry. */
+/* ===== WP-2.5 additions (mk_ocr.c, design 5.4.5), rebuilt for 1.1: the text in scanned pages =====
+ * Two readers. The built-in one (Tesseract with Korean, Latin and digits; it lies in the program and needs nothing installed, no network and no particular Windows) reads every page. Where the
+ * PC has Windows' own recogniser for the language (Windows.Media.Ocr, loaded at run time), that one reads the page too. Their readings are kept apart and each is searched, so what one of them
+ * misreads the other may still find. Neither proves that a page holds nothing: the SCANNED_PAGE warning of a page stays whatever was read on it.
+ *
+ * What is read is kept in the session as an in-memory text index; nothing is written into the PDF. The index is dropped when the document changes (any mutation, undo, reload) and with the
+ * session. mk_pii_scan_ex, find and the verifier read it through mk_ocr.h: hits carry MK_HIT_INVISIBLE_TEXT and MK_HIT_FROM_IMAGE, and their quads follow the ink of the picture.
+ *
+ * mk_ocr_probe     which readers there are.
+ * mk_ocr_page      one page (0-based), now. A page that is cached returns at once (stats->cached = 1) unless o->force. Options that are 0 or NULL take their default: lang "ko" (for Windows'
+ *                  recogniser only; a prefix is enough), dpi 200 (less for a page so large that its picture would pass 24 million pixels), engines both, threads by the PC (all but one, 6 at most).
+ *                  Failure is MK_E_UNSUPPORTED (OCR_UNAVAILABLE, OCR_NO_LANGUAGE: only when o->engines asks for Windows' reader alone) or MK_E_INTERNAL (OCR_FAILED) and leaves no entry.
+ * mk_ocr_batch     many pages at a time. Pages are rendered and results are kept on the doc thread, in mk_ocr_batch_step; between the steps the thread is free for other work. The reading itself
+ *                  runs on threads of the batch, below normal priority. `wake` (may be NULL) is called on one of them whenever a page is finished or given up: it must only pass the word on.
+ *                  pages NULL: the whole document. Every page of the list is looked at, and those that are scans or mostly picture and are not cached are read; o->force: every page is read again.
+ *                    step     keeps what has been read and renders at most one page. MK_OCR_MORE: call again when convenient, there is room for another page; MK_OCR_WAIT: nothing to do until
+ *                             the next wake; MK_OCR_DONE: all pages are through, or the batch was stopped (info->stopped) or the document changed under it (info->changed).
+ *                    wait     for a caller without a message loop: returns when a page is finished or after ms.
+ *                    stop     from any thread; the pages in hand are given up within a word or so.
+ *                    free     stops it and waits for its threads. It may be called from any thread, not while a step runs. */
 #ifndef MK_CORE_WP25_H
 #define MK_CORE_WP25_H
-typedef struct { int ok; char languages[96]; int max_image_dimension; char why[200]; } mk_ocr_caps;
-typedef struct { const char *lang; int dpi; int force; } mk_ocr_opts;
-typedef struct { int words, lines, chars, width_px, height_px, dpi, cached; double ms_render, ms_ocr, ms_total; char lang[24]; double angle; int has_angle; } mk_ocr_stats;   /* angle: the engine's TextAngle in degrees, when it gives one */
+enum { MK_OCR_BUILTIN = 1, MK_OCR_WINDOWS = 2 };
+typedef struct { int ok; char languages[96]; int max_image_dimension; char why[200]; int windows; char builtin[40]; } mk_ocr_caps;      /* ok: some reader is there; languages, max_image_dimension, why: Windows' (why it is not) */
+typedef struct { const char *lang; int dpi; int force; int engines; int threads; } mk_ocr_opts;
+typedef struct {
+    int words, lines, chars, width_px, height_px, dpi, cached; double ms_render, ms_ocr, ms_total; char lang[24];
+    double angle; int has_angle;                                     /* the tilt that was taken out, degrees */
+    int engines;                                                     /* who read it: MK_OCR_BUILTIN | MK_OCR_WINDOWS */
+    int turn;                                                        /* quarter turns clockwise that made the page upright */
+    int unsure;                                                      /* lines that the built-in reader is not confident of: what they say may be missing from every search */
+    int partial;                                                     /* the page was not read to its end (time limit, too many lines) */
+} mk_ocr_stats;
+typedef struct mk_ocr_batch mk_ocr_batch;
+typedef struct {
+    int total, seen;                                                 /* pages of the list; pages that are through: read, given up or not in need of it */
+    int to_read, read, failed;                                       /* pages in need of reading found so far; read; could not be */
+    int words, unsure, partial;                                      /* sums over the pages read; partial: how many pages */
+    int stopped, changed;
+    char code[32], why[220]; int why_page;                           /* of the first page that could not be read (0-based), or of the batch */
+} mk_ocr_batch_info;
+enum { MK_OCR_MORE = 1, MK_OCR_WAIT, MK_OCR_DONE };
 enum { MK_HIT_FROM_IMAGE = 16 };                                     /* mk_hit.flags: found in the OCR index of a picture (the position is the engine's) */
 int         mk_ocr_probe(mk_ocr_caps *c);
 mk_status   mk_ocr_page(mk_session *s, int page, const mk_ocr_opts *o, mk_ocr_stats *stats);
+mk_ocr_batch *mk_ocr_batch_new(mk_session *s, const int *pages, int n, const mk_ocr_opts *o, void (*wake)(void *user), void *user);      /* NULL when out of memory */
+int         mk_ocr_batch_step(mk_session *s, mk_ocr_batch *b, mk_ocr_batch_info *info);
+void        mk_ocr_batch_wait(mk_ocr_batch *b, int ms);
+void        mk_ocr_batch_stop(mk_ocr_batch *b);
+void        mk_ocr_batch_free(mk_ocr_batch *b);
+int         mk_ocr_page_stats(mk_session *s, int page, mk_ocr_stats *stats);      /* of a page that has an index for the current state of the document: 1, else 0 */
 int         mk_ocr_have(mk_session *s, int page);                   /* 1 when page (0-based) has an index for the current state of the document */
 /* WP-2.7 (C31): the Latin spelling that the review panel pre-fills beside a typed Hangul name ("홍길동" gives "Hong Gildong"; mk_name_suggest.c). It needs no document. Returns the length written, 0 when
  * the text is not a Hangul name of two to four syllables; the person may change the spelling. */

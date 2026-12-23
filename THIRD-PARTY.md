@@ -5,7 +5,7 @@ Made from [LICENSES/NOTICE.txt](LICENSES/NOTICE.txt). The full licence texts are
 - **Meok**
   - Licence: AGPL-3.0-or-later
   - Files: [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt), [NOTICE.txt](LICENSES/NOTICE.txt)
-- **MuPDF 1.28.7 (Artifex Software), with Meok's three patches**
+- **MuPDF 1.28.7 (Artifex Software), with Meok's four patches**
   - Licence: AGPL-3.0-or-later
   - Files: [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt), [MuPDF-README.txt](LICENSES/MuPDF-README.txt), [MuPDF-modifications.txt](LICENSES/MuPDF-modifications.txt)
 - **Adobe CMap resources (the character-code tables for Japanese, Chinese and Korean fonts), compiled into MuPDF**
@@ -62,6 +62,15 @@ Made from [LICENSES/NOTICE.txt](LICENSES/NOTICE.txt). The full licence texts are
 - **zlib**
   - Licence: zlib licence
   - Files: [zlib-LICENSE.txt](LICENSES/zlib-LICENSE.txt)
+- **Tesseract 5, text recognition (Hewlett-Packard, Google and others)**
+  - Licence: Apache-2.0
+  - Files: [Apache-2.0.txt](LICENSES/Apache-2.0.txt)
+- **Leptonica, image processing for Tesseract (Dan Bloomberg)**
+  - Licence: BSD-2-Clause
+  - Files: [leptonica-LICENSE.txt](LICENSES/leptonica-LICENSE.txt)
+- **Trained data for Hangul and Latin letters (tessdata_fast 4.1.0, Hewlett-Packard and Google), without its word lists, compiled into the program**
+  - Licence: Apache-2.0
+  - Files: [Apache-2.0.txt](LICENSES/Apache-2.0.txt), [tessdata-README.md](LICENSES/tessdata-README.md)
 - **URW++ base-35 fonts (Nimbus Roman, Sans and Mono, Dingbats, Standard Symbols), compiled into the program**
   - Licence: SIL Open Font License 1.1
   - Files: [urw-fonts-OFL.txt](LICENSES/urw-fonts-OFL.txt)
@@ -69,6 +78,9 @@ Made from [LICENSES/NOTICE.txt](LICENSES/NOTICE.txt). The full licence texts are
   - Licence: ZPL-2.1, public domain, BSD (see the files)
   - Files: [mingw-w64-runtime-COPYING.txt](LICENSES/mingw-w64-runtime-COPYING.txt), [mingw-w64-COPYING.txt](LICENSES/mingw-w64-COPYING.txt)
 - **LLVM compiler-rt builtins (llvm-mingw)**
+  - Licence: Apache-2.0 with LLVM exception
+  - Files: [llvm-LICENSE.txt](LICENSES/llvm-LICENSE.txt)
+- **LLVM libc++, libc++abi and libunwind, the C++ runtime (llvm-mingw)**
   - Licence: Apache-2.0 with LLVM exception
   - Files: [llvm-LICENSE.txt](LICENSES/llvm-LICENSE.txt)
 - **NSIS installer stub (in the installer and in uninstall.exe)**

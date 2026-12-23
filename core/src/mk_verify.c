@@ -336,6 +336,7 @@ struct vctx {
     int pages_checked, kept_n;
     void *cache;                           /* the role map of mk_verify_np.c */
     unsigned char *kept_counted;           /* per kept entry of the plan: counted in kept_n */
+    int pics[64], n_pics;                  /* 1.1: the pages (0-based, the first 64) that are a scan or mostly a picture, and how many there are: a machine may misread them, so a pass asks for the person's own look */
     int unrel[64], n_unrel;                /* WP-4.G (RR-3): the pages (0-based) whose text layer cannot be trusted, in the order read: a pass is no proof for them */
     vloose_state *loose;                   /* V11 (1.0.1); NULL: not asked for */
     int standalone;                        /* WP-2.7 (C30): the verifier was asked about a file on its own (no save is waiting on it): the failure text must not say "nothing was saved" */
@@ -698,45 +699,49 @@ static void v10_page(vctx *v, int page, const mk_textpage *t)
     free(hits);
 }
 
-#define V10_MAX_PAGES 30
+#define V10_MAX_PAGES 300
 static void v10_run(vctx *v, mk_session *s, int np)
 {
     const mk_verify_plan *pl = v->pl;
-    mk_ocr_caps caps;
-    mk_ocr_opts oo;
-    int pg, done = 0, skipped = 0;
+    int *pages, n = 0, i, k, pg, skipped = 0, partial = 0;
     char note[160];
     if (pl->n_expect == 0) { vk_note(v, V10, "no target string to look for in the pictures"); return; }
-    if (!mk_ocr_probe(&caps)) { vk_cannot(v, V10, caps.why[0] ? caps.why : "the OCR module is not available"); return; }
+    if (!(pages = (int *)malloc((size_t)(np > 0 ? np : 1) * sizeof *pages))) { vk_cannot(v, V10, "out of memory"); return; }
     vk_ran(v, V10);
-    memset(&oo, 0, sizeof oo);
-    for (pg = 0; pg < np; pg++) {
-        mk_textpage *t = NULL, *ot;
+    for (pg = 0; pg < np; pg++) {                                                  /* every marked page with a picture on it, or with letters drawn as shapes (1.0.1's measure of a scan; it took half a page before 1.1) */
+        mk_textpage *t = NULL;
         if (!page_has_area(pl, pg)) continue;
         if (mk_text_page(s, pg, MK_TEXT_NO_ALT, &t) != MK_OK) continue;           /* V1 and V2 already said so */
-        if (t->image_cover < 0.5f) { mk_text_free(t); continue; }
-        if (done >= V10_MAX_PAGES) { skipped++; mk_text_free(t); continue; }
-        if (mk_ocr_page(s, pg, &oo, NULL) != MK_OK) {
+        if (t->image_cover >= 0.05f || t->drawn) { if (n < V10_MAX_PAGES) pages[n++] = pg; else skipped++; }
+        mk_text_free(t);
+    }
+    if (n > 0 && mk_ocr_read_pages(s, pages, n, NULL, NULL, NULL) != 0) { free(pages); vk_cannot(v, V10, mk_stopped() ? "stopped" : "out of memory while reading the pages"); return; }
+    for (i = 0; i < n; i++) {
+        mk_ocr_stats st;
+        pg = pages[i];
+        if (!mk_ocr_page_stats(s, pg, &st)) {
             char en[220], ko[120];
-            snprintf(en, sizeof en, "the OCR module could not read page %d for checking (%s)", pg + 1, mk_last_error(s));
+            snprintf(en, sizeof en, "page %d could not be read again for checking", pg + 1);
             snprintf(ko, sizeof ko, "%d쪽을 글자 인식으로 확인하지 못했습니다.", pg + 1);
             vk_add(v, V10, SEV_FAIL, pg, 0, -1, 0, "OCR", en, ko);
-            mk_text_free(t);
             continue;
         }
-        ot = mk_ocr_cached_text(s, pg, t);
-        mk_text_free(t);
-        if (!ot) { vk_cannot(v, V10, "out of memory while reading a page by OCR"); return; }
-        v10_page(v, pg, ot);
-        mk_text_free(ot);
-        done++;
+        partial += st.partial != 0;
+        for (k = 0; k < MK_OCR_READS; k++) {
+            mk_textpage *t;
+            if (mk_ocr_words(s, pg, k, NULL, NULL) == 0) continue;
+            if (!(t = mk_ocr_cached_text(s, pg, k, NULL))) { free(pages); vk_cannot(v, V10, "out of memory while reading a page by OCR"); return; }
+            v10_page(v, pg, t);
+            mk_text_free(t);
+        }
     }
-    snprintf(note, sizeof note, "%d image page(s) read by OCR%s", done, skipped ? "; the others were not (limit 30 pages)" : "");
+    free(pages);
+    snprintf(note, sizeof note, "%d image page(s) read by OCR%s", n, skipped ? "; the others were not (limit 300 pages)" : "");
     vk_note(v, V10, note);
-    if (skipped > 0) {
-        char en[120], ko[120];
-        snprintf(en, sizeof en, "%d more marked image page(s) were not read by OCR (limit %d pages)", skipped, V10_MAX_PAGES);
-        snprintf(ko, sizeof ko, "이미지 쪽 %d개는 글자 인식으로 확인하지 않았습니다(최대 %d쪽).", skipped, V10_MAX_PAGES);
+    if (skipped + partial > 0) {
+        char en[160], ko[160];
+        snprintf(en, sizeof en, "%d more marked image page(s) were not read again by OCR, or not to the end", skipped + partial);
+        snprintf(ko, sizeof ko, "이미지 쪽 %d개는 글자 인식으로 끝까지 확인하지 못했습니다.", skipped + partial);
         vk_add(v, V10, SEV_WARN, -1, 0, -1, 0, "OCR", en, ko);
     }
 }
@@ -794,7 +799,7 @@ static void write_report(vctx *v, mk_json_out *j, int passed, double total_ms)
     static const char *const ids[NV] = { "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11" };
     int possible = v->loose ? v->loose->found : 0;
     int i, fails = 0, warns = 0, c;
-    char ko[480];
+    char ko[720];
     for (i = 0; i < v->nf; i++) { if (v->f[i].sev == SEV_FAIL) fails++; else if (v->f[i].sev == SEV_WARN) warns++; }
     mk_json_begin_object(j);
     mk_json_kstr(j, "result", passed ? "pass" : "fail");
@@ -807,6 +812,11 @@ static void write_report(vctx *v, mk_json_out *j, int passed, double total_ms)
     mk_json_begin_array(j);
     for (c = 0; c < v->n_unrel; c++) mk_json_int(j, v->unrel[c] + 1);
     mk_json_end_array(j);
+    mk_json_kint(j, "n_picture_pages", v->n_pics);
+    mk_json_key(j, "picture_pages");                                                    /* 1.1: 1-based, the first 64 */
+    mk_json_begin_array(j);
+    for (c = 0; c < v->n_pics && c < 64; c++) mk_json_int(j, v->pics[c] + 1);
+    mk_json_end_array(j);
     if (passed && v->n_unrel > 0) {                                                       /* WP-4.G (RR-3): verified, but not by the text of these pages */
         char en[440], pl[80];
         int n, k, w = 0;
@@ -818,13 +828,30 @@ static void write_report(vctx *v, mk_json_out *j, int passed, double total_ms)
             snprintf(en + w, sizeof en - (size_t)w, " %d possible number%s that the search did not list also remain%s.", possible, possible > 1 ? "s" : "", possible > 1 ? "" : "s");
             n += snprintf(ko + n, sizeof ko - (size_t)n, " 검색이 찾지 못한 번호로 보이는 것도 %d개 있습니다.", possible);
         }
+        if (v->n_pics > 0) {
+            snprintf(en + strlen(en), sizeof en - strlen(en), " Look through the %d scanned or picture page%s too.", v->n_pics, v->n_pics > 1 ? "s" : "");
+            n += snprintf(ko + n, sizeof ko - (size_t)n, " 스캔했거나 사진인 쪽(%d쪽)도 직접 보세요.", v->n_pics);
+        }
         if (v->kept_n > 0) n += snprintf(ko + n, sizeof ko - (size_t)n, " (의도적으로 남긴 항목 %d개)", v->kept_n);
         mk_json_kstr(j, "summary", en);
     } else if (passed && possible > 0) {                                                  /* V11 (1.0.1): what was chosen is gone, but the search may have missed something */
-        char en[240];
+        char en[320];
         int n = snprintf(ko, sizeof ko, "선택한 항목은 모두 지워졌습니다. 다만 검색이 찾지 못한 번호로 보이는 것이 %d개 있습니다. 눈으로 직접 확인하세요.", possible);
-        if (v->kept_n > 0) n += snprintf(ko + n, sizeof ko - (size_t)n, " (의도적으로 남긴 항목 %d개)", v->kept_n);
         snprintf(en, sizeof en, "Verified: everything chosen is gone, but %d possible number%s that the search did not list remain%s: check %s by eye.", possible, possible > 1 ? "s" : "", possible > 1 ? "" : "s", possible > 1 ? "them" : "it");
+        if (v->n_pics > 0) {
+            snprintf(en + strlen(en), sizeof en - strlen(en), " Look through the %d scanned or picture page%s too.", v->n_pics, v->n_pics > 1 ? "s" : "");
+            n += snprintf(ko + n, sizeof ko - (size_t)n, " 스캔했거나 사진인 쪽(%d쪽)도 직접 보세요.", v->n_pics);
+        }
+        if (v->kept_n > 0) n += snprintf(ko + n, sizeof ko - (size_t)n, " (의도적으로 남긴 항목 %d개)", v->kept_n);
+        mk_json_kstr(j, "summary", en);
+    } else if (passed && v->n_pics > 0) {                                                 /* 1.1: what was marked is gone; what is in a picture and was not read right, nobody can say but the person */
+        char en[320], pl[80];
+        int k, w = 0, n;
+        for (k = 0; k < v->n_pics && k < 4; k++) w += snprintf(pl + w, sizeof pl - (size_t)w, "%s%d", k ? ", " : "", v->pics[k] + 1);
+        if (v->n_pics > 4) snprintf(pl + w, sizeof pl - (size_t)w, ", ...");
+        n = snprintf(ko, sizeof ko, "가린 곳은 모두 지워졌습니다. 다만 스캔했거나 사진인 쪽(%d쪽: %s)은 프로그램이 글자를 놓칠 수 있습니다. 남은 개인정보가 없는지 눈으로 직접 확인하세요.", v->n_pics, pl);
+        if (v->kept_n > 0) n += snprintf(ko + n, sizeof ko - (size_t)n, " (의도적으로 남긴 항목 %d개)", v->kept_n);
+        snprintf(en, sizeof en, "Everything marked is gone. But %d page%s (%s) a scan or a picture, where a program can miss text: check by eye that no personal data is left.", v->n_pics, v->n_pics > 1 ? "s are" : " is", pl);
         mk_json_kstr(j, "summary", en);
     } else if (passed) {
         int n = snprintf(ko, sizeof ko, "검증 완료: 남은 항목 0개. 본문·주석·양식·책갈피·문서 정보를 확인했습니다.");
@@ -925,6 +952,7 @@ static void run_checks(vctx *v, mk_session *s, const mk_verify_plan *plan, int n
                 continue;
             }
             v->pages_checked++;
+            if (t->scanned || t->picture) { if (v->n_pics < 64) v->pics[v->n_pics] = pg; v->n_pics++; }
             if (t->unreliable) {                                                          /* WP-4.G (RR-3): the text layer may differ from what is drawn: "0 remaining" is then no proof for this page */
                 char en[200], ko[220];
                 snprintf(en, sizeof en, "the text of page %d cannot be trusted (it may not read as it is drawn): this page was not verified by its text, check it by eye", pg + 1);

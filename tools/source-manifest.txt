@@ -10,6 +10,7 @@ installer/meok.nsi
 installer/licenses.json
 installer/extract_ttc-LICENSE.adoc
 third_party/patches/*.patch
+third_party/tessdata/*
 # what ships with the program (the guide and the shortcut card); the other files of docs/release (the checklist of the acceptance run at gate G4) are not part of the source offer
 docs/release/README-ko.txt
 docs/release/shortcuts-ko.txt

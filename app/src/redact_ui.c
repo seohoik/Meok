@@ -480,6 +480,7 @@ const wchar_t *red_status_text(void)
     t[0] = 0;
     if (n > 0 && canvas_state() == 2) _snwprintf(t, 240, rs(R_ST_MARKS), n);
     if (last && last[0]) { size_t l = wcslen(t); _snwprintf(t + l, 240 - l, L"%ls%ls", l ? L"  ·  " : L"", last); }
+    t[239] = 0;
     return t;
 }
 

@@ -877,6 +877,13 @@ static void t_number(mk_test *t)
     want_run(t, b, T_NAMES, "백도윤, 010-1234-5678", "백도윤|M|b|number");                                         /* the number matchers run for the names even when the caller did not ask for them */
     want_run(t, b, T_NAMES, "김하린 (930412-2xxxxxx)", "김하린|M|b|number");
     want_run(t, b, T_ALL3, "성명: 김하린 010-1234-5678", "김하린|H|b|label");                                       /* a label is stronger: the old rule wins */
+    want_run(t, b, T_ALL3, "주민등록증\n류윤철\n930412-2123456\n서울특별시 마포구", "류윤철|M|b|number");                  /* the copy of an identity card: the name has a row of its own, the number begins the next */
+    want_run(t, b, T_ALL3, "주민등록증\n윤재희(尹在熙)\n930412-2xxxxxx", "윤재희|M|b|number");
+    want_run(t, b, T_ALL3, "백도윤 참석 확인\n930412-2123456", "");             /* not alone on its row */
+    want_run(t, b, T_ALL3, "주민등록증\n930412-2123456", "");                                                       /* no name between */
+    want_run(t, b, T_ALL3, "성남시\n930412-2123456", "");
+    want_run(t, b, T_ALL3, "주민등록증\n신원하\n930412-2123456", "신원하|M|b|number");                                  /* begins like the noun 신원 */
+    want_run(t, b, T_ALL3, "신원하 930412-2123456", "");
     /* guards */
     want_run(t, b, T_ALL3, "담당 010-1234-5678", "");                                                              /* a role before the number */
     want_run(t, b, T_ALL3, "대표 02-123-4567", "");

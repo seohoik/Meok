@@ -1,17 +1,18 @@
 # Building Meok 1.0.3 from this source
 
 This repository is the Corresponding Source of `Meok.exe` and `meok-cli.exe` (GNU AGPL 3 or later; the texts are in the `LICENSES` folder of the release). It holds Meok's own
-source, the build scripts, and the three patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
+source, the build scripts, and the four patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
 for 64-bit Windows with llvm-mingw. Nothing is installed with administrator rights.
 
 ## What is where
 
-- `app/`, `core/`, `cli/`: the program (C11). `core/data/`: the word lists that `tools/gen_tables.py` compiles into `core/src/mk_pii_name_tables.c`.
+- `app/`, `core/`, `cli/`: the program (C11, and one C++17 file, `core/src/mk_tess.cpp`, between Meok and Tesseract). `core/data/`: the word lists that `tools/gen_tables.py` compiles into `core/src/mk_pii_name_tables.c`.
 - `tools/`: `bootstrap.sh` (toolchain), `build_mupdf.sh` (MuPDF), `configure.py` and `build.sh` (Meok), `check_imports.sh`, `package.sh` and `mkdist.py` (release), `toolchain.lock` (every download and its SHA-256).
 - `docs/design.md`: threads, hostile files, limits and updates in short.
 - `installer/`: the NSIS script `meok.nsi` and `licenses.json`, the list of licence texts that go into the release.
 - `LICENSES/`: the licence texts and notices of the release (the same files as in the installer and the portable zip), with `NOTICE.txt` and `MuPDF-modifications.txt`.
 - `third_party/patches/`: the patches to MuPDF.
+- `third_party/tessdata/`: the trained data of the text recognition, with its origin and what was changed.
 - `VERSION`: the version and the date (the date is the time stamp of every file in the release).
 
 ## The pinned toolchain (`tools/toolchain.lock`)
@@ -31,6 +32,7 @@ for 64-bit Windows with llvm-mingw. Nothing is installed with administrator righ
 1. `third_party/patches/0001-filter-text-gap-after-removed-glyph.patch`
 2. `third_party/patches/0002-sanitize-hook-at-removed-text.patch`
 3. `third_party/patches/0003-stroke-state-of-stroked-text.patch`
+4. `third_party/patches/0004-tesseract-header-and-errors.patch`
 
 ## Commands
 

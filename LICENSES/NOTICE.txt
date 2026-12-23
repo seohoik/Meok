@@ -8,7 +8,7 @@ Foundation, either version 3 of the License, or (at your option) any later versi
 WARRANTY. The full text is in AGPL-3.0.txt.
 
 Source code: the source code of Meok.exe and meok-cli.exe is the file Meok-source-1.0.3.zip, which is distributed beside the installer and the portable zip, in the same place,
-under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the three patches to MuPDF, the MuPDF 1.28.7 source archive as it was
+under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the four patches to MuPDF, the MuPDF 1.28.7 source archive as it was
 downloaded, the licence texts and BUILDING.md, which says how to build the same program again.
 
 This software is based in part on the work of the Independent JPEG Group.
@@ -20,7 +20,7 @@ Meok contains the parts below. Each has its licence text in this folder.
   Meok
       licence: AGPL-3.0-or-later
       files:   AGPL-3.0.txt, NOTICE.txt
-  MuPDF 1.28.7 (Artifex Software), with Meok's three patches
+  MuPDF 1.28.7 (Artifex Software), with Meok's four patches
       licence: AGPL-3.0-or-later
       files:   AGPL-3.0.txt, MuPDF-README.txt, MuPDF-modifications.txt
   Adobe CMap resources (the character-code tables for Japanese, Chinese and Korean fonts), compiled into MuPDF
@@ -77,6 +77,15 @@ Meok contains the parts below. Each has its licence text in this folder.
   zlib
       licence: zlib licence
       files:   zlib-LICENSE.txt
+  Tesseract 5, text recognition (Hewlett-Packard, Google and others)
+      licence: Apache-2.0
+      files:   Apache-2.0.txt
+  Leptonica, image processing for Tesseract (Dan Bloomberg)
+      licence: BSD-2-Clause
+      files:   leptonica-LICENSE.txt
+  Trained data for Hangul and Latin letters (tessdata_fast 4.1.0, Hewlett-Packard and Google), without its word lists, compiled into the program
+      licence: Apache-2.0
+      files:   Apache-2.0.txt, tessdata-README.md
   URW++ base-35 fonts (Nimbus Roman, Sans and Mono, Dingbats, Standard Symbols), compiled into the program
       licence: SIL Open Font License 1.1
       files:   urw-fonts-OFL.txt
@@ -84,6 +93,9 @@ Meok contains the parts below. Each has its licence text in this folder.
       licence: ZPL-2.1, public domain, BSD (see the files)
       files:   mingw-w64-runtime-COPYING.txt, mingw-w64-COPYING.txt
   LLVM compiler-rt builtins (llvm-mingw)
+      licence: Apache-2.0 with LLVM exception
+      files:   llvm-LICENSE.txt
+  LLVM libc++, libc++abi and libunwind, the C++ runtime (llvm-mingw)
       licence: Apache-2.0 with LLVM exception
       files:   llvm-LICENSE.txt
   NSIS installer stub (in the installer and in uninstall.exe)

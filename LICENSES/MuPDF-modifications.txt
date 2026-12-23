@@ -16,5 +16,9 @@ Each patch carries the same notice in its own header. The patches themselves are
       MuPDF 1.28.7: stroked text loses its line width when the page is filtered.
       files changed: source/pdf/pdf-op-filter.c
       Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-22.
+  0004-tesseract-header-and-errors.patch  (SHA-256 2e633ebae94f082aac5592220bbaaa93fc7014cc83f306d213fbef2967e33f17)
+      Tesseract, as MuPDF 1.28.7 carries it: one missing header, and an internal
+      files changed: thirdparty/tesseract/src/arch/simddetect.cpp, thirdparty/tesseract/src/ccutil/errcode.cpp
+      Modification notice (GNU AGPL 3, section 5(a); Apache License 2.0, section 4(b)): this patch changes MuPDF 1.28.7's copy of Tesseract. Changed for Meok on 2026-12-23.
 
 No other change is made to MuPDF. The Producer field of a document is not altered by Meok.

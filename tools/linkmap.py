@@ -5,7 +5,7 @@
 
 Relinks Meok.exe once more with the very same command ninja uses, adding -Wl,-Map to a scratch file, checks that the result is byte for byte the product, and reads the map:
 every object that went into the image is attributed to a component: `meok` (obj/...), `mupdf` (source/...), one `thirdparty/<lib>` library each (freetype, jbig2dec, lcms2, libjpeg,
-openjpeg, zlib), `fonts-urw` (the base-35 fonts compiled into the image), `mingw-w64` (the C runtime) or `compiler-rt` (the builtins). An archive member is looked up by its name in the MuPDF
+openjpeg, zlib, tesseract, leptonica), `libcxx` (the C++ library with its ABI and unwind parts), `winpthreads`, `fonts-urw` (the base-35 fonts compiled into the image), `mingw-w64` (the C runtime) or `compiler-rt` (the builtins). An archive member is looked up by its name in the MuPDF
 build tree; a name that two components share is resolved by the symbols the map shows under it (WP-4.9: the objects of one name that really are linked are all reported).
 An object that cannot be attributed at all is listed under `unattributed` and is an error for the test that reads this output.
 WP-4.9 (R5, C148): `objects` lists every linked object that comes from the MuPDF tree with its source file (`source/fitz/ucdn.c`, `thirdparty/freetype/...`, `resources/fonts/urw/...`):
@@ -56,6 +56,7 @@ def run(config="release", scratch=None):
     kv = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
     builddir = Path(kv["builddir"])
     libs = Path(os.environ.get("MEOK_MUPDF_LIBS", CACHE / "build" / "mupdf-release-cfg"))
+    src = CACHE / "src" / "mupdf-1.28.7"
     nr = subprocess.run(["ninja", "-t", "commands", "Meok.exe"], cwd=builddir, capture_output=True, text=True, env=env())
     if nr.returncode != 0:
         raise SystemExit(f"linkmap: ninja could not list the commands of Meok.exe in {builddir}: {(nr.stderr or nr.stdout)[-600:]}")
@@ -77,14 +78,18 @@ def run(config="release", scratch=None):
         rel = str(o.relative_to(libs)).replace(os.sep, "/")
         byname.setdefault(o.name, []).append((rel, component_of_dir(rel)))
     core = subprocess.run(["llvm-ar", "t", "libmeokcore.a"], cwd=builddir, capture_output=True, text=True, env=env()).stdout.split()
+    runtime = {}                                                    # the map names a member of a toolchain library without its library
+    for lib, cc in (("libc++.a", "libcxx"), ("libc++abi.a", "libcxx"), ("libunwind.a", "libcxx"), ("libwinpthread.a", "winpthreads")):
+        for o in subprocess.run(["llvm-ar", "t", str(TC / "llvm-mingw" / "x86_64-w64-mingw32" / "lib" / lib)], capture_output=True, text=True, env=env()).stdout.split():
+            runtime.setdefault(o.replace("\\", "/").split("/")[-1], cc)
     members, syms, cur = set(), {}, None
     for line in mapf.read_text(encoding="utf-8", errors="replace").splitlines():
-        m = re.match(r"^[0-9a-f]{8} [0-9a-f]{8}\s+\d+\s+(\S.*?):\(", line)
+        m = re.match(r"^[0-9a-f]{8} [0-9a-f]{8}\s+\d+\s{1,12}(\S.*?):\(", line)                # an input section; the symbols under it stand further to the right, and a C++ name can hold ":(" too
         if m:
             cur = m.group(1)
             members.add(cur)
             continue
-        m = re.match(r"^[0-9a-f]{8} [0-9a-f]{8}\s+\d+\s{9,}(\S+)\s*$", line)          # a symbol listed under the input section above
+        m = re.match(r"^[0-9a-f]{8} [0-9a-f]{8}\s+\d+\s{13,}(\S+)\s*$", line)          # a symbol listed under the input section above
         if m and cur:
             syms.setdefault(cur, set()).add(m.group(1))
     comp, objects, unattributed = {}, [], []
@@ -92,6 +97,8 @@ def run(config="release", scratch=None):
         base = mem.replace("\\", "/").split("/")[-1]
         if mem.startswith("obj/") or base in core:
             c = "meok"
+        elif base in runtime:                                       # 1.1: the runtime of the C++ parts (the text recognition)
+            c = runtime[base]
         elif "/llvm-mingw/" in mem or re.match(r"lib64_lib(mingw32|mingwex|ucrt_extra)_a-", base):
             c = "mingw-w64"
         elif base.endswith(".obj"):
@@ -103,7 +110,7 @@ def run(config="release", scratch=None):
                 cands = hit or cands                            # no symbol decides: all of them count as linked (the safe reading for a licence check)
             for rel, cc in cands:
                 comp.setdefault(cc, []).append(base)
-                objects.append({"member": base, "object": rel, "source": source_of_object(rel), "component": cc})
+                objects.append({"member": base, "object": rel, "source": source_of_object(rel, src), "component": cc})
             continue
         else:
             unattributed.append(mem)
@@ -118,11 +125,14 @@ def defined_symbols(obj: Path) -> set:
     return {ln.split()[-1] for ln in r.stdout.splitlines() if ln.strip()}
 
 
-def source_of_object(rel: str) -> str:
+def source_of_object(rel: str, tree: Path) -> str:
     """The path of the source file, relative to the MuPDF tree, that an object of the build tree (relative to the libs folder) was compiled from. The build tree mirrors the source tree
     (`source/fitz/ucdn.o` from `source/fitz/ucdn.c`); `generated/resources/fonts/urw/X.cff.o` is made from `resources/fonts/urw/X.cff`."""
     if rel.startswith("generated/"):
         rel = rel[len("generated/"):]
+    for ext in (".cpp", ".cc"):                                    # the C++ files of Tesseract and MuPDF's own piece between the two
+        if (tree / (rel[:-2] + ext)).is_file():
+            return rel[:-2] + ext
     return rel[:-2] + (".c" if not re.search(r"\.(cff|ttf|otf|zip|bin)\.o$", rel) else "")
 
 

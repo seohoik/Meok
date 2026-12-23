@@ -1,7 +1,8 @@
-/* mk_test_ocr.c: in-process tests of the OCR module's parts that need no Windows recogniser (suite "ocr", WP-2.5, design 5.4.5, 8.1 layer L1).
+/* mk_test_ocr.c: in-process tests of the OCR module, with the built-in reader; Windows' recogniser is not on every PC (suite "ocr", WP-2.5, 1.1, design 5.4.5, 8.1 layer L1).
  * Recognised words are put into the session's cache by hand (mk_ocr_test_put): the index built from them, the joining of a number that the engine cut, the scan that reads the
- * index of a scanned page and no other, the stale rule, the find through it, and the whole-word removal of an invisible layer (decision of WP-2.5). The engine itself (reading
- * pixels, language, timing) is tested through the CLI in tests/suites/t_scan.py, on a PC that has one. */
+ * index of a scanned page and no other, the stale rule, the find through it, and the whole-word removal of an invisible layer (decision of WP-2.5). Then the built-in engine on
+ * drawn pages; Korean text, poor scans and whole redactions are tested through the CLI in tests/regress/. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,7 +79,7 @@ static void test_words(mk_test *t)
     w[2] = W("85031", 70, 80, 98, 92, 1);           w[3] = W("2-1234560", 101, 80, 150, 92, 1);                  /* one number, cut after the fifth digit; the gap is 3 pt of 12 */
     w[4] = W("010-1234-5678", 70, 120, 140, 132, 2); w[5] = W("12", 144, 120, 156, 132, 2);                      /* a complete number, then a word of two digits: not joined */
     w[6] = W("02-123", 70, 160, 110, 172, 3);                                                                     /* an incomplete number alone stays as it is */
-    p = mk_text_from_ocr(w, 7, 0, 300, 200, 1.0f);
+    p = mk_text_from_ocr(w, 7, 0, NULL, 300, 200, 300, 200, 1.0f);
     MK_CHECK(t, p != NULL);
     if (!p) return;
     MK_CHECK(t, p->scanned == 1 && p->visible_chars == 0 && p->image_cover > 0.99f);
@@ -119,7 +120,7 @@ static void test_scan_and_stale(mk_test *t)
     mk_json_free(&wj);
 
     w[0] = W("901231-1234567", 20, 30, 110, 42, 0); w[1] = W("연락처", 20, 60, 60, 72, 1); w[2] = W("010-9999-0000", 64, 60, 140, 72, 1);
-    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, w, 3), 0);
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, 0, NULL, w, 3), 0);
     MK_CHECK(t, mk_ocr_have(s, 0) && mk_ocr_pages(s, NULL, 0) == 1);
     mk_json_init(&wj);
     mk_json_begin_array(&wj);
@@ -161,7 +162,7 @@ static void test_scan_and_layer(mk_test *t)
     mk_pii_opts_init(&o);
     o.types = (1u << MK_PII_RRN) | (1u << MK_PII_PHONE);
     w[0] = W("900101-I2B4S68", 50, 89, 137, 102, 0); w[1] = W("901231-1234567", 20, 30, 110, 42, 1);
-    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, w, 2), 0);
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, 0, NULL, w, 2), 0);
     memset(&run, 0, sizeof run);
     MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, &run, &h, &x, &n, NULL, NULL), MK_OK);
     for (i = 0; i < n; i++) {
@@ -178,7 +179,7 @@ static void test_scan_and_layer(mk_test *t)
 
     if (!(s = open_scan(t, "900101-1234568"))) return;
     w[0] = W("900101-1234568", 50, 89, 137, 102, 0);
-    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, w, 1), 0);
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, 0, NULL, w, 1), 0);
     memset(&run, 0, sizeof run);
     MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, &run, &h, &x, &n, NULL, NULL), MK_OK);
     MK_CHECK_INT(t, n, 1);
@@ -200,7 +201,7 @@ static void test_find_and_forget(mk_test *t)
     int n = 0;
     if (!s) return;
     w[0] = W("홍길동", 20, 30, 60, 42, 0);
-    mk_ocr_test_put(s, 0, w, 1);
+    mk_ocr_test_put(s, 0, 0, NULL, w, 1);
     MK_CHECK_INT(t, mk_text_find(s, "홍길동", 0, 0, hits, 4, &n, NULL), MK_OK);
     MK_CHECK_INT(t, n, 1);
     if (n == 1) { MK_CHECK(t, (hits[0].flags & MK_HIT_FROM_IMAGE) != 0); mk_text_hits_free(hits, n); }
@@ -276,7 +277,7 @@ static void test_boxed_word(mk_test *t)
     for (k = 0; k < 15; k++) lvl[k] = 2;
     lvl[7] = 0;                                                      /* the boundary after the hyphen is a guess */
     w = WC("(890524-2807302)", 70, 40, 162, 52, 0, cuts, lvl);
-    p = mk_text_from_ocr(&w, 1, 0, 300, 200, 1.0f);
+    p = mk_text_from_ocr(&w, 1, 0, NULL, 300, 200, 300, 200, 1.0f);
     MK_CHECK(t, p != NULL);
     if (p) {
         /* digits 8 to 13 of the number: the last six: characters 9 to 14 of the word, between the cuts at 104 and 158 (characters 1-based: ( 8 9 0 5 2 4 - 2 8 0 7 3 0 2 ) ) */
@@ -334,10 +335,249 @@ static void test_verify_ink(mk_test *t)
 static void test_probe(mk_test *t)
 {
     mk_ocr_caps c;
-    int ok = mk_ocr_probe(&c);
-    MK_CHECK(t, ok == c.ok);
-    if (ok) MK_CHECK(t, c.languages[0] != '\0' && c.max_image_dimension >= 1000);
+    MK_CHECK(t, mk_ocr_probe(&c) && c.ok);                                            /* 1.1: the built-in reader is always there */
+    MK_CHECK(t, strncmp(c.builtin, "Tesseract 5", 11) == 0);
+    if (c.windows) MK_CHECK(t, c.languages[0] != '\0' && c.max_image_dimension >= 1000);
     else MK_CHECK(t, c.why[0] != '\0');                                              /* an absent module says why: never a silent "no" */
+}
+
+/* ---- 1.1: the readers on real pixels. The pages are drawn from Helvetica (digits and Latin letters; the font lies in MuPDF), turned into pictures, and the pictures into pages. */
+
+/* A picture of `text` lines (24 pt apart, 14 pt high): 8-bit RGB, w x h pixels at 150 dpi, turned by `quarters` and tilted by `deg`. red: the lines from red_from on are drawn in red, and a
+ * red disc lies over the first line. malloc'd. */
+static unsigned char *draw_page(mk_test *t, const char *const *lines, int n, int quarters, double deg, int red_from, int disc, int *pw, int *ph)
+{
+    char pdf[8192], content[4096], c4[4400];
+    const char *objs[5];
+    size_t len = 0;
+    mk_session *s = NULL;
+    void *dl = NULL;
+    unsigned char *px = NULL, *rgb = NULL;
+    int i, w = 0, h = 0;
+    double a = deg * 3.14159265358979323846 / 180.0;
+    len += (size_t)snprintf(content + len, sizeof content - len, "q %.6f %.6f %.6f %.6f 210 150 cm 1 0 0 1 -210 -150 cm\n", cos(a), -sin(a), sin(a), cos(a));
+    for (i = 0; i < n; i++) len += (size_t)snprintf(content + len, sizeof content - len, "%s rg BT /F1 14 Tf 40 %d Td (%s) Tj ET\n", i >= red_from ? "0.85 0.1 0.1" : "0 0 0", 250 - 24 * i, lines[i]);
+    if (disc) len += (size_t)snprintf(content + len, sizeof content - len, "0.85 0.1 0.1 RG 3 w 120 235 40 40 re S 130 245 20 20 re S 0.95 0.35 0.35 rg 122 252 36 6 re f\n0 0 0 rg BT /F1 14 Tf 40 250 Td (%s) Tj ET\n", lines[0]);
+    snprintf(content + len, sizeof content - len, "Q");
+    snprintf(c4, sizeof c4, "<< /Length %d >>\nstream\n%s\nendstream", (int)strlen(content) + 1, content);
+    objs[0] = "<< /Type /Catalog /Pages 2 0 R >>"; objs[1] = "<< /Type /Pages /Count 1 /Kids [3 0 R] >>";
+    objs[2] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 300] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>";
+    objs[3] = c4; objs[4] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    MK_CHECK_INT(t, mk_open_memory(pdf, build_doc(pdf, sizeof pdf, objs, NULL, 5), NULL, NULL, &s), MK_OK);
+    if (!s) return NULL;
+    if (mk_page_display_list(s, 0, &dl) == MK_OK && mk_render_list(s->ctx, dl, 150.0f / 72.0f, 90 * quarters, (mk_rect){ 0, 0, 0, 0 }, &w, &h, &px, NULL) == MK_OK && (rgb = (unsigned char *)malloc((size_t)w * (size_t)h * 3)) != NULL)
+        for (i = 0; i < w * h; i++) { rgb[3 * i] = px[4 * i + 2]; rgb[3 * i + 1] = px[4 * i + 1]; rgb[3 * i + 2] = px[4 * i]; }
+    free(px);
+    if (dl) mk_display_list_free(s, dl);
+    mk_close(s);
+    *pw = w; *ph = h;
+    return rgb;
+}
+
+/* A document of n pages that are nothing but these pictures (150 dpi). */
+static mk_session *scans(mk_test *t, unsigned char *const *rgb, const int *w, const int *h, int n)
+{
+    size_t cap = 4096, len = 0, off[64], xref;
+    char *b;
+    mk_session *s = NULL;
+    int i, no = 3;
+    for (i = 0; i < n; i++) cap += (size_t)w[i] * (size_t)h[i] * 3 + 1200;
+    if (!(b = (char *)malloc(cap))) return NULL;
+    len += (size_t)snprintf(b + len, cap - len, "%%PDF-1.7\n");
+    off[1] = len; len += (size_t)snprintf(b + len, cap - len, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    off[2] = len; len += (size_t)snprintf(b + len, cap - len, "2 0 obj\n<< /Type /Pages /Count %d /Kids [", n);
+    for (i = 0; i < n; i++) len += (size_t)snprintf(b + len, cap - len, "%d 0 R ", 3 + 3 * i);
+    len += (size_t)snprintf(b + len, cap - len, "] >>\nendobj\n");
+    for (i = 0; i < n; i++) {
+        float pw = (float)w[i] * 72.0f / 150.0f, ph = (float)h[i] * 72.0f / 150.0f;
+        char c[80];
+        snprintf(c, sizeof c, "q %.2f 0 0 %.2f 0 0 cm /I Do Q", (double)pw, (double)ph);
+        off[no] = len; len += (size_t)snprintf(b + len, cap - len, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /I %d 0 R >> >> /Contents %d 0 R >>\nendobj\n", no, (double)pw, (double)ph, no + 2, no + 1); no++;
+        off[no] = len; len += (size_t)snprintf(b + len, cap - len, "%d 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n", no, (int)strlen(c), c); no++;
+        off[no] = len; len += (size_t)snprintf(b + len, cap - len, "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length %d >>\nstream\n", no, w[i], h[i], w[i] * h[i] * 3); no++;
+        memcpy(b + len, rgb[i], (size_t)w[i] * (size_t)h[i] * 3); len += (size_t)w[i] * (size_t)h[i] * 3;
+        len += (size_t)snprintf(b + len, cap - len, "\nendstream\nendobj\n");
+    }
+    xref = len;
+    len += (size_t)snprintf(b + len, cap - len, "xref\n0 %d\n0000000000 65535 f \n", no);
+    for (i = 1; i < no; i++) len += (size_t)snprintf(b + len, cap - len, "%010lu 00000 n \n", (unsigned long)off[i]);
+    len += (size_t)snprintf(b + len, cap - len, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n", no, (unsigned long)xref);
+    MK_CHECK_INT(t, mk_open_memory(b, len, NULL, NULL, &s), MK_OK);
+    free(b);
+    return s;
+}
+
+static mk_session *one_scan(mk_test *t, const char *const *lines, int n, int quarters, double deg, int red_from, int disc)
+{
+    int w = 0, h = 0;
+    unsigned char *rgb = draw_page(t, lines, n, quarters, deg, red_from, disc, &w, &h);
+    mk_session *s = rgb ? scans(t, &rgb, &w, &h, 1) : NULL;
+    free(rgb);
+    return s;
+}
+
+static int in_reading(mk_session *s, int page, int k, const char *what)
+{
+    mk_textpage *p = mk_ocr_cached_text(s, page, k, NULL);
+    int n = p ? has(p, what) : 0;
+    mk_text_free(p);
+    return n;
+}
+
+static const char *const k_lines[4] = { "Contract No. 2031-7745 of 12 March 2031", "Resident number 850312-1234560", "Telephone 010-1234-5678, extension 902", "Account 110-234-567890 mail kim@example.com" };
+
+static void test_read(mk_test *t)
+{
+    static const struct { int turn; double deg; } k[] = { { 0, 0.0 }, { 0, 2.7 }, { 1, 0.0 }, { 2, 0.0 }, { 3, -1.6 } };
+    int i;
+    for (i = 0; i < (int)(sizeof k / sizeof k[0]); i++) {
+        mk_session *s = one_scan(t, k_lines, 4, k[i].turn, k[i].deg, 99, 0);
+        mk_ocr_opts o;
+        mk_ocr_stats st;
+        mk_hit h[4];
+        int n = 0;
+        if (!s) continue;
+        memset(&o, 0, sizeof o);
+        o.engines = MK_OCR_BUILTIN;
+        MK_CHECK_INT(t, mk_ocr_page(s, 0, &o, &st), MK_OK);
+        MK_CHECK_INT(t, st.engines, MK_OCR_BUILTIN);
+        MK_CHECK_INT(t, st.turn, (4 - k[i].turn) % 4);                                  /* turned back */
+        MK_CHECK(t, fabs(st.angle - k[i].deg) < 0.25);
+        MK_CHECK(t, st.lines == 4 && !st.partial && !st.cached);
+        MK_CHECK(t, in_reading(s, 0, 0, "850312-1234560") == 1 && in_reading(s, 0, 0, "010-1234-5678") == 1 && in_reading(s, 0, 0, "110-234-567890") == 1 && in_reading(s, 0, 0, "kim@example.com") == 1);
+        MK_CHECK_INT(t, mk_text_find(s, "010-1234-5678", 0, 0, h, 4, &n, NULL), MK_OK);
+        MK_CHECK_INT(t, n, 1);
+        if (n == 1) {                                                                  /* the place on the page: the number starts 40 + the width of "Telephone " (70 pt) into the third line, is 95 pt wide, baseline 48 pt below 250 */
+            double cx = 0, cy = 0, x = 110 + 47.5 - 210, y = 300 - 202 - 5 - 150, a = k[i].deg * 3.14159265358979323846 / 180.0, X, Y, u, v;
+            int q;
+            for (q = 0; q < 4; q++) { cx += (double)(&h[0].quads[0].ulx)[2 * q] / 4; cy += (double)(&h[0].quads[0].ulx)[2 * q + 1] / 4; }
+            X = x * cos(a) - y * sin(a); Y = x * sin(a) + y * cos(a);                    /* tilted, then turned with the page */
+            if (k[i].turn == 1) { u = 150 - Y; v = 210 + X; } else if (k[i].turn == 2) { u = 210 - X; v = 150 - Y; } else if (k[i].turn == 3) { u = 150 + Y; v = 210 - X; } else { u = 210 + X; v = 150 + Y; }
+            MK_CHECK(t, fabs(cx - u) < 3 && fabs(cy - v) < 3);
+            mk_text_hits_free(h, n);
+        }
+        MK_CHECK_INT(t, mk_ocr_page(s, 0, &o, &st), MK_OK);
+        MK_CHECK_INT(t, st.cached, 1);
+        mk_close(s);
+    }
+}
+
+/* red ink: what lies under a seal is read as if the seal were not there, and what is itself red is read too */
+static void test_read_red(mk_test *t)
+{
+    mk_session *s = one_scan(t, k_lines, 4, 0, 0.0, 2, 1);
+    mk_ocr_opts o;
+    mk_ocr_stats st;
+    mk_hit h[4];
+    int n = 0;
+    if (!s) return;
+    memset(&o, 0, sizeof o);
+    o.engines = MK_OCR_BUILTIN;
+    MK_CHECK_INT(t, mk_ocr_page(s, 0, &o, &st), MK_OK);
+    MK_CHECK_INT(t, in_reading(s, 0, 0, "2031-7745"), 1);                               /* under the seal */
+    MK_CHECK_INT(t, in_reading(s, 0, 0, "010-1234-5678"), 0);                           /* red: not in the first reading ... */
+    MK_CHECK_INT(t, in_reading(s, 0, MK_OCR_RED, "010-1234-5678"), 1);                  /* ... but in the second */
+    MK_CHECK_INT(t, mk_text_find(s, "010-1234-5678", 0, 0, h, 4, &n, NULL), MK_OK);
+    MK_CHECK_INT(t, n, 1);
+    mk_text_hits_free(h, n);
+    mk_close(s);
+}
+
+/* the whole document at once: all scans are read, pages with text are left alone, the results do not depend on the number of threads, a stop stops, a change of the document ends it */
+static void test_batch(mk_test *t)
+{
+    unsigned char *rgb[6];
+    int w[6], h[6], i, k, r, waits = 0;
+    char line[6][40];
+    mk_session *s;
+    mk_ocr_batch *b;
+    mk_ocr_batch_info in;
+    mk_ocr_opts o;
+    for (i = 0; i < 6; i++) {
+        const char *ls[2];
+        snprintf(line[i], sizeof line[i], "Resident number %d50312-1234560", i + 1);
+        ls[0] = line[i]; ls[1] = "Second line of this page";
+        w[i] = h[i] = 0;
+        rgb[i] = draw_page(t, ls, 2, 0, 0.0, 99, 0, &w[i], &h[i]);
+        if (!rgb[i]) return;
+    }
+    s = scans(t, rgb, w, h, 6);
+    for (i = 0; i < 6; i++) free(rgb[i]);
+    if (!s) return;
+    for (k = 1; k <= 3; k += 2) {
+        memset(&o, 0, sizeof o);
+        o.engines = MK_OCR_BUILTIN; o.threads = k;
+        MK_CHECK(t, (b = mk_ocr_batch_new(s, NULL, 0, &o, NULL, NULL)) != NULL);
+        while ((r = mk_ocr_batch_step(s, b, &in)) != MK_OCR_DONE) if (r == MK_OCR_WAIT) { mk_ocr_batch_wait(b, 200); if (++waits > 3000) break; }
+        MK_CHECK(t, r == MK_OCR_DONE && in.total == 6 && in.seen == 6 && in.to_read == 6 && in.read == 6 && in.failed == 0 && !in.stopped && !in.changed);
+        mk_ocr_batch_free(b);
+        for (i = 0; i < 6; i++) MK_CHECK_INT(t, in_reading(s, i, 0, line[i] + 16), 1);
+        b = mk_ocr_batch_new(s, NULL, 0, &o, NULL, NULL);                               /* a second one finds nothing to do */
+        while ((r = mk_ocr_batch_step(s, b, &in)) == MK_OCR_MORE) { }
+        MK_CHECK(t, r == MK_OCR_DONE && in.to_read == 0 && in.seen == 6);
+        mk_ocr_batch_free(b);
+        mk_ocr_forget(s);
+    }
+    b = mk_ocr_batch_new(s, NULL, 0, &o, NULL, NULL);                                   /* stopped after the first step */
+    mk_ocr_batch_step(s, b, &in);
+    mk_ocr_batch_stop(b);
+    MK_CHECK_INT(t, mk_ocr_batch_step(s, b, &in), MK_OCR_DONE);
+    MK_CHECK(t, in.stopped && in.read < 6);
+    mk_ocr_batch_free(b);
+    b = mk_ocr_batch_new(s, NULL, 0, &o, NULL, NULL);                                   /* the document changes under it: nothing of the old pixels is kept */
+    mk_ocr_batch_step(s, b, &in);
+    MK_CHECK_INT(t, mk_set_metadata(s, "info:Title", "x"), MK_OK);
+    MK_CHECK_INT(t, mk_ocr_batch_step(s, b, &in), MK_OCR_DONE);
+    MK_CHECK(t, in.changed);
+    mk_ocr_batch_free(b);
+    MK_CHECK_INT(t, mk_ocr_pages(s, NULL, 0), 0);
+    mk_close(s);
+}
+
+/* the readings stand side by side: what only one of them has right is found, what both have is one hit, and a mark is checked against the ink of the reading that it names */
+static void test_two_readings(mk_test *t)
+{
+    static const float cuts[13] = { 27, 34, 41, 48, 55, 62, 69, 76, 83, 90, 97, 104, 111 };
+    static const mk_ocr_map tilt = { 0.999391f, 0.034899f, -0.034899f, 0.999391f, 3.6f, -5.1f };       /* 2 degrees */
+    unsigned char lvl[13];
+    mk_session *s = open_scan(t, NULL);
+    mk_ocr_word a, b, c;
+    mk_pii_opts o;
+    mk_hit *h = NULL;
+    mk_pii_info *x = NULL;
+    mk_pii_run run;
+    float *bx = NULL;
+    int n = 0, i, n1 = 0, n2 = 0;
+    if (!s) return;
+    memset(lvl, 2, sizeof lvl);
+    a = WC("901231-1234567", 20, 30, 118, 42, 0, cuts, lvl);
+    b = WC("901231-1284567", 20, 30, 118, 42, 0, cuts, lvl);
+    c = W("010-9999-0000", 20, 60, 98, 72, 1);
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, 0, &tilt, &a, 1), 0);
+    {
+        mk_ocr_word two[2];
+        two[0] = b; two[1] = c;
+        MK_CHECK_INT(t, mk_ocr_test_put(s, 0, MK_OCR_WIN, &tilt, two, 2), 0);
+    }
+    mk_pii_opts_init(&o);
+    o.types = (1u << MK_PII_RRN) | (1u << MK_PII_PHONE);
+    memset(&run, 0, sizeof run);
+    MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, &run, &h, &x, &n, NULL, NULL), MK_OK);
+    for (i = 0; i < n; i++) {
+        if (h[i].type != MK_PII_RRN || !h[i].normalized) continue;
+        if (strstr(h[i].normalized, "1234567")) {
+            n1++;
+            MK_CHECK(t, h[i].n_quads == 1 && h[i].quads[0].ury > h[i].quads[0].uly + 2.5f);                /* the quad follows the tilt of the page */
+            MK_CHECK_INT(t, mk_ocr_char_boxes(s, 0, h[i].quads, h[i].n_quads, "901231-1234567", &bx), 14);
+            free(bx);
+        }
+        n2 += strstr(h[i].normalized, "1284567") != NULL;
+    }
+    MK_CHECK(t, n1 == 1 && n2 == 1);
+    MK_CHECK_INT(t, n, 3);                                                              /* two readings of one number, and the telephone number that only the second reader saw */
+    mk_pii_free(h, n); free(x); mk_pii_run_free(&run);
+    free(a.cb); free(a.bsure); free(b.cb); free(b.bsure);
+    mk_close(s);
 }
 
 const mk_test_case mk_tests_ocr[] = {
@@ -349,5 +589,9 @@ const mk_test_case mk_tests_ocr[] = {
     { "ocr.boxed_word", test_boxed_word },
     { "ocr.verify_ink", test_verify_ink },
     { "ocr.probe", test_probe },
+    { "ocr.read", test_read },
+    { "ocr.read_red", test_read_red },
+    { "ocr.batch", test_batch },
+    { "ocr.two_readings", test_two_readings },
     { NULL, NULL },
 };

@@ -316,7 +316,7 @@ static mk_status prepare(mk_session *s, const mk_mark *marks, int n, rd_state *s
         if (ms == MK_OK && !d->raster && d->nq > 0) pad_if_invisible(t, d->q, d->nq);
         if (ms == MK_OK && !d->manual && !d->raster && d->nq > 0) {                                  /* WP-2.5 rework: the ink slices of the picture characters that this mark names, for V1 */
             float *bx = NULL;
-            int nb = mk_ocr_char_boxes(s, d->page, d->q, d->nq, &bx), b;
+            int nb = mk_ocr_char_boxes(s, d->page, d->q, d->nq, d->expect, &bx), b;
             if (nb < 0) ms = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
             for (b = 0; b < nb && ms == MK_OK; b++) {
                 if (st->nseg == st->segcap) {

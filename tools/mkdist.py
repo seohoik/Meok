@@ -173,6 +173,8 @@ def audit_linked(lm: dict, man: dict, mupdf_src: Path) -> list:
         for fn in c["files"]:
             if fn not in have_files:
                 problems.append(f"component {c['id']} (notice in {n['path']}) names {fn}, which is not a file of the licence bundle")
+    for comp in sorted(set(lm.get("components", {})) - set(comps)):                                    # 1.1: the parts that do not come from the MuPDF tree too (the runtimes of the toolchain)
+        problems.append(f"the link map names {comp!r}, which has no entry in licenses.json")
     for o in lm.get("objects", []):
         comp, src = o["component"], o["source"]
         c = comps.get(comp)
@@ -274,7 +276,7 @@ def notice_text(root: Path, version: str, mupdf_src: Path | None = None, man: di
            "Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY",
            "WARRANTY. The full text is in AGPL-3.0.txt.", "",
            f"Source code: the source code of Meok.exe and meok-cli.exe is the file Meok-source-{version}.zip, which is distributed beside the installer and the portable zip, in the same place,",
-           "under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the three patches to MuPDF, the MuPDF 1.28.7 source archive as it was",
+           "under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the four patches to MuPDF, the MuPDF 1.28.7 source archive as it was",
            "downloaded, the licence texts and BUILDING.md, which says how to build the same program again.", "",
            IJG_SENTENCE,
            f"Portions of this software are copyright © {ftl_year or '<year>'} The FreeType Project (https://freetype.org).  All rights reserved. FreeType is used under the FreeType Project",
@@ -448,14 +450,15 @@ def building_md(root: Path, version: str, tarball_name: str) -> str:
     pl = patches(root)
     lines = [f"# Building Meok {version} from this source", "",
              "This archive is the Corresponding Source of `Meok.exe` and `meok-cli.exe` (GNU AGPL 3 or later; the texts are in the `LICENSES` folder of the release). It holds Meok's own",
-             "source, the build scripts, the three patches to MuPDF and the MuPDF 1.28.7 source archive exactly as it was downloaded. The build runs on Linux (WSL is fine) and cross-compiles",
+             "source, the build scripts, the four patches to MuPDF and the MuPDF 1.28.7 source archive exactly as it was downloaded. The build runs on Linux (WSL is fine) and cross-compiles",
              "for 64-bit Windows with llvm-mingw. Nothing is installed with administrator rights.", "",
              "## What is where", "",
-             "- `app/`, `core/`, `cli/`: the program (C11). `core/data/`: the word lists that `tools/gen_tables.py` compiles into `core/src/mk_pii_name_tables.c`.",
+             "- `app/`, `core/`, `cli/`: the program (C11, and one C++17 file, `core/src/mk_tess.cpp`, between Meok and Tesseract). `core/data/`: the word lists that `tools/gen_tables.py` compiles into `core/src/mk_pii_name_tables.c`.",
              "- `tools/`: `bootstrap.sh` (toolchain), `build_mupdf.sh` (MuPDF), `configure.py` and `build.sh` (Meok), `check_imports.sh`, `package.sh` and `mkdist.py` (release), `toolchain.lock` (every download and its SHA-256).",
              "- `installer/`: the NSIS script `meok.nsi` and `licenses.json`, the list of licence texts that go into the release.",
              "- `LICENSES/`: the licence texts and notices of the release (the same files as in the installer and the portable zip), with `NOTICE.txt` and `MuPDF-modifications.txt`.",
-             f"- `third_party/patches/`: the patches to MuPDF. `third_party/{tarball_name}`: MuPDF as downloaded.", "- `VERSION`: the version and the date (the date is the time stamp of every file in the release).", "",
+             f"- `third_party/patches/`: the patches to MuPDF. `third_party/{tarball_name}`: MuPDF as downloaded.",
+             "- `third_party/tessdata/`: the trained data of the text recognition, with its origin and what was changed.", "- `VERSION`: the version and the date (the date is the time stamp of every file in the release).", "",
              "## The pinned toolchain (`tools/toolchain.lock`)", "",
              f"- llvm-mingw 20261215, UCRT, Linux host: `{llvm['file']}`, SHA-256 `{llvm['sha256']}`, {llvm['url']}",
              f"- micromamba (to unpack GNU make 4.4.1 and ninja 1.13.2 from conda-forge into a private prefix): `{mm['file']}`, SHA-256 `{mm['sha256']}`",

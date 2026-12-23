@@ -1,16 +1,17 @@
-/* mk_cmd_ocr.c: CLI `ocr` (design 4.7, 5.4.5, WP-2.5): what the Windows OCR module reads on a page, for tests and for measuring.
+/* mk_cmd_ocr.c: CLI `ocr` (design 4.7, 5.4.5, WP-2.5; 1.1): what is read on a page, for tests and for measuring.
  *
- *   ocr --probe                                       is the module here, which recognisers, the longest image side it takes
- *   ocr <in> [--pages R] [--lang ko|en-US] [--dpi N] [--words] [--force] [--password P]
+ *   ocr --probe                                       which readers there are: the built-in one, and Windows' with its languages and the longest image side it takes
+ *   ocr <in> [--pages R] [--engine all|builtin|windows] [--threads N] [--lang ko|en-US] [--dpi N] [--words] [--chars] [--force] [--password P]
  *
- *   per page      the page's image cover and whether it is a scan (SCANNED_PAGE), the language and resolution used, the bitmap size, the number
- *                 of words, lines and characters, the time to render and the time of the engine (QueryPerformanceCounter in the process), and
- *                 `text`: one line of text per line the engine found.
+ *   per page      the page's image cover and whether it is a scan (SCANNED_PAGE), who read it, the resolution used, the bitmap size, the number
+ *                 of words, lines and characters, the lines the engine is not sure of, the turn and tilt taken out, the time to render and the time of the reading, and
+ *                 `readings`: per reading its name (builtin, builtin_red: once more with the red ink, windows) and `text`: one line per line that it found.
+ *   --lang        for Windows' recogniser only.
  *   --chars       adds `chars_detail`: [word index, x0, y0, x1, y1, sure] per character that the pixels gave a box (points, boundary 0 sure or guessed)
  *   --words       adds `words_detail`: [x0, y0, x1, y1, "text"] per word, in points of the page (origin top left), rounded to 0.01 pt.
  *
  * Nothing is written into the PDF and nothing is kept after the command. The index it builds is what `pii-scan --ocr` and `redact --ocr` use.
- * Exit codes: 0, 1 usage, 2 cannot open, 3 failed (OCR_UNAVAILABLE: no module or no recogniser for the language, OCR_FAILED). Pages are 1-based. */
+ * Exit codes: 0, 1 usage, 2 cannot open, 3 failed (OCR_FAILED; with --engine windows also OCR_UNAVAILABLE, OCR_NO_LANGUAGE). Pages are 1-based. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,7 +21,7 @@
 #include "mk_text.h"
 #include "mk_ocr.h"
 
-static const char *k_usage = "ocr --probe | ocr <in> [--pages R] [--lang ko|en-US] [--dpi N] [--words] [--chars] [--force] [--password P]";
+static const char *k_usage = "ocr --probe | ocr <in> [--pages R] [--engine all|builtin|windows] [--threads N] [--lang ko|en-US] [--dpi N] [--words] [--chars] [--force] [--password P]";
 
 static int parse_pages(const char *spec, int npages, int **out)
 {
@@ -76,17 +77,59 @@ static char *lines_text(const mk_ocr_word *w, int n)
     return b;
 }
 
+static void num4(mk_json_out *j, const float b[4]) { int i; for (i = 0; i < 4; i++) mk_json_num(j, r2(b[i])); }
+
+static void write_reading(mk_json_out *j, const char *name, const mk_ocr_word *w, int nw, const mk_ocr_map *m, int words, int chars)
+{
+    char *txt = lines_text(w, nw);
+    float b[4];
+    int k, q;
+    mk_json_begin_object(j);
+    mk_json_kstr(j, "by", name);
+    mk_json_kstr(j, "text", txt ? txt : "");
+    free(txt);
+    if (words) {
+        mk_json_key(j, "words_detail");
+        mk_json_begin_array(j);
+        for (k = 0; k < nw; k++) {
+            mk_json_begin_array(j);
+            mk_ocr_box(m, w[k].x0, w[k].y0, w[k].x1, w[k].y1, b);
+            num4(j, b);
+            mk_json_str(j, w[k].text);
+            mk_json_end_array(j);
+        }
+        mk_json_end_array(j);
+    }
+    if (chars) {                                                           /* the characters as the pixels place them: [word, x0, y0, x1, y1, sure at the left boundary] */
+        mk_json_key(j, "chars_detail");
+        mk_json_begin_array(j);
+        for (k = 0; k < nw; k++) {
+            for (q = 0; q < w[k].nch; q++) {
+                mk_json_begin_array(j);
+                mk_json_int(j, k);
+                mk_ocr_box(m, w[k].cb[4 * q], w[k].cb[4 * q + 1], w[k].cb[4 * q + 2], w[k].cb[4 * q + 3], b);
+                num4(j, b);
+                mk_json_int(j, w[k].bsure[q]);
+                mk_json_end_array(j);
+            }
+        }
+        mk_json_end_array(j);
+    }
+    mk_json_end_object(j);
+}
+
 int mk_cmd_ocr(mk_cli *cli, int argc, char **argv)
 {
     mk_json_out *j = &cli->out;
     const char *in = NULL, *password = NULL, *spec = NULL, *lang = NULL;
-    int probe = 0, words = 0, chars = 0, force = 0, dpi = 0, i, np, npg, *pages = NULL, rc = 0;
+    int probe = 0, words = 0, chars = 0, force = 0, dpi = 0, engines = 0, threads = 0, i, np, npg, *pages = NULL, rc = 0;
     mk_session *s = NULL;
     mk_ocr_caps caps;
     mk_ocr_opts oo;
+    double ms_all = 0;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
-        int takes = strcmp(a, "--pages") == 0 || strcmp(a, "--lang") == 0 || strcmp(a, "--dpi") == 0 || strcmp(a, "--password") == 0;
+        int takes = strcmp(a, "--pages") == 0 || strcmp(a, "--lang") == 0 || strcmp(a, "--dpi") == 0 || strcmp(a, "--password") == 0 || strcmp(a, "--engine") == 0 || strcmp(a, "--threads") == 0;
         if (a[0] != '-' || !a[1]) {
             if (in) return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "unexpected argument '%s'. usage: %s", a, k_usage);
             in = a;
@@ -97,7 +140,11 @@ int mk_cmd_ocr(mk_cli *cli, int argc, char **argv)
             if (strcmp(a, "--pages") == 0) spec = v;
             else if (strcmp(a, "--lang") == 0) lang = v;
             else if (strcmp(a, "--password") == 0) password = v;
-            else {
+            else if (strcmp(a, "--threads") == 0) { threads = atoi(v); if (threads < 1 || threads > 6) return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--threads takes 1 to 6"); }
+            else if (strcmp(a, "--engine") == 0) {
+                engines = strcmp(v, "all") == 0 ? MK_OCR_BUILTIN | MK_OCR_WINDOWS : strcmp(v, "builtin") == 0 ? MK_OCR_BUILTIN : strcmp(v, "windows") == 0 ? MK_OCR_WINDOWS : 0;
+                if (!engines) return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--engine takes all, builtin or windows");
+            } else {
                 char *end;
                 long d = strtol(v, &end, 10);
                 if (*end || d < 50 || d > 600) return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--dpi takes 50 to 600");
@@ -113,14 +160,16 @@ int mk_cmd_ocr(mk_cli *cli, int argc, char **argv)
     if (probe) {
         mk_cli_begin_ok(cli, "ocr");
         mk_json_kbool(j, "available", caps.ok);
+        mk_json_kstr(j, "builtin", caps.builtin);
+        mk_json_kbool(j, "windows", caps.windows);
         mk_json_kstr(j, "languages", caps.languages);
         mk_json_kint(j, "max_image_dimension", caps.max_image_dimension);
-        if (!caps.ok) mk_json_kstr(j, "why", caps.why);
+        if (!caps.windows) mk_json_kstr(j, "why", caps.why);
         mk_json_end_object(j);
         return 0;
     }
     if (!in) return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "usage: %s", k_usage);
-    if (!caps.ok) { snprintf(cli->message_ko, sizeof cli->message_ko, "이 PC에서는 글자 인식을 쓸 수 없습니다."); return mk_cli_fail(cli, MK_EXIT_FAILED, "OCR_UNAVAILABLE", "%s", caps.why); }
+    if (engines == MK_OCR_WINDOWS && !caps.windows) { snprintf(cli->message_ko, sizeof cli->message_ko, "이 PC에서는 Windows 글자 인식을 쓸 수 없습니다."); return mk_cli_fail(cli, MK_EXIT_FAILED, "OCR_UNAVAILABLE", "%s", caps.why); }
     if (mk_open(in, password, &s) != MK_OK) return open_failed(cli);
     np = mk_page_count(s);
     if (spec) {
@@ -137,21 +186,28 @@ int mk_cmd_ocr(mk_cli *cli, int argc, char **argv)
         for (i = 0; i < np; i++) pages[i] = i;
     }
     memset(&oo, 0, sizeof oo);
-    oo.lang = lang; oo.dpi = dpi; oo.force = force;
+    oo.lang = lang; oo.dpi = dpi; oo.force = force; oo.engines = engines; oo.threads = threads;
+    {                                                                      /* all of them at once, so that several threads read; a page that fails is asked for again below, and says why */
+        double t0 = mk_os_now_ms();
+        if (mk_ocr_read_pages(s, pages, npg, &oo, NULL, NULL) != 0) { rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "%s", mk_last_error(s)); goto done; }
+        ms_all = mk_os_now_ms() - t0;
+        oo.force = 0;
+    }
     mk_cli_begin_ok(cli, "ocr");
     mk_json_kstr(j, "file", in);
     mk_json_kbool(j, "available", 1);
+    mk_json_kstr(j, "builtin", caps.builtin);
+    mk_json_kbool(j, "windows", caps.windows);
     mk_json_kstr(j, "languages", caps.languages);
     mk_json_kint(j, "max_image_dimension", caps.max_image_dimension);
+    mk_json_knum(j, "ms_all", r2(ms_all));
     mk_json_key(j, "pages");
     mk_json_begin_array(j);
     for (i = 0; i < npg; i++) {
         mk_ocr_stats st;
         mk_textpage *t = NULL;
-        const mk_ocr_word *w = NULL;
-        int nw, k, scanned = 0;
+        int k, scanned = 0;
         double cover = 0;
-        char *txt;
         mk_status ms;
         if (mk_text_page(s, pages[i], MK_TEXT_NO_ALT, &t) == MK_OK) { scanned = t->scanned; cover = t->image_cover; mk_text_free(t); }
         ms = mk_ocr_page(s, pages[i], &oo, &st);
@@ -164,51 +220,23 @@ int mk_cmd_ocr(mk_cli *cli, int argc, char **argv)
             rc = mk_cli_fail(cli, MK_EXIT_FAILED, code, "page %d: %s", pages[i] + 1, msg ? msg + 2 : err);
             goto done;
         }
-        nw = mk_ocr_words(s, pages[i], &w);
         mk_json_begin_object(j);
         mk_json_kint(j, "page", pages[i] + 1);
         mk_json_kbool(j, "scanned", scanned);
         mk_json_knum(j, "image_cover", floor(cover * 10000.0 + 0.5) / 10000.0);
-        mk_json_kstr(j, "lang", st.lang);
-        mk_json_kint(j, "dpi", st.dpi);
+        mk_ocr_stats_json(j, &st);
         mk_json_kint(j, "width_px", st.width_px);
         mk_json_kint(j, "height_px", st.height_px);
-        mk_json_kint(j, "words", st.words);
-        mk_json_kint(j, "lines", st.lines);
-        mk_json_kint(j, "chars", st.chars);
-        if (st.has_angle) mk_json_knum(j, "text_angle", r2(st.angle)); else { mk_json_key(j, "text_angle"); mk_json_null(j); }
-        mk_json_knum(j, "ms_render", r2(st.ms_render));
-        mk_json_knum(j, "ms_ocr", r2(st.ms_ocr));
-        mk_json_knum(j, "ms_total", r2(st.ms_total));
-        txt = lines_text(w, nw);
-        mk_json_kstr(j, "text", txt ? txt : "");
-        free(txt);
-        if (words) {
-            mk_json_key(j, "words_detail");
-            mk_json_begin_array(j);
-            for (k = 0; k < nw; k++) {
-                mk_json_begin_array(j);
-                mk_json_num(j, r2(w[k].x0)); mk_json_num(j, r2(w[k].y0)); mk_json_num(j, r2(w[k].x1)); mk_json_num(j, r2(w[k].y1));
-                mk_json_str(j, w[k].text);
-                mk_json_end_array(j);
-            }
-            mk_json_end_array(j);
+        mk_json_key(j, "readings");
+        mk_json_begin_array(j);
+        for (k = 0; k < MK_OCR_READS; k++) {
+            static const char *const names[MK_OCR_READS] = { "builtin", "builtin_red", "windows" };
+            const mk_ocr_word *w = NULL;
+            mk_ocr_map m;
+            int nw = mk_ocr_words(s, pages[i], k, &w, &m);
+            if (nw > 0) write_reading(j, names[k], w, nw, &m, words, chars);
         }
-        if (chars) {                                                       /* the characters as the pixels place them: [word, x0, y0, x1, y1, sure at the left boundary] */
-            mk_json_key(j, "chars_detail");
-            mk_json_begin_array(j);
-            for (k = 0; k < nw; k++) {
-                int q;
-                for (q = 0; q < w[k].nch; q++) {
-                    mk_json_begin_array(j);
-                    mk_json_int(j, k);
-                    mk_json_num(j, r2(w[k].cb[4 * q])); mk_json_num(j, r2(w[k].cb[4 * q + 1])); mk_json_num(j, r2(w[k].cb[4 * q + 2])); mk_json_num(j, r2(w[k].cb[4 * q + 3]));
-                    mk_json_int(j, w[k].bsure[q]);
-                    mk_json_end_array(j);
-                }
-            }
-            mk_json_end_array(j);
-        }
+        mk_json_end_array(j);
         mk_json_end_object(j);
     }
     mk_json_end_array(j);

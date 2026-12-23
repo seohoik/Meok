@@ -83,6 +83,7 @@
     X(R_V_NONE, L"검증하지 않았습니다: 가림 표시 없이 공유용 정리만 한 저장입니다.", L"Not verified: this save only sanitised the file, with no redaction marks.") \
     X(R_V_NONE2, L"파일은 저장했습니다. 검증은 가림 표시가 있을 때만 합니다. 정리한 내용은 [파일 검증]이나 다른 방법으로 확인하세요.", L"The file was saved. Verification needs redaction marks; check what was cleaned by other means.") \
     X(R_V_UNREL2, L"파일은 저장했습니다. 글자 정보를 믿을 수 없는 쪽은 글자로 확인하지 못했습니다. 목록의 쪽을 눈으로 직접 보고 지워졌는지 확인하세요.", L"The file was saved. A page whose text cannot be trusted was not verified by its text: look at the pages listed and check by eye that nothing is left.") \
+    X(R_V_PICS2, L"파일은 저장했습니다. 스캔이나 사진에서는 흐리거나 도장에 덮인 글자를 놓칠 수 있습니다. 저장한 파일을 처음부터 끝까지 넘겨 보고, 남은 것이 있으면 가림 표시를 추가해 다시 저장하세요.", L"The file was saved. In a scan or a picture, text that is faint or under a stamp can be missed. Page through the saved file from start to end; if something is left, mark it and save again.") \
     X(R_V_POSS2, L"파일은 저장했습니다. 아래 목록의 자리에 번호처럼 보이는 글자가 남아 있습니다. 지워야 하면 가림 표시를 추가해 다시 저장하세요.", L"The file was saved. What looks like a number is still at the places listed below. If it has to go, mark it and save again.") \
     X(R_V_OLDBAK, L"백업 폴더에 이 파일의 이전 백업이 %d개 남아 있습니다(%ls). 가리기 전 내용이 그대로 들어 있습니다. 원본이 다시 필요하지 않으면 지우세요. 다른 폴더에 있던 같은 이름의 파일이 섞여 있을 수 있습니다.", \
       L"Earlier copies of this file in the backup folder: %d (%ls). They still hold everything that was removed. Delete them if you will not need the original again. A file of the same name from another folder may be among them.") \

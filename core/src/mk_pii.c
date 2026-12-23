@@ -575,8 +575,8 @@ static int page_items(const mk_textpage *t, const mk_pii_cfg *cfg, unsigned type
     return rc;
 }
 
-/* The same value found at the same place in the text read from the picture (items [b0, b1)) and in the text under it (items [b1, n)) is one hit (1.0.1): the finding of the surer one, the boxes of
- * the picture, because that is where the ink is. Two different values at one place are two readings of one number: both stay, so that both are marked and both are looked for afterwards. */
+/* The same value found at the same place in what was read before (items [b0, b1): from the picture, 1.1: by each reader in turn) and in the next source (items [b1, n): the next reader, at last
+ * the text under the picture) is one hit (1.0.1): the finding of the surer one, the boxes of the earlier source, which is the picture, because that is where the ink is. Two different values at one place are two readings of one number: both stay, so that both are marked and both are looked for afterwards. */
 static void merge_ocr(mk_pii_list *L, int b0, int b1)
 {
     int i, j, w = b1;
@@ -849,7 +849,8 @@ static int proms_grow(proms *p)
 
 /* The normalised stream of a page kept from the first pass (4 bytes an entry): the second pass runs the matcher on it first and reads a page again only when
  * it finds the name there, so a document that confirms a name does not pay for a second extraction of every page. */
-typedef struct { uint32_t *cp[4]; int n[4]; unsigned char split[4], lost; } pkeep;       /* split: the page implies word spaces by position, which the kept copy cannot show (WP-2.3b); 2 and 3: the text read from the picture; lost: something could not be kept (1.0.1) */
+enum { N_KEEP = 2 + MK_OCR_READS };
+typedef struct { uint32_t *cp[N_KEEP]; int n[N_KEEP]; unsigned char split[N_KEEP], lost; } pkeep;       /* split: the page implies word spaces by position, which the kept copy cannot show (WP-2.3b); from 2: the readings of the picture; lost: something could not be kept (1.0.1) */
 
 static void keep_page(pkeep *k, const mk_textpage *t, int at, long *budget)
 {
@@ -869,16 +870,17 @@ static void keep_free(pkeep *k, int n)
 {
     int i, s;
     if (!k) return;
-    for (i = 0; i < n; i++) for (s = 0; s < 4; s++) free(k[i].cp[s]);
+    for (i = 0; i < n; i++) for (s = 0; s < N_KEEP; s++) free(k[i].cp[s]);
     free(k);
 }
 
 /* Would the promoted matcher find a name in the kept stream? (Hangul names only, so the lower-cased stream is the stream itself.) 1 yes or unknown, 0 no. */
 static int keep_matches(const pkeep *k, const mk_pii_cfg *cfg)
 {
-    int pass, found = 0;
-    if (k->lost || (!k->cp[0] && !k->cp[2])) return 1;                               /* nothing kept for this page, or not all of it: read it */
-    for (pass = 0; pass < 4 && !found; pass++) {
+    int pass, found = 0, any = 0;
+    for (pass = 0; pass < N_KEEP; pass++) any |= k->cp[pass] != NULL;
+    if (k->lost || !any) return 1;                                                   /* nothing kept for this page, or not all of it: read it */
+    for (pass = 0; pass < N_KEEP && !found; pass++) {
         mk_pii_stream st;
         mk_pii_ml ml;
         if (!k->cp[pass]) continue;
@@ -1048,15 +1050,17 @@ static mk_status propagate_names(mk_session *s, const mk_pii_opts *o, mk_pii_run
     c2 = *cfg;
     c2.names = nc2;
     for (i = 0; i < npg && !rc; i++) {
-        mk_textpage *t = NULL, *oc;
-        int pg = pages ? pages[i] : i, base = L->n, from, to;
+        mk_textpage *t = NULL;
+        int pg = pages ? pages[i] : i, base = L->n, from, to, k;
         mk_status ts;
         if (p && p->abort) { mk_name_ctx_free(nc2); free(pf); free(pt); proms_free(&pr); return mk_fail(s, MK_E_CANCELLED, "CANCELLED", "the scan was cancelled"); }
         if (pk && !keep_matches(&pk[i], &c2)) continue;                              /* the kept stream has no promoted name: the page is not read again */
         if ((ts = mk_text_page(s, pg, tflags, &t)) != MK_OK) { mk_name_ctx_free(nc2); free(pf); free(pt); proms_free(&pr); return ts; }
         from = pf[pg] < 0 ? 0 : pf[pg]; to = pf[pg] < 0 ? 0 : pt[pg];
-        oc = t->scanned ? mk_ocr_cached_text(s, pg, t) : NULL;                       /* WP-2.5: the same texts as the first pass */
-        if (oc) { rc = promote_page(oc, &c2, L, &pr, from, to, base); mk_text_free(oc); }
+        for (k = 0; k < MK_OCR_READS && !rc && t->scanned; k++) {                    /* WP-2.5: the same texts as the first pass */
+            mk_textpage *oc = mk_ocr_cached_text(s, pg, k, t);
+            if (oc) { rc = promote_page(oc, &c2, L, &pr, from, to, base); mk_text_free(oc); }
+        }
         if (!rc) rc = promote_page(t, &c2, L, &pr, from, to, base);
         mk_text_free(t);
     }
@@ -1167,15 +1171,19 @@ mk_status mk_pii_scan_ex(mk_session *s, const mk_pii_opts *o, mk_pii_run *run, m
         if (run && t->unreliable && push_page(&run->unreliable, &run->n_unreliable, pg) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
         if (run && t->scanned && push_page(&run->scanned, &run->n_scanned, pg) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
         if (run && t->picture && !t->scanned && push_page(&run->picture, &run->n_picture, pg) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");    /* WP-2.7 (C50) */
-        {                                                                                /* WP-2.5: a scanned page that was recognised is matched from its OCR index; the warning above stays. 1.0.1: and from the
+        {                                                                                /* WP-2.5: a scanned page that was recognised is matched from its OCR index (1.1: each reading of it); the warning above stays. 1.0.1: and from the
                                                                                           * text that the scanner's own recognition left under the picture: either reading may have what the other misread */
-            mk_textpage *oc = st == MK_OK && t->scanned ? mk_ocr_cached_text(s, pg, t) : NULL;
-            int b0 = L.n, b1, bad = oc && page_items(oc, &cfg, p0, &L) < 0;
-            b1 = L.n;
-            if (st == MK_OK && (bad || page_items(t, &cfg, p0, &L) < 0)) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory while matching page %d", pg + 1);
-            if (st == MK_OK && b1 > b0) merge_ocr(&L, b0, b1);
-            if (pk && st == MK_OK) { keep_page(&pk[i], t, 0, &keep_budget); if (oc) keep_page(&pk[i], oc, 2, &keep_budget); }
-            mk_text_free(oc);
+            int b0 = L.n, b1, r, bad = 0;
+            for (r = 0; r <= MK_OCR_READS && st == MK_OK && !bad; r++) {
+                mk_textpage *oc = r == MK_OCR_READS ? t : t->scanned ? mk_ocr_cached_text(s, pg, r, t) : NULL;
+                if (!oc) continue;
+                b1 = L.n;
+                bad = page_items(oc, &cfg, p0, &L) < 0;
+                if (!bad && b1 > b0) merge_ocr(&L, b0, b1);
+                if (pk && !bad) keep_page(&pk[i], oc, oc == t ? 0 : 2 + r, &keep_budget);
+                if (oc != t) mk_text_free(oc);
+            }
+            if (bad) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory while matching page %d", pg + 1);
         }
         t2 = mk_os_now_ms();
         if (run && run->ms_index) run->ms_index[i] = t1 - t0;
