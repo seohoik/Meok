@@ -166,8 +166,11 @@ mk_status mk_decrypt_options(mk_session *s, mk_save_opts *o)
 
 static void op_meta(fz_context *ctx, mk_session *s, void *p)
 {
-    const char **kv = (const char **)p;
+    const char **kv = (const char **)p, *key = kv[0] + 5;                  /* after "info:" */
+    char old[1024] = "";
+    if (fz_lookup_metadata(ctx, s->doc, kv[0], old, sizeof old) < 0 || !old[0]) mk_xmp_get(ctx, s->pdf, key, old, sizeof old);
     fz_set_metadata(ctx, s->doc, kv[0], kv[1]);
+    mk_xmp_set(ctx, s->pdf, key, old, kv[1]);                              /* 1.0.3: the file states it a second time */
 }
 
 mk_status mk_set_metadata(mk_session *s, const char *key, const char *value)

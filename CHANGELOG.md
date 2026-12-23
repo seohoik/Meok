@@ -1,5 +1,37 @@
 # Changes
 
+## 1.0.3 (not released yet)
+
+This version corrects four faults that left private data behind on the computer or in the file.
+
+### If you used "Open without history" or cleared an author with an earlier version
+
+- **Look in the backup folder** (`%LOCALAPPDATA%\Meok\backup`, or `data\backup` beside a portable Meok.exe). It can hold copies of files that you opened without history. They are deleted after 7 days unless you changed that; Tools > Settings > Backup > "Empty now" deletes every copy at once, those of your other files included.
+- Such files can also be in the list of recent documents, if they had a password, or if you saved them from the page organiser. Remove them there with Delete.
+- **An author, title, subject or keywords that you cleared or changed in the properties can still be in the file.** Open the file again with this version. A field that you had cleared is shown again if the file still holds it: clear it and save. A field that you had changed has to be changed once more.
+
+### What was corrected
+
+- A file that is opened without history no longer leaves a copy in the backup folder when it is saved. The first-save notice and the status bar say so: there is then no earlier version to go back to.
+- It stays private when it is read again, opened with its password, or saved from the page organiser. Until now it could then appear among the recent documents, and a recovery copy of unsaved changes was kept.
+- Windows is asked not to list such a file among its own recent files when it is chosen or saved in a file dialog.
+- After a redaction, Meok says when the backup folder still holds earlier copies of the file, which contain what was removed, and offers to delete them. It never deletes them by itself: they may be the last copies of the original.
+- Changing or clearing the title, author, subject or keywords in the properties now also changes the second place where a PDF states them (its XMP metadata). An author that stands only there is shown and can be cleared. The rest of that data stays, the statement that a file is PDF/A included; data that cannot be read is removed.
+
+### Known limits
+
+- The copies in the backup folder are matched by file name. A file of the same name from another folder is counted and deleted with them, and copies made under another name are not found.
+- Windows and other programs, such as a PDF viewer that Meok hands a file to, may keep records of their own.
+- Deleting a file does not wipe the disk.
+
+### 한국어 요약
+
+- **이전 판에서는 "기록 없이 열기"로 연 파일도 저장하면 백업 폴더에 사본이 남았습니다.** `%LOCALAPPDATA%\Meok\backup` 폴더를 확인하세요(휴대용은 Meok.exe 옆 `data\backup`). 7일이 지나면 지워지고, 도구 > 설정 > 백업의 [지금 비우기]는 다른 파일의 백업까지 모두 지웁니다.
+- 기록 없이 연 파일이 다시 읽기, 암호 입력, 쪽 정리의 저장 뒤에 최근 문서와 복구본에 남던 문제를 고쳤습니다. 최근 문서에 남은 항목은 Delete로 빼세요.
+- 가리기 전에 저장해 둔 이전 백업이 남아 있으면 검증 결과 창에서 알리고, 지울지 고를 수 있습니다. 저절로 지우지는 않습니다. 원본의 마지막 사본일 수 있기 때문입니다.
+- **문서 정보에서 지운 작성자 이름이 파일 안의 다른 자리(XMP)에 남던 문제를 고쳤습니다.** 이전 판에서 지운 파일을 이 판으로 다시 열면 남아 있는 이름이 보입니다. 한 번 더 지우고 저장하세요.
+- 백업은 파일 이름으로 찾습니다. 다른 폴더에 있던 같은 이름의 파일도 함께 세고 함께 지웁니다.
+
 ## 1.0.2 (2026-12-22)
 
 This version corrects faults of 1.0.0 and 1.0.1 in redaction and in the editing of text. It adds no feature.

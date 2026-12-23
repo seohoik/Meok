@@ -88,6 +88,11 @@ typedef struct { unsigned char *bits; int n; } mk_objset;
 int  mk_objset_new_obj(fz_context *ctx, mk_objset *set, pdf_obj *o);
 void mk_objset_drop(fz_context *ctx, mk_objset *set);
 
+/* 1.0.3: the document properties in the XMP packet (mk_xmp.c). key: Title, Author, Subject, Keywords, Creator or Producer. mk_xmp_get: "" when the packet does not have it. mk_xmp_set:
+ * "" removes it; old: the value before (an author is replaced wherever the packet holds exactly that name). Both throw; mk_xmp_set belongs in a journal operation. */
+void mk_xmp_get(fz_context *ctx, pdf_document *pdf, const char *key, char *out, size_t cap);
+void mk_xmp_set(fz_context *ctx, pdf_document *pdf, const char *key, const char *old, const char *value);
+
 /* Every mutating core function runs its body through this (appendix B1): one named journal operation, abandoned on any
  * error, generation bumped on success. title is a stable English identifier such as "annot.add". fn runs inside
  * fz_try with the session's context and may throw. */

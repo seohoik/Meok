@@ -646,7 +646,7 @@ static int pick_image(void)
     k += _snwprintf(filter + k, 160 - (size_t)k, L"*.png;*.jpg;*.jpeg"); filter[k++] = 0; filter[k] = 0;
     memset(&ofn, 0, sizeof ofn);
     ofn.lStructSize = sizeof ofn; ofn.hwndOwner = frame_hwnd(); ofn.lpstrFilter = filter; ofn.lpstrFile = file; ofn.nMaxFile = 1040;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | frame_dialog_flags();
     {   char last[1040];
         wchar_t dir[1040];
         if (settings_get("ImageRecent1", last, sizeof last) && last[0] && (w = app_utf8_to_w(last)) != NULL) {
@@ -687,7 +687,7 @@ static int export_target(char *out, size_t cap, int *fmt)
         k += _snwprintf(filter + k, 100 - (size_t)k, L"*.txt"); filter[k++] = 0; filter[k] = 0;
         memset(&ofn, 0, sizeof ofn);
         ofn.lStructSize = sizeof ofn; ofn.hwndOwner = frame_hwnd(); ofn.lpstrFilter = filter; ofn.lpstrFile = file; ofn.nMaxFile = 1040; ofn.lpstrDefExt = L"csv";
-        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | frame_dialog_flags();
         if (!GetSaveFileNameW(&ofn)) return 0;
         u = app_w_to_utf8(file);
         if (!u) return 0;

@@ -70,6 +70,8 @@
     X(M_INFO, L"%d쪽 · %ls", L"%d pages · %ls") X(M_DONE, L"문서 정보를 고쳤습니다.", L"Properties changed.") X(M_NOCHANGE, L"바뀐 내용이 없습니다.", L"Nothing changed.") \
     X(N_BODY, L"Ctrl+S는 같은 파일에 저장합니다. 이전 파일은 %d일간 백업됩니다. 새 파일로 저장하려면 Ctrl+Shift+S.", \
       L"Ctrl+S saves to the same file. The previous file is kept as a backup for %d days. To save a new file, use Ctrl+Shift+S.") \
+    X(N_BODY_PRIV, L"Ctrl+S는 같은 파일에 저장합니다. 기록 없이 연 파일이라 이전 파일을 백업하지 않습니다. 새 파일로 저장하려면 Ctrl+Shift+S.", \
+      L"Ctrl+S saves to the same file. This file was opened without history, so no backup is kept. To save a new file, use Ctrl+Shift+S.") \
     X(N_BODY0, L"Ctrl+S는 같은 파일에 저장합니다(백업은 꺼져 있습니다). 새 파일로 저장하려면 Ctrl+Shift+S.", L"Ctrl+S saves to the same file (backups are off). To save a new file, use Ctrl+Shift+S.") \
     X(N_ALWAYS, L"항상 새 파일로 저장(SumatraPDF와 같게)", L"Always save as a new file (like SumatraPDF)") \
     X(W_BODY, L"암호가 필요한 문서입니다. 암호를 입력하세요.", L"This document needs a password. Enter it.") X(W_PW, L"암호", L"Password") \
@@ -1156,7 +1158,8 @@ static void build_notice(void)
     wchar_t body[300];
     int days = settings_num("BackupDays");
     dg.lx = S(14); dg.cx = dg.lx; dg.cw = S(420); dg.w = S(448); dg.y = S(14);
-    if (days > 0) _snwprintf(body, 300, DT(N_BODY), days); else _snwprintf(body, 300, L"%ls", DT(N_BODY0));
+    if (frame_is_private()) _snwprintf(body, 300, L"%ls", DT(N_BODY_PRIV));
+    else if (days > 0) _snwprintf(body, 300, DT(N_BODY), days); else _snwprintf(body, 300, L"%ls", DT(N_BODY0));
     note(body, 3);
     row_check("always", DT(N_ALWAYS), 0, 0);
     dg.y += S(6);
@@ -1765,6 +1768,8 @@ static void act_props(void)
     submit(j);
 }
 
+static int backup_wanted(void);
+
 static void act_notice(void)
 {
     int always = fchecked("always");
@@ -1772,7 +1777,7 @@ static void act_notice(void)
     settings_put_async("SaveNoticeShown", "1");
     if (always) settings_put_async("SaveAsByDefault", "1");
     if (always) dlg_save_as(NULL);
-    else annot_save_to(frame_path(), 1, hist_profile()[0] && settings_num("BackupDays") != 0);
+    else annot_save_to(frame_path(), 1, backup_wanted());
 }
 
 static void act_openpw(void)
@@ -1787,7 +1792,7 @@ static void act_openpw(void)
     if (u) SecureZeroMemory(u, strlen(u));
     free(u);
     SecureZeroMemory(pw, sizeof pw);
-    frame_open_file(path);
+    if (!_wcsicmp(path, frame_path())) frame_open_again(path, 0); else frame_open_file(path);                  /* 1.0.3: a file that was to be opened without history still is */
 }
 
 /* WP-2.9 (D4). The command that asked for the owner password is run again once the doc thread has accepted it. */
@@ -2495,7 +2500,7 @@ int dlg_cmd(int cmd)
     return 1;
 }
 
-static int backup_wanted(void) { return hist_profile()[0] && settings_num("BackupDays") != 0; }
+static int backup_wanted(void) { return hist_profile()[0] && settings_num("BackupDays") != 0 && !frame_is_private(); }      /* 1.0.3: a file that was opened without history is not copied either */
 
 /* Design 4.6 step 5 (C48): the save was refused because another program holds the file. The error sentence is in the status bar; Save As is offered at once, with the same document
  * and a name of its own ("<name>_복사"), so the changes are one click from being safe. A person gets the Save As window; a script only has it counted (it never opens a file dialog). */
@@ -2533,7 +2538,7 @@ void dlg_save_as(const wchar_t *given)
         k += _snwprintf(filter + k, 160 - (size_t)k, L"*.pdf"); filter[k++] = 0; filter[k] = 0;
         memset(&ofn, 0, sizeof ofn);
         ofn.lStructSize = sizeof ofn; ofn.hwndOwner = frame_hwnd(); ofn.lpstrFilter = filter; ofn.lpstrFile = file; ofn.nMaxFile = 1040; ofn.lpstrInitialDir = dir;
-        ofn.lpstrDefExt = L"pdf"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR;
+        ofn.lpstrDefExt = L"pdf"; ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | frame_dialog_flags();
         if (!GetSaveFileNameW(&ofn)) return;
         _snwprintf(target, 1040, L"%ls", file);
     }

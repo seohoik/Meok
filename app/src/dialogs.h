@@ -38,6 +38,7 @@ int         settings_selftest(char *err, size_t cap);                         /*
 void        settings_selftest_json(mk_json_out *j);
 typedef struct { int removed, kept, failed; long long bytes; } PurgeStat;
 int         settings_purge_backups(int all, PurgeStat *st);                  /* BackupDays old copies (all: every copy) of the backup folder; the caller's thread */
+int         settings_backups_of(const char *path_utf8, int drop, PurgeStat *st);   /* 1.0.3: the copies in the backup folder of a file with this name (st->kept; drop: they are deleted). The names there hold no folder. The caller's thread */
 void        settings_purge_start(void);                                      /* once at start-up, on a thread of its own */
 void        settings_purge_all_start(void);                                  /* 지금 비우기: every copy, on a thread of its own */
 int         settings_purge_busy(void);

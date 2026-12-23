@@ -156,7 +156,7 @@
     [US_HOME_YESTERDAY] = L"어제",
     [US_HOME_ALREADY] = L"이미 다른 창에서 열려 있어 그 창을 앞으로 가져왔습니다.",
     [US_HOME_LOCATE] = L"파일을 찾을 수 없습니다. 새 위치를 지정하거나 Delete로 목록에서 지우세요.",
-    [US_HOME_PRIVATE] = L"기록 없이 열었습니다. 이 파일은 기록에 남지 않습니다.",
+    [US_HOME_PRIVATE] = L"기록 없이 열었습니다. 이 파일은 기록, 복구본, 백업을 남기지 않습니다.",
     /* WP-1.18: annotations */
     [CMD_ANNOT_DELETE] = L"주석 지우기",
     [US_AT_OTHER] = L"기타",

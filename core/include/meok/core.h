@@ -69,6 +69,8 @@ typedef struct {
  * says "warnings" CONTENT_ERRORS_KEPT and "content_error_pages" (1-based). */
 mk_status   mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o,
                     mk_json_out *report, mk_progress *p);
+/* 1.0.3: how keep_backup names the copy of this file, after the time and "_": its name without the folder (a very long name is shortened and gets a number made from the whole path). */
+void        mk_backup_name(const char *target_utf8, char *out, size_t cap);
 
 /* ---- rendering (called on the doc thread; bitmaps may be produced on render threads) ---- */
 mk_status   mk_page_display_list(mk_session *s, int page, void **fz_display_list_out);
@@ -755,7 +757,8 @@ void            mk_verify_plan_free(mk_verify_plan *p);
 #endif /* MEOK_CORE_H */
 
 /* ===== WP-1.20 additions (mk_annot.c, at its end: the one core file this package may edit) =====
- * mk_get_metadata reads one Info field (Title, Author, Subject, Keywords, Creator, Producer, or "info:Title" ...) as UTF-8 into out; an absent field is "".
+ * mk_get_metadata reads one Info field (Title, Author, Subject, Keywords, Creator, Producer, or "info:Title" ...) as UTF-8 into out; an absent field is taken from the XMP packet
+ * (1.0.3), and is "" when that has none either. mk_set_metadata changes both.
  * It is the reading half of mk_set_metadata, for the document properties dialog. */
 mk_status   mk_get_metadata(mk_session *s, const char *key, char *out, size_t cap);
 

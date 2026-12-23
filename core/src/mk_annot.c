@@ -865,7 +865,10 @@ mk_status mk_get_metadata(mk_session *s, const char *key, char *out, size_t cap)
     if (!s || !key || !out || cap < 2) return MK_E_ARG;
     out[0] = 0;
     if (strncmp(key, "info:", 5) == 0) snprintf(full, sizeof full, "%s", key); else snprintf(full, sizeof full, "info:%s", key);
-    fz_try(s->ctx) n = fz_lookup_metadata(s->ctx, s->doc, full, out, cap);
+    fz_try(s->ctx) {
+        n = fz_lookup_metadata(s->ctx, s->doc, full, out, cap);
+        if (n < 0 || !out[0]) { mk_xmp_get(s->ctx, s->pdf, full + 5, out, cap); n = 0; }      /* 1.0.3: a file may state it in its XMP packet only: what is not shown cannot be cleared */
+    }
     fz_catch(s->ctx) n = -1;
     if (n < 0) out[0] = 0;
     return MK_OK;

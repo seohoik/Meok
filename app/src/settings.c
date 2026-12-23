@@ -663,6 +663,35 @@ int settings_purge_backups(int all, PurgeStat *st)
     return s.removed;
 }
 
+int settings_backups_of(const char *path_utf8, int drop, PurgeStat *st)
+{
+    wchar_t dir[560], pat[580], f[900], *want;
+    char base[1040];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    FILETIME t;
+    PurgeStat s = {0, 0, 0, 0};
+    memset(st, 0, sizeof *st);
+    settings_backup_dir(dir, 560);
+    if (!dir[0] || !path_utf8 || !path_utf8[0]) return 0;
+    mk_backup_name(path_utf8, base, sizeof base);
+    want = app_utf8_to_w(base);
+    _snwprintf(pat, 580, L"%ls\\*", dir);
+    h = want ? FindFirstFileW(pat, &fd) : INVALID_HANDLE_VALUE;
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !stamp_of(fd.cFileName, &t) || _wcsicmp(wcschr(fd.cFileName, L'_') + 1, want)) continue;
+            _snwprintf(f, 900, L"%ls\\%ls", dir, fd.cFileName);
+            if (!drop) s.kept++;
+            else if (DeleteFileW(f)) { s.removed++; s.bytes += ((long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow; } else s.failed++;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    free(want);
+    *st = s;
+    return drop ? s.removed : s.kept;
+}
+
 static DWORD WINAPI purge_main(LPVOID arg)
 {
     PurgeStat s;

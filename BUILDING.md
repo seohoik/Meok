@@ -55,6 +55,7 @@ GitHub runs all of them on Windows for every push (`.github/workflows/test.yml`)
 | `tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe` | The review panel, a large selection and the "verified" line of the window |
 | `tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` | A save under another name leaves the original file as it was |
 | `tests/regress/t_data_safety.py --exe build/out/release/Meok.exe` | Opening, closing, marking and saving while a redaction, a dialog or the page organiser is still at work, a recovery copy that is put off, and the end of the Windows session: no unsaved work is lost and no original is overwritten |
+| `tests/regress/t_privacy.py --exe build/out/release/Meok.exe` | What stays behind: a file that was opened without history leaves nothing in the profile folder, copies from before a redaction are named and deleted only on request, and a cleared author is gone from the whole file |
 
 On Linux, add `--runner wine`. The tests of fonts need the Windows fonts, Gulim and Batang included (on a Windows that is not Korean: the optional feature "Korean Supplemental Fonts").
 

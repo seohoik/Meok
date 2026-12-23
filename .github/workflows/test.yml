@@ -90,6 +90,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python tests/regress/t_data_safety.py --exe build/out/release/Meok.exe
 
+      - name: Privacy, window
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_privacy.py --exe build/out/release/Meok.exe
+
   # The tests of fonts read Gulim and Batang, which are an optional part of a Windows that is not Korean. Installing them takes minutes, so the other tests do not wait for it.
   korean-fonts:
     name: Unit suites with Korean fonts

@@ -156,7 +156,7 @@
     [US_HOME_YESTERDAY] = L"Yesterday",
     [US_HOME_ALREADY] = L"Already open in another window; that window was brought forward.",
     [US_HOME_LOCATE] = L"The file is missing. Choose its new place, or press Delete to remove it from the list.",
-    [US_HOME_PRIVATE] = L"Opened without history. This file is not recorded.",
+    [US_HOME_PRIVATE] = L"Opened without history. Meok keeps no record, recovery copy or backup of this file.",
     /* WP-1.18: annotations */
     [CMD_ANNOT_DELETE] = L"Delete annotation",
     [US_AT_OTHER] = L"Other",

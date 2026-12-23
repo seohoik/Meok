@@ -65,9 +65,10 @@ typedef struct RMsg {                                       /* one answer of a j
     char      path[1040];
     int       a, b, c;                                      /* apply: pages touched, warnings counted; save: unverified */
     RMark    *fm;  int nfm;                                 /* fix: the marks found on the pages the verifier named */
+    int       backups;                                      /* save: 1.0.3, the copies of the original in the backup folder; backups: how many could not be deleted (a: deleted) */
     mk_progress *prog;                                      /* scan and apply: the progress block the UI polled (freed with the message) */
 } RMsg;
-enum { RM_SCAN = 1, RM_APPLY, RM_SNAP, RM_SAVE, RM_FIX };
+enum { RM_SCAN = 1, RM_APPLY, RM_SNAP, RM_SAVE, RM_FIX, RM_BACKUPS };
 
 /* ------------------------------------------------------------------ pii_panel.c */
 HWND        pii_create(HWND parent, int dpi);
@@ -157,6 +158,7 @@ void        vd_doc_loading(void);                           // a document is bei
 int         vd_msg(MSG *m);                                 // Tab, Enter and Esc of the open dialog; 1 when it took the message
 void        vd_confirm(const wchar_t *body, const wchar_t *warn, const wchar_t *target, int profile, int report, int sanitise_only);
 void        vd_on_save(RMsg *m);                            // the save finished (WM_MK_RED, RM_SAVE)
+void        vd_on_backups(RMsg *m);                         // 1.0.3: the earlier copies were deleted (RM_BACKUPS)
 void        vd_dump(mk_json_out *j);
 int         vd_selftest(char **t, int n, char *err, size_t cap);
 int         vd_state(void);                                 // 0 none, 1 confirmation open, 2 result open

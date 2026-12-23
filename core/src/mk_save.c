@@ -265,7 +265,7 @@ static size_t utf16_len(const char *s)
     return u;
 }
 
-static void format_backup_base(const char *target, char *out, size_t cap)
+void mk_backup_name(const char *target, char *out, size_t cap)
 {
     const char *base = base_name(target);
     size_t ulen = utf16_len(base);
@@ -502,7 +502,7 @@ mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_
         int copied = 0, seq;
         snprintf(dir, sizeof dir, "%s\\backup", mk_global_data_dir());
         if (g_mk_test_hooks.backup_stamp) snprintf(stamp, sizeof stamp, "%s", g_mk_test_hooks.backup_stamp); else mk_os_local_time(stamp, sizeof stamp);
-        format_backup_base(target, shortbase, sizeof shortbase);
+        mk_backup_name(target, shortbase, sizeof shortbase);
         memset(&ce, 0, sizeof ce);
         if (mk_os_make_dirs(dir, &oe) == 0) {
             /* WP-4.8 (C151 / R17): a name that is taken is never overwritten (another save in the same second, or a file of the same name from another folder):

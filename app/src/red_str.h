@@ -84,6 +84,11 @@
     X(R_V_NONE2, L"파일은 저장했습니다. 검증은 가림 표시가 있을 때만 합니다. 정리한 내용은 [파일 검증]이나 다른 방법으로 확인하세요.", L"The file was saved. Verification needs redaction marks; check what was cleaned by other means.") \
     X(R_V_UNREL2, L"파일은 저장했습니다. 글자 정보를 믿을 수 없는 쪽은 글자로 확인하지 못했습니다. 목록의 쪽을 눈으로 직접 보고 지워졌는지 확인하세요.", L"The file was saved. A page whose text cannot be trusted was not verified by its text: look at the pages listed and check by eye that nothing is left.") \
     X(R_V_POSS2, L"파일은 저장했습니다. 아래 목록의 자리에 번호처럼 보이는 글자가 남아 있습니다. 지워야 하면 가림 표시를 추가해 다시 저장하세요.", L"The file was saved. What looks like a number is still at the places listed below. If it has to go, mark it and save again.") \
+    X(R_V_OLDBAK, L"백업 폴더에 이 파일의 이전 백업이 %d개 남아 있습니다(%ls). 가리기 전 내용이 그대로 들어 있습니다. 원본이 다시 필요하지 않으면 지우세요. 다른 폴더에 있던 같은 이름의 파일이 섞여 있을 수 있습니다.", \
+      L"Earlier copies of this file in the backup folder: %d (%ls). They still hold everything that was removed. Delete them if you will not need the original again. A file of the same name from another folder may be among them.") \
+    X(R_V_OLDBAK_ONLY, L"원본을 덮어썼으므로 이 백업이 원본의 마지막 사본일 수 있습니다.", L"The original was overwritten, so these may be the last copies of it.") \
+    X(R_V_OLDBAK_DEL, L"이전 백업 지우기", L"Delete earlier copies") X(R_V_OLDBAK_DONE, L"이전 백업 %d개를 지웠습니다.", L"Earlier copies deleted: %d.") \
+    X(R_V_OLDBAK_LEFT, L"이전 백업 %d개를 지웠고 %d개는 지우지 못했습니다. 그 파일을 쓰는 다른 프로그램을 닫고 다시 누르세요.", L"Earlier copies deleted: %d. Not deleted: %d. Close any program that uses them and press the button again.") \
     X(R_V_BADREPORT, L"검증 결과를 읽지 못했습니다. 파일은 저장하지 않았거나 확인되지 않았습니다.", L"The verification result could not be read.") \
     X(R_V_NONPAGE, L"쪽 밖(주석·책갈피·문서 정보·첨부)에 남은 항목은 표시로 지울 수 없습니다. 공유용 정리를 \u201C전체\u201D로 하고 다시 적용하세요.", L"Items left outside the pages cannot be marked. Apply again with the sanitise level set to Full.") \
     X(R_V_C1, L"가림 영역에 글자 없음", L"No text inside the marks") X(R_V_C2, L"본문에 지운 글자 없음", L"Removed text gone from the pages") \

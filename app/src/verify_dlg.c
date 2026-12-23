@@ -23,11 +23,11 @@
 #define S(x) MulDiv((x), vd.dpi ? vd.dpi : 96, 96)
 #define MAX_LINES 64
 
-enum { ID_OPENSUM = 21, ID_FIX = 20, ID_NAME = 30, ID_P0 = 31, ID_P1 = 32, ID_P2 = 33, ID_REPORT = 34, ID_OVER = 35 };
+enum { ID_OPENSUM = 21, ID_FIX = 20, ID_BACKUPS = 22, ID_NAME = 30, ID_P0 = 31, ID_P1 = 32, ID_P2 = 33, ID_REPORT = 34, ID_OVER = 35 };
 enum { BN_PASS = 1, BN_AMBER, BN_FAIL };
 
 static struct {
-    HWND     frame, win, name, over_warn, warn_h, ok, cancel, fix, text, banner, banner_bg, p[3], report, over, opensum;
+    HWND     frame, win, name, over_warn, warn_h, ok, cancel, fix, text, banner, banner_bg, p[3], report, over, opensum, bak, bak_text;
     int      dpi, kind, y, w, serial;
     int      profile, want_report, overwrite, sanitise_only, standalone;
     wchar_t  body[700], warn[900], title[80], target[400], orig_name[400];
@@ -43,6 +43,8 @@ static struct {
     wchar_t  notes[8][400];
     int      nnotes;
     char     saved_path[1040], report_path[1100];
+    char     orig_path[1040];                                         /* 1.0.3: the file that was redacted; its earlier copies in the backup folder, and what became of them */
+    int      nbak, bak_dropped;
     int      opens, fixes, confirms;
     HFONT    bold;
 } vd;
@@ -100,6 +102,7 @@ void red_save_done(unsigned doc, int status, const char *report_json, const char
         free(sfx);
         if (mk_verify_report_file(rp, report_json, g_report_in[0] ? g_report_in : NULL, path, g_san_json) == MK_OK) { snprintf(m->msg, sizeof m->msg, "%s", rp); m->a = 1; }
     }
+    if (m->ok) { PurgeStat s; m->backups = settings_backups_of(g_report_in, 0, &s); }                  /* 1.0.3: an earlier save of the original left copies that still hold everything */
     if (m->ok) { if (g_plan) mk_verify_plan_free(g_plan); g_plan = NULL; g_pending = 0; }
     if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { free(m->json); free(m); }
 }
@@ -156,7 +159,7 @@ void vd_close(void)
     if (!vd.win) return;
     if (!st_active() && vd.frame) EnableWindow(vd.frame, TRUE);
     DestroyWindow(vd.win);
-    vd.win = vd.name = vd.over_warn = vd.warn_h = vd.ok = vd.cancel = vd.fix = vd.text = vd.banner = vd.banner_bg = vd.report = vd.over = vd.opensum = NULL;
+    vd.win = vd.name = vd.over_warn = vd.warn_h = vd.ok = vd.cancel = vd.fix = vd.text = vd.banner = vd.banner_bg = vd.report = vd.over = vd.opensum = vd.bak = vd.bak_text = NULL;
     vd.p[0] = vd.p[1] = vd.p[2] = NULL;
     vd.serial++;
     if (!st_active()) app_set_focus(canvas_hwnd());
@@ -169,6 +172,7 @@ void vd_reset_result(void)
     free_lines();
     free(vd.json); vd.json = NULL;
     vd.last[0] = 0; vd.banner_kind = 0; vd.nnotes = 0; vd.remaining = vd.kept = vd.unverified = vd.saved_ok = vd.passed = vd.nwarn = vd.nfix_pages = vd.nfix_other = vd.nunrel = 0; vd.summary[0] = 0;
+    vd.nbak = vd.bak_dropped = 0;
     vd.banner_text[0] = 0; vd.saved_path[0] = 0; vd.report_path[0] = 0; memset(vd.fix_ocr, 0, sizeof vd.fix_ocr);
 }
 
@@ -396,6 +400,57 @@ static void add_wrapped(wchar_t *all, size_t cap, const wchar_t *line)
     if (wcslen(all) + 4 < cap) wcscat(all, L"\r\n");
 }
 
+/* 1.0.3: the backup folder still holds the file as it was before the redaction. The person is told and decides: the copy may be the only one of the original. */
+static void backups_row(void)
+{
+    wchar_t t[1100], *w = app_utf8_to_w(vd.orig_path), *sv = app_utf8_to_w(vd.saved_path), *sl = w ? wcsrchr(w, L'\\') : NULL;
+    _snwprintf(t, 900, rs(R_V_OLDBAK), vd.nbak, sl ? sl + 1 : (w ? w : L""));
+    t[899] = 0;
+    if (w && sv && !_wcsicmp(w, sv)) { wcscat(t, L" "); wcscat(t, rs(R_V_OLDBAK_ONLY)); }
+    vd.bak_text = para(t);
+    vd.bak = ctl(L"BUTTON", rs(R_V_OLDBAK_DEL), BS_PUSHBUTTON | WS_TABSTOP, S(16), vd.y, S(190), S(28), ID_BACKUPS);
+    vd.y += S(28) + S(10);
+    free(w); free(sv);
+}
+
+static DWORD WINAPI backups_main(LPVOID arg)                         /* a disk may be slow: not on the UI thread */
+{
+    RMsg *m = (RMsg *)arg;
+    PurgeStat s;
+    settings_backups_of(m->path, 1, &s);
+    m->a = s.removed; m->backups = s.failed;
+    if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) free(m);
+    return 0;
+}
+
+static void backups_delete(void)
+{
+    RMsg *m = (RMsg *)calloc(1, sizeof *m);
+    HANDLE t;
+    if (!m) return;
+    m->kind = RM_BACKUPS; m->serial = (unsigned)vd.serial;
+    snprintf(m->path, sizeof m->path, "%s", vd.orig_path);
+    if (!st_active()) app_set_focus(GetDlgItem(vd.win, vd.fix ? ID_FIX : IDOK));
+    EnableWindow(vd.bak, FALSE);
+    t = CreateThread(NULL, 0, backups_main, m, 0, NULL);
+    if (t) CloseHandle(t); else backups_main(m);
+}
+
+void vd_on_backups(RMsg *m)
+{
+    if (m->serial == (unsigned)vd.serial && vd.win && vd.bak) {
+        wchar_t t[400], *w;
+        vd.bak_dropped += m->a;
+        vd.nbak = m->backups;
+        if (m->backups) _snwprintf(t, 400, rs(R_V_OLDBAK_LEFT), m->a, m->backups); else _snwprintf(t, 400, rs(R_V_OLDBAK_DONE), vd.bak_dropped);
+        w = wrap_for(t, vd.w - 2 * S(16));
+        SetWindowTextW(vd.bak_text, w ? w : t);
+        free(w);
+        if (m->backups) EnableWindow(vd.bak, TRUE); else ShowWindow(vd.bak, SW_HIDE);
+    }
+    free(m);
+}
+
 static void show_result(const char *json, int unverified, int failed)
 {
     int bkind, parsed;
@@ -449,6 +504,7 @@ static void show_result(const char *json, int unverified, int failed)
         para(l);
         free(w);
     }
+    if (vd.nbak > 0 && !failed) backups_row();
     {
         wchar_t *all;
         size_t cap = 4096, i;
@@ -483,9 +539,11 @@ void vd_on_save(RMsg *m)
     if (m->ok && m->a) snprintf(vd.report_path, sizeof vd.report_path, "%s", m->msg);
     if (m->ok) {
         vd.saved_ok = 1;
+        snprintf(vd.orig_path, sizeof vd.orig_path, "%s", g_report_in);
+        vd.nbak = m->backups; vd.bak_dropped = 0;
         show_result(m->json, m->c, 0);
     } else if (m->b) {                                           // the verifier failed: nothing was replaced, the dialog lists what remains (annot_ui.c shows the one-sentence error)
-        vd.saved_ok = 0;
+        vd.saved_ok = vd.nbak = 0;
         show_result(m->json, 0, 1);
     }                                                            // any other failure (target exists, locked ...) is shown once by annot_ui.c through err_show
     free(m->json);
@@ -495,7 +553,7 @@ void vd_on_save(RMsg *m)
 void vd_feed_report(const char *json, int unverified)
 {
     vd.saved_path[0] = 0;
-    vd.standalone = 0;
+    vd.standalone = vd.nbak = 0;
     show_result(json, unverified, 0);
 }
 
@@ -503,6 +561,7 @@ void vd_feed_report(const char *json, int unverified)
 void vd_feed_standalone(const char *json)
 {
     vd.saved_path[0] = 0;
+    vd.nbak = 0;
     vd.standalone = 1;
     show_result(json, 0, 0);
 }
@@ -527,6 +586,7 @@ static LRESULT CALLBACK dlg_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if (id == IDOK) { if (vd.kind == 1) confirm_ok(); else vd_close(); }
         else if (id == IDCANCEL) vd_close();
         else if (id == ID_FIX) fix_all();
+        else if (id == ID_BACKUPS) backups_delete();
         else if (id == ID_OPENSUM) { wchar_t *w = app_utf8_to_w(vd.saved_path); if (w) bridge_open_in_sumatra(w, canvas_page()); free(w); }
         else if (id == ID_OVER) over_changed();
         return 0;
@@ -604,6 +664,9 @@ void vd_dump(mk_json_out *j)
     mk_json_kbool(j, "unverified", vd.unverified);
     mk_json_kbool(j, "fix_button", vd.fix != NULL && vd.win && vd.kind == 2);
     mk_json_kbool(j, "sumatra_button", vd.opensum != NULL && vd.win && vd.kind == 2);
+    mk_json_kint(j, "old_backups", vd.nbak);
+    mk_json_kint(j, "backups_removed", vd.bak_dropped);
+    mk_json_kbool(j, "backups_button", vd.bak != NULL && vd.win && IsWindowVisible(vd.bak) && IsWindowEnabled(vd.bak));
     mk_json_kstr(j, "saved_path", vd.saved_path);
     mk_json_kstr(j, "report_path", vd.report_path);
     if (vd.win && vd.banner && vd.kind == 2) {                                                         /* WP-2.9c (C81): the banner's font and the room its wrapped text has */
@@ -653,7 +716,7 @@ static int read_file(const wchar_t *path, char **out)
 }
 
 /* red-confirm ok|cancel   red-confirm-set target|overwrite|profile|report <value>   assert-confirm "text"   assert-vd "text"   assert-vd-state N
- * vd-feed <file> [unverified]   (the verifier's answer as a file, for the dialog's data path)   vd-click fix|close */
+ * vd-feed <file> [unverified]   (the verifier's answer as a file, for the dialog's data path)   vd-click fix|backups|close */
 int vd_selftest(char **t, int n, char *err, size_t cap)
 {
     if (!strcmp(t[0], "red-confirm") && n >= 2) {
@@ -703,6 +766,7 @@ int vd_selftest(char **t, int n, char *err, size_t cap)
     if (!strcmp(t[0], "vd-click") && n >= 2) {
         if (vd.kind != 2 || !vd.win) { snprintf(err, cap, "the result dialog is not open"); return -1; }
         if (!strcmp(t[1], "sumatra")) { if (!vd.opensum) { snprintf(err, cap, "no SumatraPDF button"); return -1; } st_send(vd.win, WM_COMMAND, MAKEWPARAM(ID_OPENSUM, BN_CLICKED), (LPARAM)vd.opensum); }
+        else if (!strcmp(t[1], "backups")) { if (!vd.bak) { snprintf(err, cap, "no button for earlier copies"); return -1; } st_send(vd.win, WM_COMMAND, MAKEWPARAM(ID_BACKUPS, BN_CLICKED), (LPARAM)vd.bak); }
         else if (!strcmp(t[1], "fix")) { if (!vd.fix) { snprintf(err, cap, "no fix button"); return -1; } st_send(vd.win, WM_COMMAND, MAKEWPARAM(ID_FIX, BN_CLICKED), (LPARAM)vd.fix); }
         else st_send(vd.win, WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), (LPARAM)vd.cancel);
         return 1;

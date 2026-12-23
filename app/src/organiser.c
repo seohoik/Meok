@@ -745,7 +745,7 @@ static int pick_files(int pictures, wchar_t ***out, int *count)
     ofn.lpstrFilter = filter;
     ofn.lpstrFile = buf;
     ofn.nMaxFile = 32768;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT | frame_dialog_flags();
     if (!GetOpenFileNameW(&ofn)) { free(buf); return 0; }
     {
         const wchar_t *p = buf + wcslen(buf) + 1;
@@ -823,7 +823,7 @@ static void act_extract(const wchar_t *given)
         ofn.lStructSize = sizeof ofn; ofn.hwndOwner = og.frame; ofn.lpstrFilter = filter; ofn.lpstrFile = file; ofn.nMaxFile = 1040; ofn.lpstrDefExt = L"pdf";
         _snwprintf(dir, 1040, L"%ls", frame_path());
         if (wcsrchr(dir, L'\\')) { *wcsrchr(dir, L'\\') = 0; ofn.lpstrInitialDir = dir; }
-        ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR;
+        ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | frame_dialog_flags();
         if (!GetSaveFileNameW(&ofn)) { free(pages); return; }
     }
     u = app_w_to_utf8(file);
@@ -873,7 +873,7 @@ static void do_save(int as_new, const wchar_t *given)
                 _snwprintf(dir, 1040, L"%ls", og.path);
                 if (wcsrchr(dir, L'\\')) { *wcsrchr(dir, L'\\') = 0; ofn.lpstrInitialDir = dir; }
             }
-            ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR;
+            ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | frame_dialog_flags();
             if (!GetSaveFileNameW(&ofn)) return;
             _snwprintf(target, 1040, L"%ls", file);
         }
@@ -882,7 +882,7 @@ static void do_save(int as_new, const wchar_t *given)
     if (red && same) { if (!red_confirm_overwrite(og.frame)) return; allow = 1; }                      /* the explicit question, with the warning of the redaction's own confirmation */
     else if (!as_new && red) allow = 0;                                                                /* Ctrl+S's default name is a free one: never over a file that has appeared since */
     else allow = same || !(as_new && given && given[0]);                                               /* the dialog already asked before replacing; a script's name must be free */
-    keep_bak = (hist_profile()[0] || og.has_backup_dir) && settings_num("BackupDays") != 0 && !red;
+    keep_bak = (hist_profile()[0] || og.has_backup_dir) && settings_num("BackupDays") != 0 && !red && !frame_is_private();
     flags = og.bm && og.has_foreign ? MK_PAGES_BM_BYFILE : MK_PAGES_BM_KEEP;
     pl = (mk_plan_entry *)calloc((size_t)kept, sizeof *pl);
     if (!pl) return;
@@ -1900,7 +1900,7 @@ void org_save_page(int page0)
     ofn.lpstrDefExt = L"pdf";
     _snwprintf(dir, 1040, L"%ls", frame_path());
     if (wcsrchr(dir, L'\\')) { *wcsrchr(dir, L'\\') = 0; ofn.lpstrInitialDir = dir; }
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR;
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | frame_dialog_flags();
     if (!GetSaveFileNameW(&ofn)) return;
     u = app_w_to_utf8(file);
     if (u) dt_org_extract(&page0, 1, u, frame_doc(), 2);

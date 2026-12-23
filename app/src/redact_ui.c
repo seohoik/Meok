@@ -872,6 +872,7 @@ void red_on_msg(RMsg *m)
         if (m->ok) { rd.redacted_unsaved = 0; keep_free(); }
         vd_on_save(m);
         break;
+    case RM_BACKUPS: vd_on_backups(m); break;
     default: free(m); break;
     }
 }

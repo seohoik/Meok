@@ -130,6 +130,9 @@ void        home_reopen_unclosed(void);
 /* ------------------------------------------------------------------ frame.c additions (WP-1.15) */
 void        frame_open_file_page(const wchar_t *path, int page);           /* open and show `page` (1-based; 0: where the history says) */
 void        frame_open_file_ex(const wchar_t *path, int page, int private_open);
+void        frame_open_again(const wchar_t *path, int page);               /* 1.0.3: this window's document again, private if it was */
+int         frame_is_private(void);                                       /* 1.0.3: opened without history: no history, no recovery copy, no backup, no entry in Windows' recent files */
+DWORD       frame_dialog_flags(void);                                     /* 1.0.3: for the file dialogs of a window with a private document: Windows does not list the file as a recent one */
 int         frame_pick_file(const wchar_t *dir, const wchar_t *hint, wchar_t *out, size_t n);   /* the Open dialog; 0 when cancelled and in the self-test */
 int         frame_run_flags(void);                                         /* 1 --background, 2 --ghost */
 void        frame_open_dialog_private(void);                               /* Ctrl+Shift+O */

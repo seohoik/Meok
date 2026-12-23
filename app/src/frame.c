@@ -805,6 +805,10 @@ static void snapshot_arrived(void)
 int frame_is_repaired(void) { return fr.repaired; }
 void frame_open_file(const wchar_t *path) { frame_open_file_ex(path, 0, 0); }
 void frame_open_file_page(const wchar_t *path, int page) { frame_open_file_ex(path, page, 0); }
+/* 1.0.3: the document of this window once more (read again, its password typed, a recovery, the organiser's save): a file that was opened without history stays so */
+void frame_open_again(const wchar_t *path, int page) { frame_open_file_ex(path, page, fr.private_doc); }
+int frame_is_private(void) { return fr.private_doc; }
+DWORD frame_dialog_flags(void) { return fr.private_doc ? OFN_DONTADDTORECENT : 0; }
 
 int frame_doc_busy(void)
 {
@@ -895,7 +899,7 @@ void frame_reload(void)
     _snwprintf(p, 1040, L"%ls", fr.path);
     fr.page0 = canvas_page();
     fr.is_reload = 1;
-    frame_open_file(p);
+    frame_open_again(p, 0);
 }
 
 /* WP-2.8: the question was answered "recover": the same file again, from its recovery file. It is a reload (history is not touched, the page stays). */
@@ -907,7 +911,7 @@ void frame_recover_open(void)
     fr.page0 = canvas_page();
     fr.is_reload = 1;
     fr.recover_next = 1;
-    frame_open_file(p);
+    frame_open_again(p, 0);
     fr.recover_next = 0;                                         /* when the open was refused (a question about unsaved changes cannot arise here, but the page-organiser block can) */
 }
 
@@ -916,7 +920,7 @@ void frame_reopen(const wchar_t *path, int page1)
 {
     wchar_t p[1040];
     _snwprintf(p, 1040, L"%ls", path);
-    frame_open_file_page(p, page1);                              /* the page asked for wins over the history restore (WP-1.15) */
+    frame_open_again(p, page1);                                  /* the page asked for wins over the history restore (WP-1.15) */
 }
 
 /* 1.0.1: the document of this window was saved under another name, and the session goes on from that file. The window's own path changes first, whatever happens next: Ctrl+S, the
@@ -935,7 +939,7 @@ void frame_saved_as(const wchar_t *path, int page1)
     org_path_changed(p);
     elsewhere = inst_acquire(p, page1);
     if (!elsewhere && !(org_is_open() && org_dirty())) {
-        frame_open_file_ex(p, page1, fr.private_doc);
+        frame_open_again(p, page1);
         if (fr.serial != was) return;
     }
     hist_path_utf8(fr.path, fr.hpath, sizeof fr.hpath);
@@ -1021,7 +1025,7 @@ static void on_opened(dt_opened *o)
             if (!strcmp(o->code, "RECOVERY_CORRUPT")) rec_forget_current();     /* a damaged file (its own checksum fails) will never open: it goes. WP-4.G (RR-4): a copy that merely failed to reopen (a shortage of memory, a file that is busy) is kept: it goes only when the person discards it */
             fr.is_reload = 1;
             fr.keep_rec_once = 1;                                 /* the file that could not be opened is not deleted because the document is opened again */
-            { wchar_t p[1040]; _snwprintf(p, 1040, L"%ls", fr.path); frame_open_file(p); }
+            { wchar_t p[1040]; _snwprintf(p, 1040, L"%ls", fr.path); frame_open_again(p, 0); }
         } else {
             sidebar_doc_closed();                                 /* WP-2.9c (C82): nothing is loading any more: the bookmark pane shows its empty state */
             inst_release();                                       /* a file that did not open is not "open in this window" */
@@ -1038,7 +1042,7 @@ static void on_opened(dt_opened *o)
     free(o);
 }
 
-int frame_pick_file(const wchar_t *dir, const wchar_t *hint, wchar_t *out, size_t n)
+static int pick_file(const wchar_t *dir, const wchar_t *hint, wchar_t *out, size_t n, DWORD flags)
 {
     wchar_t filter[160];
     OPENFILENAMEW ofn;
@@ -1062,9 +1066,11 @@ int frame_pick_file(const wchar_t *dir, const wchar_t *hint, wchar_t *out, size_
     ofn.lpstrFile = out;
     ofn.nMaxFile = (DWORD)n;
     ofn.lpstrInitialDir = dir;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | flags;
     return GetOpenFileNameW(&ofn);
 }
+
+int frame_pick_file(const wchar_t *dir, const wchar_t *hint, wchar_t *out, size_t n) { return pick_file(dir, hint, out, n, 0); }
 
 void frame_open_dialog(void)
 {
@@ -1075,7 +1081,7 @@ void frame_open_dialog(void)
 void frame_open_dialog_private(void)                         /* Ctrl+Shift+O: nothing about this document is recorded */
 {
     wchar_t file[1040];
-    if (frame_pick_file(NULL, NULL, file, 1040)) frame_open_file_ex(file, 0, 1);
+    if (pick_file(NULL, NULL, file, 1040, OFN_DONTADDTORECENT)) frame_open_file_ex(file, 0, 1);
 }
 
 int frame_run_flags(void) { return (fr.background ? 1 : 0) | (fr.ghost ? 2 : 0); }
