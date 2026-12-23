@@ -362,6 +362,17 @@ static void t_find(mk_test *t)                                    /* find across
         mk_text_free(p);
         mk_text_hits_free(hit, n);
     }
+    MK_CHECK_INT(t, mk_text_find(s, "9001011234568", 0, 0, hit, 8, &n, NULL), MK_OK);              /* 1.1: a number by its digits alone, as the verifier looks for it */
+    MK_CHECK_INT(t, n, 0);
+    MK_CHECK_INT(t, mk_text_find(s, "9001011234568", MK_FIND_LOOSE, 0, hit, 8, &n, NULL), MK_OK);
+    MK_CHECK_INT(t, n, 1);
+    if (n == 1) { MK_CHECK_STR(t, hit[0].text, "900101-\n1234568"); mk_text_hits_free(hit, n); }
+    MK_CHECK_INT(t, mk_text_find(s, "helloworld", MK_FIND_LOOSE, 0, hit, 8, &n, NULL), MK_OK);
+    MK_CHECK_INT(t, n, 1);
+    if (n == 1) mk_text_hits_free(hit, n);
+    MK_CHECK_INT(t, mk_text_find(s, "1011234", MK_FIND_LOOSE, 0, hit, 8, &n, NULL), MK_OK);
+    MK_CHECK_INT(t, n, 1);
+    if (n == 1) { MK_CHECK_STR(t, hit[0].text, "101-\n1234"); mk_text_hits_free(hit, n); }
     MK_CHECK_INT(t, mk_text_find(s, "no such text", 0, 0, hit, 8, &n, NULL), MK_OK);
     MK_CHECK_INT(t, n, 0);
     mk_close(s);

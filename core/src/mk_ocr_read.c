@@ -5,8 +5,9 @@
  *   3. Level: the tilt of the lines is measured and taken out, so that a line of text is a row of pixels.
  *   4. The lines (mk_ocr_lines.c) and the built-in engine, one line at a time (mk_tess.cpp). White text on dark ground is read from the negative of the dark parts.
  *   5. Where there is red ink, the lines that it touches are read once more with it (a second reading, MK_OCR_RED): text may itself be red.
- *   6. Where Windows has its own recogniser for the language, it reads the whole levelled picture (a third reading, MK_OCR_WIN).
- *   7. Every word is cut into its characters by the pixels.
+ *   6. Large print is read from the picture in half, a quarter and an eighth of its size (MK_OCR_LARGE).
+ *   7. Where Windows has its own recogniser for the language, it reads the whole levelled picture (MK_OCR_WIN).
+ *   8. Every word is cut into its characters by the pixels.
  *
  * The readings stay apart: two words for one place in one index would make nonsense of both. Whoever searches a page searches each of them. */
 #include <math.h>
@@ -22,7 +23,7 @@
 #include "mk_text.h"
 
 #define MAX_LINES 3000                                                         /* a page of small print has 300; noise has thousands */
-#define PAGE_MS   90000                                                        /* the longest that one page may take the built-in engine */
+#define PAGE_MS   60000                                                        /* the longest that one page may take the built-in engine */
 
 /* The trained data lies in the program (third_party/tessdata/README.md). */
 extern const unsigned char mk_tess_data[], mk_tess_data_end[];
@@ -340,25 +341,48 @@ static float sample(mk_ocr_reader *rd, mk_ocr_pic *p, const unsigned char *g, co
     return good;
 }
 
-/* The turn (0 to 3 quarter turns clockwise) that makes the page upright, applied to p; -1 when out of memory. */
+/* Half the size in both directions, each pixel the mean of four; NULL when there is nothing left to see, or out of memory. */
+static unsigned char *shrink(const unsigned char *g, int w, int h, int *ow, int *oh)
+{
+    int nw = w / 2, nh = h / 2, x, y;
+    unsigned char *o;
+    if (nw < 64 || nh < 32 || !(o = (unsigned char *)malloc((size_t)nw * (size_t)nh))) return NULL;
+    for (y = 0; y < nh; y++) {
+        const unsigned char *a = g + (size_t)(2 * y) * (size_t)w, *b = a + w;
+        unsigned char *d = o + (size_t)y * (size_t)nw;
+        for (x = 0; x < nw; x++) d[x] = (unsigned char)((a[2 * x] + a[2 * x + 1] + b[2 * x] + b[2 * x + 1] + 2) / 4);
+    }
+    *ow = nw; *oh = nh;
+    return o;
+}
+
+/* The turn (0 to 3 quarter turns clockwise) that makes the page upright, applied to p; -1 when out of memory. A page that does not read well in any turn is tried once more in half the size:
+ * a close photograph of a card has nothing but large print. */
 static int way_up(mk_ocr_reader *rd, mk_ocr_pic *p, const volatile long *stop)
 {
-    float best = 0.0f, good, chars;
-    int q, turn = 0;
-    for (q = 0; q < 4 && !(stop && *stop); q++) {
-        mk_ocr_pic t = *p;
-        double deg;
-        t.green = NULL;
-        if (q == 0) t.red = p->red;
-        else if (!(t.red = mk_ink_turn(p->red, p->w, p->h, q, &t.w, &t.h))) return -1;
-        deg = mk_ink_tilt(t.red, t.w, t.h, t.dpi, NULL);
-        if (fabs(deg) > 0.25) { unsigned char *n = mk_ink_level(t.red, t.w, t.h, deg); if (n) { if (q) free(t.red); t.red = n; } }
-        good = sample(rd, &t, t.red, stop, &chars);
-        if (t.red != p->red) free(t.red);
-        if (q == 0) {
-            if (chars >= 40.0f && good >= 12.0f * chars) return 0;              /* it reads as it is. Measured on 84 pages: 16 to 42 a character on one that stands upright, under 9 on one that does not */
-            best = good;
-        } else if (good > 1.5f * best && good > 100.0f) { best = good; turn = q; }
+    int q, turn = 0, half, sure = 0;
+    mk_ocr_pic s = *p;
+    for (half = 0; half < 2 && !sure; half++) {
+        float best = 0.0f, best_chars = 0.0f, good, chars, least = half ? 20.0f : 40.0f;
+        int found = 0;
+        if (half && !(s.red = shrink(p->red, p->w, p->h, &s.w, &s.h))) break;
+        for (q = 0; q < 4 && !(stop && *stop); q++) {
+            mk_ocr_pic t = s;
+            double deg;
+            t.green = NULL;
+            if (q && !(t.red = mk_ink_turn(s.red, s.w, s.h, q, &t.w, &t.h))) { if (half) free(s.red); return -1; }
+            deg = mk_ink_tilt(t.red, t.w, t.h, t.dpi, NULL);
+            if (fabs(deg) > 0.25) { unsigned char *n = mk_ink_level(t.red, t.w, t.h, deg); if (n) { if (q) free(t.red); t.red = n; } }
+            good = sample(rd, &t, t.red, stop, &chars);
+            if (t.red != s.red) free(t.red);
+            if (q == 0) {
+                best = good; best_chars = chars;
+                if (chars >= least && good >= 12.0f * chars) break;             /* it reads as it is. Measured on 84 pages: 16 to 42 a character on one that stands upright, under 9 on one that does not */
+            } else if (good > 1.5f * best && good > 100.0f) { best = good; best_chars = chars; found = q; }
+        }
+        sure = best_chars >= least && best >= 12.0f * best_chars;
+        if (sure || !half) turn = found;
+        if (half) free(s.red);
     }
     if (turn && pic_turn(p, turn) < 0) return -1;
     return turn;
@@ -406,6 +430,48 @@ static int finish(mk_ocr_wlist *l, const unsigned char *g, int w, int h, int cut
     }
     r->w[k] = j; r->n[k] = n;
     return 0;
+}
+
+/* Large print (step 6). The lines of g, a picture of the page in half the size, that are too high to be read well in the full size, and so on in a quarter and an eighth: the search for lines
+ * takes the strokes of large letters for rules. g is used up. The words of each size are a reading of their own, from MK_OCR_LARGE on. -1 when out of memory. */
+static int read_large(mk_ocr_reader *rd, const mk_ocr_pic *p, unsigned char *g, int w, int h, const volatile long *stop, mk_ocr_result *r)
+{
+    int by, slot = MK_OCR_LARGE, rc = 0;
+    for (by = 2; g && rc == 0 && !(stop && *stop); by *= 2, slot++) {
+        const int low = p->dpi * 6 / 72, high = p->dpi * 26 / 72;                                               /* 12 and 52 points on the page, then 24 and 104, ...: more than one size fits most, and what one of them misreads another may read */
+        int nw = 0, nh = 0, n, k = 0, i, q, left = 0, did;
+        unsigned char *next = slot + 1 < MK_OCR_READS ? shrink(g, w, h, &nw, &nh) : NULL;
+        mk_ink_line *l = NULL;
+        mk_ocr_pic t = *p;
+        mk_tess_words tw;
+        mk_ocr_wlist wl;
+        memset(&tw, 0, sizeof tw);
+        memset(&wl, 0, sizeof wl);
+        t.red = g; t.green = NULL; t.w = w; t.h = h;
+        n = mk_ink_lines(g, w, h, p->dpi, MAX_LINES, &l, &left);
+        for (i = 0; i < n; i++) if (l[i].y1 - l[i].y0 >= low && (!next || l[i].y1 - l[i].y0 <= high)) l[k++] = l[i];
+        if (k > 0 && (did = tess(rd, g, &t, l, k, stop, PAGE_MS / 6, &tw)) >= 0) {
+            int m = 0;
+            if (did == 1) r->st.partial = 1;
+            for (i = 0; i < tw.n; i++) if (tw.w[i].conf >= 50.0f) { mk_tess_word x = tw.w[m]; tw.w[m++] = tw.w[i]; tw.w[i] = x; }                      /* a photograph has large shapes too: only what reads well is text */
+            for (i = m; i < tw.n; i++) { free(tw.w[i].text); tw.w[i].text = NULL; }
+            tw.n = m;
+            if (take(&wl, &tw, 0) < 0) rc = -1;
+            for (i = 0; i < wl.n; i++) {
+                mk_ocr_word *d = &wl.w[i];
+                seg_word(g, w, h, d);
+                d->x0 *= (float)by; d->y0 *= (float)by; d->x1 *= (float)by; d->y1 *= (float)by;
+                for (q = 0; q < d->nch * 4; q++) d->cb[q] *= (float)by;
+            }
+            if (rc == 0 && wl.n > 0) rc = finish(&wl, p->red, p->w, p->h, 0, p->zoom, r, slot);
+            mk_ocr_wlist_free(&wl);
+        }
+        mk_tess_words_free(&tw);
+        free(l); free(g);
+        g = next; w = nw; h = nh;
+    }
+    free(g);
+    return rc;
 }
 
 /* A line that red ink touches: at least a hundredth of its box. */
@@ -474,20 +540,22 @@ mk_status mk_ocr_read_pic(mk_ocr_reader *rd, mk_ocr_pic *p, const mk_ocr_opts *o
     if (stop && *stop) goto stopped;
 
     if (engines & MK_OCR_BUILTIN) {
-        unsigned char *raw = NULL;
+        unsigned char *raw = NULL, *half;
+        int hw = 0, hh = 0;
         if (engines & MK_OCR_WINDOWS && mk_ocr_win_probe(NULL, 0, NULL, NULL, 0)) {                                /* Windows' engine gets the picture before the rules are painted over */
             raw = (unsigned char *)malloc((size_t)p->w * (size_t)p->h);
             if (raw) memcpy(raw, p->red, (size_t)p->w * (size_t)p->h);
         }
+        half = shrink(p->red, p->w, p->h, &hw, &hh);                                                            /* before the rules are painted over: the strokes of large letters go with them */
         neg = dark_parts(p->red, p->w, p->h, p->dpi);
         n = mk_ink_lines(p->red, p->w, p->h, p->dpi, MAX_LINES, &l, &left);
         rc = n < 0 ? -2 : n > 0 ? tess(rd, p->red, p, l, n, stop, PAGE_MS, &tw) : have_tess(rd) ? 0 : -1;
         lines = n > 0 ? n : 0;
-        if (rc == -2 || take(&wl, &tw, 0) < 0) { free(neg); free(raw); goto oom; }
+        if (rc == -2 || take(&wl, &tw, 0) < 0) { free(neg); free(raw); free(half); goto oom; }
         r->st.unsure += tw.unsure; r->st.lines += tw.read;
         mk_tess_words_free(&tw);
-        if (rc == 1 && stop && *stop) { free(neg); free(raw); goto stopped; }
-        r->st.partial = rc == 1 || rc < 0 || left > 0;
+        if (rc == 1 && stop && *stop) { free(neg); free(raw); free(half); goto stopped; }
+        r->st.partial = rc != 0 || left > 0;
         builtin = rc >= 0 || wl.n > 0;
         if (rc == 0 && neg) {                                                                                   /* white on dark */
             mk_ink_line *l2 = NULL;
@@ -497,25 +565,27 @@ mk_status mk_ocr_read_pic(mk_ocr_reader *rd, mk_ocr_pic *p, const mk_ocr_opts *o
                 for (i = 0; i < tw.n; i++) { if (tw.w[i].conf >= 50.0f) { if (w != i) { mk_tess_word x = tw.w[w]; tw.w[w] = tw.w[i]; tw.w[i] = x; } w++; } }        /* a photograph is dark too: only what reads well counts */
                 for (i = w; i < tw.n; i++) free(tw.w[i].text);
                 tw.n = w;
-                if (take(&wl, &tw, lines) < 0) { free(l2); free(neg); free(raw); goto oom; }
+                if (take(&wl, &tw, lines) < 0) { free(l2); free(neg); free(raw); free(half); goto oom; }
                 for (i = from; i < wl.n; i++) seg_word(neg, p->w, p->h, &wl.w[i]);
             }
             mk_tess_words_free(&tw);
             free(l2);
         }
         free(neg);
-        if (stop && *stop) { free(raw); goto stopped; }
-        if (finish(&wl, p->red, p->w, p->h, lines, p->zoom, r, 0) < 0) { free(raw); goto oom; }
+        if (stop && *stop) { free(raw); free(half); goto stopped; }
+        if (finish(&wl, p->red, p->w, p->h, lines, p->zoom, r, 0) < 0) { free(raw); free(half); goto oom; }
         mk_ocr_wlist_free(&wl);
         if (builtin && p->green) {                                                                             /* with the red ink: its own lines, and those it touches */
             mk_ink_line *l2 = NULL;
             int n2 = mk_ink_lines(p->green, p->w, p->h, p->dpi, MAX_LINES, &l2, &left), k = 0;
             for (i = 0; i < n2; i++) if (has_red(p, &l2[i])) l2[k++] = l2[i];
-            if (k > 0 && tess(rd, p->green, p, l2, k, stop, PAGE_MS / 3, &tw) >= 0 && (take(&wl, &tw, 0) < 0 || finish(&wl, p->green, p->w, p->h, k, p->zoom, r, MK_OCR_RED) < 0)) { free(l2); free(raw); goto oom; }
+            if (k > 0 && tess(rd, p->green, p, l2, k, stop, PAGE_MS / 3, &tw) >= 0 && (take(&wl, &tw, 0) < 0 || finish(&wl, p->green, p->w, p->h, k, p->zoom, r, MK_OCR_RED) < 0)) { free(l2); free(raw); free(half); goto oom; }
             mk_ocr_wlist_free(&wl);
             mk_tess_words_free(&tw);
             free(l2);
         }
+        if (builtin && read_large(rd, p, half, hw, hh, stop, r) < 0) { free(raw); goto oom; }
+        else if (!builtin) free(half);
         if (raw) { free(p->red); p->red = raw; }
         if (!builtin) { snprintf(r->code, sizeof r->code, "OCR_FAILED"); snprintf(r->why, sizeof r->why, "%s", rd->why[0] ? rd->why : "the built-in engine failed"); }
         if (stop && *stop) goto stopped;

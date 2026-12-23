@@ -61,7 +61,8 @@ static struct {
     int      snaps, snap_overflow, test_hold_save, test_delay, stop_asked, test_stop_no;
     int      over_asked, test_over_yes;                  /* WP-4.8 (C152): how often the "overwrite the original" question was put (Save As, the organiser), and a script's answer to it */
     char   **expect;                                      /* the strings of the first apply of an unsaved redaction, kept so that "mark all remaining" can look for them again */
-    int      nexpect, nkq, *kpage;
+    int      nexpect, nkq, *kpage, nread;
+    unsigned char *read;                                  /* by page: it was read by text recognition before that apply */
     mk_quad *kq;                                          /* the quads of the hits left unchecked (the page of each in kpage) */
     int      fixes, fix_marks, layer_words;
     mk_quad *dq;                                          /* WP-2.7 (C31): the glyph boxes the rectangle being dragged would take, shown while it is dragged */
@@ -571,8 +572,8 @@ static void keep_free(void)
 {
     int i;
     for (i = 0; i < rd.nexpect; i++) free(rd.expect[i]);
-    free(rd.expect); free(rd.kpage); free(rd.kq);
-    rd.expect = NULL; rd.kpage = NULL; rd.kq = NULL; rd.nexpect = rd.nkq = 0;
+    free(rd.expect); free(rd.kpage); free(rd.kq); free(rd.read);
+    rd.expect = NULL; rd.kpage = NULL; rd.kq = NULL; rd.read = NULL; rd.nexpect = rd.nkq = rd.nread = 0;
 }
 
 static char *need_dup(const char *t, int *oom) { char *d = t ? rd_dup(t) : NULL; if (t && !d) *oom = 1; return d; }
@@ -596,7 +597,13 @@ static int build_and_submit(void)                                   // 0: nothin
     a->t = (mk_np_target *)calloc((size_t)(nt > 0 ? nt : 1), sizeof *a->t);
     a->kept = calloc((size_t)(nu > 0 ? nu : 1), sizeof *a->kept);
     if (!a->m || !a->expect || !a->t || !a->kept) { free(a->m); free(a->expect); free(a->t); free(a->kept); free(a); return 0; }
-    if (first) keep_free();                                          // a new redaction: what the fix needs is this one's strings and kept places
+    if (first) {                                                     // a new redaction: what the fix needs is this one's strings and kept places
+        keep_free();
+        rd.nread = canvas_pages();
+        rd.read = rd.nread > 0 ? (unsigned char *)calloc((size_t)rd.nread, 1) : NULL;
+        if (!rd.read) rd.nread = 0;
+        for (i = 0; i < rd.nread; i++) rd.read[i] = (unsigned char)pii_page_ocr(i);
+    }
     for (i = 0; i < nh; i++) {
         if (rd.san_only && h[i].loc == MK_LOC_PAGE && h[i].page >= 0 && h[i].nq > 0) continue;
         if (!h[i].checked) {                                          // left on purpose: the verifier counts it and does not fail on it
@@ -676,9 +683,40 @@ static int build_and_submit(void)                                   // 0: nothin
     return 1;
 }
 
+/* Was the page read when this redaction began? After it the list of the panel is empty, and a repair ("mark all remaining") starts from there. */
+static int page_was_read(int page0) { return pii_page_ocr(page0) || (page0 >= 0 && page0 < rd.nread && rd.read[page0]); }
+
+/* The warnings of the pages, one sentence for each code however many pages it names (1.1: a scan of a hundred pages filled the list with its first eight). */
+typedef struct { const char *code; int *page0, n; } PageWarn;
+
+static void page_warn(PageWarn *g, int cap, const char *code, int page0)
+{
+    int i, k, *np;
+    if (!strcmp(code, "SCANNED_PAGE") && page_was_read(page0)) code = "SCANNED_PAGE_OCR";        // C59: a scan that was read by text recognition is not told to be marked by hand
+    for (i = 0; i < cap && g[i].code && strcmp(g[i].code, code); i++) { }
+    if (i == cap) return;
+    g[i].code = code;
+    for (k = 0; k < g[i].n; k++) if (g[i].page0[k] == page0) return;
+    if (!(np = (int *)realloc(g[i].page0, (size_t)(g[i].n + 1) * sizeof(int)))) return;
+    g[i].page0 = np;
+    np[g[i].n++] = page0;
+}
+
+static void result_warning(const char *code, const wchar_t *subject)
+{
+    wchar_t t[400];
+    char *u = app_w_to_utf8(subject);
+    err_show(code, "", u ? u : "", ERR_STATUS);
+    free(u);
+    _snwprintf(t, 399, err_text(code), subject); t[399] = 0;
+    vd_note_warning(0, t);
+    if (rd.warn_count < 8) snprintf(rd.warn_codes[rd.warn_count++], 40, "%s", code);
+}
+
 static void warn_summary(const char *json)
 {
     mk_jv *root;
+    PageWarn g[8] = { { 0 } };
     const mk_jv *red, *san, *w;
     size_t i;
     int not_found = 0;
@@ -690,33 +728,17 @@ static void warn_summary(const char *json)
     for (i = 0; w && i < mk_jv_size(w); i++) {
         const mk_jv *e = mk_jv_at(w, i), *c = mk_jv_get(e, "code"), *pg = mk_jv_get(e, "page"), *pgs = mk_jv_get(e, "pages");
         const char *code = c ? mk_jv_str(c) : NULL;
-        char subj[200] = "", osubj[200] = "";
-        if (!code) continue;
-        if (pg) snprintf(subj, sizeof subj, "%d", (int)mk_jv_num(pg));
-        else if (pgs) { size_t k; for (k = 0; k < mk_jv_size(pgs) && k < 12; k++) { char one[16]; snprintf(one, sizeof one, "%s%d", k ? ", " : "", (int)mk_jv_num(mk_jv_at(pgs, k))); strcat(subj, one); } }
-        if (!strcmp(code, "SCANNED_PAGE")) {                                                    // C59: a scan that was read by text recognition is not told to be marked by hand: the pages are told apart
-            int pgn[16], np = 0, k;
-            if (pg) pgn[np++] = (int)mk_jv_num(pg);
-            else for (k = 0; pgs && k < (int)mk_jv_size(pgs) && np < 16; k++) pgn[np++] = (int)mk_jv_num(mk_jv_at(pgs, (size_t)k));
-            subj[0] = 0;
-            for (k = 0; k < np; k++) {
-                char one[16];
-                char *dst = pii_page_ocr(pgn[k] - 1) ? osubj : subj;
-                snprintf(one, sizeof one, "%s%d", dst[0] ? ", " : "", pgn[k]);
-                strcat(dst, one);
-            }
-        }
-        if (!err_text(code)) continue;                                                         // a code the table has no sentence for is not shown as an error
-        if (subj[0] || strcmp(code, "SCANNED_PAGE")) {
-            err_show(code, "", subj, ERR_STATUS);
-            { wchar_t *su = app_utf8_to_w(subj), t[400]; const wchar_t *fmt = err_text(code); _snwprintf(t, 400, fmt, su ? su : L""); vd_note_warning(0, t); free(su); }
-            if (rd.warn_count < 8) snprintf(rd.warn_codes[rd.warn_count++], 40, "%s", code);
-        }
-        if (osubj[0]) {
-            err_show("SCANNED_PAGE_OCR", "", osubj, ERR_STATUS);
-            { wchar_t *su = app_utf8_to_w(osubj), t[400]; _snwprintf(t, 400, err_text("SCANNED_PAGE_OCR"), su ? su : L""); vd_note_warning(0, t); free(su); }
-            if (rd.warn_count < 8) snprintf(rd.warn_codes[rd.warn_count++], 40, "SCANNED_PAGE_OCR");
-        }
+        size_t k;
+        if (!code || !err_text(code)) continue;                                                // a code the table has no sentence for is not shown as an error
+        if (pg) page_warn(g, 8, code, (int)mk_jv_num(pg) - 1);
+        else if (pgs && mk_jv_size(pgs) > 0) for (k = 0; k < mk_jv_size(pgs); k++) page_warn(g, 8, code, (int)mk_jv_num(mk_jv_at(pgs, k)) - 1);
+        else result_warning(code, L"");
+    }
+    for (i = 0; i < 8; i++) if (g[i].code) {
+        wchar_t list[120];
+        pii_page_ranges(g[i].page0, g[i].n, list, 120);
+        if (g[i].n > 0) result_warning(g[i].code, list);
+        free(g[i].page0);
     }
     if (red && mk_jv_get(red, "invisible_words") && (int)mk_jv_num(mk_jv_get(red, "invisible_words")) > 0) {          // C53: words of a hidden text layer that a marked area touched were removed whole
         wchar_t t[300];
@@ -782,14 +804,21 @@ static int fix_job(mk_session *s, void *arg)
     if (!m) goto done;
     m->kind = RM_FIX; m->doc = a->doc;
     if (s && a->doc == dt_job_doc()) {
+        int scans[64], ns = 0;
+        for (pi = 0; pi < a->np; pi++) if (a->ocr[pi]) scans[ns++] = a->pages[pi] - 1;
+        if (ns > 1) {                                                          // several pictures are read at a time; the loop below then finds them read
+            mk_ocr_batch *b = mk_ocr_batch_new(s, scans, ns, NULL, NULL, NULL);
+            int r;
+            while (b && (r = mk_ocr_batch_step(s, b, NULL)) != MK_OCR_DONE) if (r == MK_OCR_WAIT) mk_ocr_batch_wait(b, 100);
+            mk_ocr_batch_free(b);
+        }
         for (pi = 0; pi < a->np; pi++) {
             int found = 0, page0 = a->pages[pi] - 1;
             if (a->ocr[pi]) mk_ocr_page(s, page0, NULL, NULL);               // C54: after the redaction there is no text index of a picture: the module reads it again, and the find below reads what it says (a recognised page is searched through its OCR index)
             for (ei = 0; ei < a->nex; ei++) {
-                mk_hit *hits = (mk_hit *)calloc(400, sizeof *hits);
+                mk_hit *hits = NULL;
                 int nh = 0;
-                if (!hits) continue;
-                if (mk_text_find(s, a->ex[ei], MK_FIND_NO_ALT, page0, hits, 400, &nh, NULL) == MK_OK) {
+                if (mk_text_find_page(s, page0, a->ex[ei], MK_FIND_NO_ALT | MK_FIND_LOOSE, &hits, &nh) == MK_OK) {      // the verifier's rule: a telephone number is looked for by its digits and stands on the page with its hyphens
                     for (k = 0; k < nh; k++) {
                         int j, kept = 0;
                         float cx, cy, x0, y0, x1, y1;

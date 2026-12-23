@@ -42,6 +42,7 @@ struct mk_textpage {
     int n_rows; struct mk_row *rows;             /* visual rows */
     int n_norm; uint32_t *norm; int32_t *norm_src;   /* normalised stream + back-map */
     float unmapped_ratio; float image_cover;
+    float image_ppi;                             /* 1.1: pixels per inch of page of the finest picture that takes a tenth of the page or more, else of the largest one; 0 without a picture */
     /* WP-1.3 additions */
     uint32_t *norm_lc;                           /* the same stream with Latin letters lower-cased (name matching) */
     int32_t  *norm_len;                          /* source characters consumed by entry i, 0 for tokens */
@@ -116,6 +117,7 @@ int  mk_text_word_gap(const mk_textpage *t, int i);
  * on a page and its ActualText-ignored second pass (a second-pass hit overlapping a first-pass hit is dropped). The hits' strings and
  * quad arrays are malloc'd; free them with mk_text_hits_free(). *hits grows by realloc; both functions return 0, or -1 when out of memory. */
 int  mk_text_hit_from_span(const mk_textpage *t, mk_span sp, mk_hit *h);
+int  mk_text_find_on(mk_session *s, int page, const mk_textpage *t, const char *needle_utf8, int flags, mk_hit **hits, int *n, int *cap);      /* the same, and what was read of the page when it is a scan */
 int  mk_text_find_in_page(const mk_textpage *t, const char *needle_utf8, int flags, mk_hit **hits, int *n, int *cap);
 /* Writes one JSON object into an open array for each condition of the page: TEXT_UNRELIABLE, SCANNED_PAGE, PICTURE_PAGE (codes, ratio,
  * English text and the Korean text of design 6.9). Returns how many it wrote. PII scans and the CLI share this. */

@@ -1247,6 +1247,45 @@ static int number_evidence(const mk_pii_stream *st, int ws, int we, int *kind, i
 /* the last syllable of a room, an office, a shop, a hall or a "before" (관리실, 사무소, 주차장, 변경전): a word of three syllables or more that ends in one is a place or a marker, never a person (a name does not end in them) */
 static int is_place_end(uint32_t c) { return c == 0xC2E4u || c == 0xC18Cu || c == 0xC810u || c == 0xC7A5u || c == 0xC804u; }
 
+/* 1.1: a district of an address ("경기도 성남시", "서울 마포구 월드컵로 12"), which the sweep would list as a name. Only with its own ending (마포 is a 구, 강진 is not: 강진구 is a person) and only beside another part of
+ * an address: a word that begins with a place and ends in 시 군 구 도 (or is the bare place before it), or a road or a neighbourhood with a number after it. */
+static int is_district_end(uint32_t c) { return c == 0xC2DCu || c == 0xAD70u || c == 0xAD6Cu || c == 0xB3C4u; }
+static int is_gu(const uint32_t *w)
+{
+    static const uint16_t gu[][2] = { { 0xC885, 0xB85C }, { 0xC6A9, 0xC0B0 }, { 0xC131, 0xB3D9 }, { 0xAD11, 0xC9C4 }, { 0xC911, 0xB791 }, { 0xC131, 0xBD81 }, { 0xAC15, 0xBD81 }, { 0xB3C4, 0xBD09 }, { 0xB178, 0xC6D0 }, { 0xC740, 0xD3C9 },
+        { 0xB9C8, 0xD3EC }, { 0xC591, 0xCC9C }, { 0xAC15, 0xC11C }, { 0xAD6C, 0xB85C }, { 0xAE08, 0xCC9C }, { 0xB3D9, 0xC791 }, { 0xAD00, 0xC545 }, { 0xC11C, 0xCD08 }, { 0xAC15, 0xB0A8 }, { 0xC1A1, 0xD30C }, { 0xAC15, 0xB3D9 } };      /* 종로 .. 강동: the districts of Seoul with a name of two syllables */
+    size_t i;
+    for (i = 0; i < sizeof gu / sizeof *gu; i++) if (w[0] == gu[i][0] && w[1] == gu[i][1]) return 1;
+    return 0;
+}
+static int place_word(const uint32_t *w, int n, int bare)
+{
+    int k;
+    if (n < 2 || n > 8) return 0;
+    for (k = 2; k <= n && k <= 4; k++) if (stop_find(mk_nm_nonperson, mk_nm_n_nonperson, w, k) == 3) return k == n ? bare : is_district_end(w[n - 1]);
+    return 0;
+}
+static int address_word(const mk_pii_stream *st, int ws, int we, const uint32_t *w, int n)
+{
+    int a, b;
+    for (b = ws; b > 0 && AT(b - 1) == ' '; b--) ;
+    for (a = b; a > 0 && HS(AT(a - 1)); a--) ;
+    if (b < ws && (w[n - 1] == 0xB85Cu || w[n - 1] == 0xAE38u) && place_word(st->cp + a, b - a, 0)) {        /* a road: 강동구 천호대로 7 */
+        for (b = we; AT(b) == ' '; b++) ;
+        return AT(b) >= '0' && AT(b) <= '9';
+    }
+    if (n != 3 || !place_word(w, 3, 0) || (w[2] == 0xAD6Cu && !is_gu(w))) return 0;
+    if (b < ws && place_word(st->cp + a, b - a, 1)) return 1;
+    for (a = we; AT(a) == ' '; a++) ;
+    for (b = a; b < st->n && HS(st->cp[b]); b++) ;
+    if (a == we || b - a < 2) return 0;
+    if (place_word(st->cp + a, b - a, 0)) return 1;
+    a = b;                                                                                    /* 월드컵로 12, 테헤란로12길 3, 역삼동 45 */
+    if (st->cp[b - 1] != 0xB85Cu && st->cp[b - 1] != 0xAE38u && st->cp[b - 1] != 0xB3D9u && st->cp[b - 1] != 0xC74Du && st->cp[b - 1] != 0xBA74u) return 0;
+    while (AT(a) == ' ') a++;
+    return AT(a) >= '0' && AT(a) <= '9';
+}
+
 /* One Hangul word, or a compound surname and the word after it written with a space ("황보 승현"): wp holds its n syllables, map (NULL for a plain word) the stream position of each,
  * ws and we its stream range. Returns 1 when a name was reported. allow_sweep is 0 for the spaced form, which is only read where a form, an honorific, a title, a list or a bracket says it is a name. */
 static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *out, int a0, int a1, const uint32_t *wp, int n, const int *map, int ws, int we, int allow_sweep)
@@ -1258,6 +1297,7 @@ static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *o
     char norm[40];
     mk_pii_m *mm;
     if (n < 2 || !parse_word(wp, 0, n, &w)) return 0;
+    if (n == 2 && !map && wp[0] == 0xC8FCu && wp[1] == 0xBBFCu && AT(we) == ' ' && AT(we + 1) == 0xB4F1u) return 0;      /* 1.1: "주민 등 록번호": the label of the number, taken apart by the recognition of a scan */
     if ((sk = stop_kind(c, wp, 0, n)) == 1) {                                                  /* 1.1: on an identity card a word of three common name syllables over the number is the name, also when it begins like a noun (신원하) */
         if (!(c->context && !map && n == 3 && w.nsyl == 3 && !w.comp && IS_GIV(wp[1]) && IS_GIV(wp[2]) && st->nanc > 0 && st->anc && card_evidence(st, ws, we))) return 0;
         sk = 2;
@@ -1296,7 +1336,7 @@ static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *o
         }
     }
     if (!conf && c->context && lab && w.nsyl >= 3 && last_giv && !modifier) { conf = MK_CONF_LOW; var = VB_LABEL; }
-    if (!conf && allow_sweep && c->sweep && !modifier && (given_ok || (w.comp && w.nsyl == 4))) { conf = MK_CONF_LOW; var = VC_SWEEP; }
+    if (!conf && allow_sweep && c->sweep && !modifier && (given_ok || (w.comp && w.nsyl == 4)) && !address_word(st, ws, we, wp, n)) { conf = MK_CONF_LOW; var = VC_SWEEP; }
     if (!conf) return 0;
     if (sk == 2 && !(given_ok && ((var == VB_LABEL && strong && conf >= MK_CONF_MEDIUM) || var == VB_HONOR || var == VB_ABOVE || var == VB_LIST || var == VB_BRACKET || var == VB_NUMBER))) return 0;
     if (is_org_end(wp[w.ne - 1]) && !(var == VB_LABEL && strong)) return 0;                  /* 차주사 대표, 채권단 귀하: a company or a group, a person only after a label with a colon (WP-2.3b) */

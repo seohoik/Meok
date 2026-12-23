@@ -267,7 +267,7 @@ typedef struct {
     mk_char *ch; int n; int cap;
     seg_t *seg; int nseg, segcap;
     char **fonts; void **fontp; int nfonts;
-    float x0, y0, w, h, image_cover;
+    float x0, y0, w, h, image_cover, image_ppi;
     int drawn;
     int oom;
 } raw_t;
@@ -414,6 +414,7 @@ static void raw_collect(fz_context *ctx, fz_stext_page *st, raw_t *r)
     fz_stext_block *b;
     unsigned char grid[64 * 64];
     int gi, gj, marked = 0, lineno = 0;
+    float largest = 0;
     memset(grid, 0, sizeof grid);
     for (b = st->first_block; b && !r->oom; b = b->next) {
         fz_stext_line *ln;
@@ -425,6 +426,12 @@ static void raw_collect(fz_context *ctx, fz_stext_page *st, raw_t *r)
             if (i1 > 64) i1 = 64;
             if (j1 > 64) j1 = 64;
             for (gj = j0; gj < j1; gj++) for (gi = i0; gi < i1; gi++) grid[gj * 64 + gi] = 1;
+            if (b->u.i.image) {
+                fz_matrix m = b->u.i.transform;
+                float area = fabsf(m.a * m.d - m.b * m.c), part = area / (r->w * r->h), ppi = area > 0 ? 72.0f * sqrtf((float)b->u.i.image->w * (float)b->u.i.image->h / area) : 0;
+                if (part >= 0.1f ? largest < 0.1f || ppi > r->image_ppi : part > largest) r->image_ppi = ppi;
+                if (part > largest) largest = part;
+            }
             continue;
         }
         if (b->type != FZ_STEXT_BLOCK_TEXT) continue;
@@ -880,7 +887,7 @@ static mk_textpage *index_build(raw_t *r, int pageno)
     int ng, i, k, nrow = 0, ok = 0, out = 0;
     mk_norm_init(&nm);
     if (!t) return NULL;
-    t->page = pageno; t->width = r->w; t->height = r->h; t->image_cover = r->image_cover; t->drawn = r->drawn;
+    t->page = pageno; t->width = r->w; t->height = r->h; t->image_cover = r->image_cover; t->image_ppi = r->image_ppi; t->drawn = r->drawn;
     ord = (skey *)malloc((size_t)(r->nseg ? r->nseg : 1) * sizeof *ord);
     rowof = (int *)malloc((size_t)(r->nseg ? r->nseg : 1) * sizeof *rowof);
     t->ch = (mk_char *)malloc((size_t)(r->n ? r->n : 1) * sizeof *t->ch);
@@ -1657,8 +1664,17 @@ static int is_script_gap(const mk_textpage *t, int i)
 }
 
 /* One match attempt at stream position i. LB is transparent; a needle space eats one or more of space, LB and GAP. joined: is_script_gap is transparent too. */
-static int match_at(const mk_textpage *t, const uint32_t *hay, int nh, int i, const uint32_t *nd, int m, int joined, int *end)
+/* MK_FIND_LOOSE: what may stand before the next character nd[j] of the needle, as the verifier reads it (vpat_at, mk_verify.c). Returns the place after it. */
+static int skip_loose(const uint32_t *hay, int nh, int i, const uint32_t *nd, int j)
 {
+    int k = i, digits = nd[j - 1] >= '0' && nd[j - 1] <= '9' && nd[j] >= '0' && nd[j] <= '9';
+    while (k < nh && k < i + 6 && hay[k] != nd[j] && (hay[k] == ' ' || hay[k] == MK_TOK_LB || hay[k] == MK_TOK_GAP || (digits && (hay[k] == '-' || hay[k] == '.')))) k++;
+    return k;
+}
+
+static int match_at(const mk_textpage *t, const uint32_t *hay, int nh, int i, const uint32_t *nd, int m, int flags, int *end)
+{
+    const int joined = (flags & MK_SEARCH_JOINED) != 0, loose = (flags & MK_FIND_LOOSE) != 0;
     int j = 0;
     while (j < m) {
         if (nd[j] == ' ') {
@@ -1666,6 +1682,7 @@ static int match_at(const mk_textpage *t, const uint32_t *hay, int nh, int i, co
             while (i < nh && (hay[i] == ' ' || hay[i] == MK_TOK_LB || hay[i] == MK_TOK_GAP)) { i++; k++; }
             if (k == 0) return 0;
         } else {
+            if (loose && j > 0) i = skip_loose(hay, nh, i, nd, j);
             while (i < nh && (hay[i] == MK_TOK_LB || (joined && j > 0 && is_script_gap(t, i)))) i++;
             if (i >= nh || hay[i] != nd[j]) return 0;
             i++;
@@ -1690,7 +1707,7 @@ int mk_text_search(const mk_textpage *t, const char *needle, int flags, mk_span 
     nd = (flags & MK_FIND_CASE) ? nn.cp : nn.lc;
     while (i < t->n_norm && cnt < max) {
         int e;
-        if (hay[i] != nd[0] || !match_at(t, hay, t->n_norm, i, nd, m, (flags & MK_SEARCH_JOINED) != 0, &e)) { i++; continue; }
+        if (hay[i] != nd[0] || !match_at(t, hay, t->n_norm, i, nd, m, flags, &e)) { i++; continue; }
         if ((flags & MK_FIND_WORD) && ((i > 0 && is_word_cp(hay[i - 1]) && is_word_cp(hay[i])) || (e < t->n_norm && is_word_cp(hay[e]) && is_word_cp(hay[e - 1])))) { i++; continue; }
         out[cnt].begin = i; out[cnt].end = e; cnt++;
         i = e;
@@ -1805,6 +1822,18 @@ static int find_in_page(const mk_textpage *t, const char *needle, int flags, mk_
 
 int mk_text_find_in_page(const mk_textpage *t, const char *needle, int flags, mk_hit **hits, int *n, int *cap) { return find_in_page(t, needle, flags, hits, n, cap, *n); }
 
+/* One page, everything that can be read on it: a scan that was recognised is searched through every reading of it too. */
+int mk_text_find_on(mk_session *s, int page, const mk_textpage *t, const char *needle, int flags, mk_hit **hits, int *n, int *cap)
+{
+    int k, base = *n, bad = 0;
+    for (k = 0; k < MK_OCR_READS && !bad && t->scanned; k++) {                    /* WP-2.5: a scan that was recognised is searched through its OCR index (1.1: through every reading of it); 1.0.1: and through the text that lies under the picture */
+        mk_textpage *oc = mk_ocr_cached_text(s, page, k, t);
+        bad = oc && find_in_page(oc, needle, flags, hits, n, cap, base) < 0;
+        mk_text_free(oc);
+    }
+    return bad || find_in_page(t, needle, flags, hits, n, cap, base) < 0 ? -1 : 0;
+}
+
 mk_status mk_text_find(mk_session *s, const char *needle, int flags, int from_page, mk_hit *out, int max, int *n, mk_progress *p)
 {
     mk_hit *hits = NULL;
@@ -1817,15 +1846,9 @@ mk_status mk_text_find(mk_session *s, const char *needle, int flags, int from_pa
     if (p) { p->progress = 0; p->progress_max = pages - from_page; }
     for (pg = from_page; pg < pages && nh < max; pg++) {
         mk_textpage *t = NULL;
-        int base = nh, k, bad = 0;
         if (p && p->abort) { st = mk_fail(s, MK_E_CANCELLED, "CANCELLED", "the search was cancelled"); break; }
         if ((st = mk_text_page(s, pg, tf, &t)) != MK_OK) break;
-        for (k = 0; k < MK_OCR_READS && !bad && t->scanned; k++) {                    /* WP-2.5: a scan that was recognised is searched through its OCR index (1.1: through every reading of it); 1.0.1: and through the text that lies under the picture */
-            mk_textpage *oc = mk_ocr_cached_text(s, pg, k, t);
-            bad = oc && find_in_page(oc, needle, flags, &hits, &nh, &cap, base) < 0;
-            mk_text_free(oc);
-        }
-        if (bad || find_in_page(t, needle, flags, &hits, &nh, &cap, base) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
+        if (mk_text_find_on(s, pg, t, needle, flags, &hits, &nh, &cap) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
         mk_text_free(t);
         if (st != MK_OK) break;
         if (p) p->progress = pg - from_page + 1;

@@ -22,7 +22,7 @@ mk_tess *mk_tess_new(const void *data, size_t size, char *why, size_t cap);
 void     mk_tess_free(mk_tess *t);
 
 /* Reads the lines l[0 .. n) of a grey picture (8 bits a pixel, w bytes a row) and appends their words, in the order of the lines. *stop, when it becomes other than 0, ends the work after the word in
- * hand; so does the time limit. 0: done, 1: stopped, -1: failed (why says what; the words read so far are kept). After a failure the reader is not used again. */
+ * hand; so does the time limit. 0: done, 1: stopped, 2: given up, since line after line is nonsense and takes long (dirt, a photograph), -1: failed (why says what; the words read so far are kept). After a failure the reader is not used again. */
 int      mk_tess_read(mk_tess *t, const unsigned char *grey, int w, int h, int dpi, const mk_ink_line *l, int n, const volatile long *stop, int limit_ms, mk_tess_words *out, char *why, size_t cap);
 void     mk_tess_words_free(mk_tess_words *o);
 const char *mk_tess_version(void);

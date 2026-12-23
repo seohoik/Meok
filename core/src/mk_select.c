@@ -122,7 +122,7 @@ mk_status mk_text_find_page(mk_session *s, int page, const char *needle, int fla
     if (n) *n = 0;
     if (!s || !needle || !hits || !n) return MK_E_ARG;
     if ((st = mk_text_page(s, page, tf, &t)) != MK_OK) return st;
-    if (mk_text_find_in_page(t, needle, flags, &h, &nh, &cap) < 0) {
+    if (mk_text_find_on(s, page, t, needle, flags, &h, &nh, &cap) < 0) {
         mk_text_hits_free(h, nh);
         free(h);
         mk_text_free(t);

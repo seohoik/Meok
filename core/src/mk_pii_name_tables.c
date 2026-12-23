@@ -8,7 +8,7 @@
  *   ko_given_syllables.txt sha256 07ef89c3df48b80715385e3359f915fdf9ada7efcced963cf72ef93e48d37b87
  *   ko_name_labels.txt sha256 372d473be6c2314ba49e070a18f3ec98eaf93f65be4a875aa37346cf22d712cb
  *   ko_name_suffix.txt sha256 d78739deb125b4a8e6a10128bad1fb940f5e14b73b4f51ea34251171230d40d6
- *   ko_name_stop.txt sha256 b0b2b1d53d8dc9af0b9c8064efeaa2cadf811b07f19c14dc1dce3d92d6f3b6cd
+ *   ko_name_stop.txt sha256 af35b0ff016b439cebdfe33fa884dc9a722a10b1422d62a093d04b061dfd8265
  *   ko_name_nonperson.txt sha256 2b002ce57a1dd86f6fcb68fdafc9f79303e699152bc8ec18c2e1caa6a5287b2f
  * Syllables are stored as indexes from U+AC00 (0 to 11171). */
 #include "mk_pii_name.h"
@@ -276,7 +276,7 @@ const mk_nm_closer mk_nm_closers[2] = {
 };
 const int mk_nm_n_closers = 2;
 
-const mk_nm_stop mk_nm_stops[679] = {
+const mk_nm_stop mk_nm_stops[681] = {
     { 2, 0, { 0, 169 } },  /* 가격 */
     { 2, 0, { 0, 176 } },  /* 가결 */
     { 2, 0, { 0, 1701 } },  /* 가능 */
@@ -484,6 +484,8 @@ const mk_nm_stop mk_nm_stops[679] = {
     { 3, 0, { 4488, 10564, 6804 } },  /* 불필요 */
     { 3, 0, { 4488, 10601, 169 } },  /* 불합격 */
     { 3, 0, { 4676, 10612, 1785 } },  /* 비해당 */
+    { 2, 0, { 5292, 2956 } },  /* 사람 */
+    { 3, 0, { 5292, 2956, 2276 } },  /* 사람들 */
     { 2, 0, { 5292, 3892 } },  /* 사무 */
     { 3, 0, { 5292, 3892, 365 } },  /* 사무국 */
     { 3, 0, { 5292, 3892, 5516 } },  /* 사무소 */
@@ -957,7 +959,7 @@ const mk_nm_stop mk_nm_stops[679] = {
     { 2, 0, { 10892, 5292 } },  /* 회사 */
     { 2, 0, { 10892, 7077 } },  /* 회장 */
 };
-const int mk_nm_n_stops = 679;
+const int mk_nm_n_stops = 681;
 
 const mk_nm_stop mk_nm_nonperson[364] = {
     { 2, 2, { 0, 2941 } },  /* 가락 open */

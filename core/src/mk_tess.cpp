@@ -141,6 +141,24 @@ extern "C" void mk_tess_free(mk_tess *t)
 
 constexpr float RETRY = 60.0f;                                                  /* mean confidence of a line below which it is looked at again */
 
+/* Dirt and not print: along its rows a line of text changes from paper to ink and back some twelve times for each character, whatever its size, so all rows together change about twelve times for
+ * each pixel of its width. A high patch of noise changes at every second pixel of every row. The engine would look at each speck of it and cannot be stopped meanwhile: it took a minute. */
+static bool is_noise(const unsigned char *grey, int w, const mk_ink_line &l)
+{
+    const int lw = l.x1 - l.x0, lh = l.y1 - l.y0;
+    if (lh < 60 || lw < 60) return false;
+    double sum = 0;
+    for (int y = l.y0; y < l.y1; y += 3) for (int x = l.x0; x < l.x1; x += 3) sum += grey[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+    const int mean = static_cast<int>(sum / ((lh + 2) / 3) / ((lw + 2) / 3));
+    long changes = 0;
+    for (int y = l.y0; y < l.y1; y++) {
+        const unsigned char *g = grey + static_cast<size_t>(y) * static_cast<size_t>(w);
+        bool ink = false;
+        for (int x = l.x0; x < l.x1; x++) if (ink ? g[x] > mean + 12 : g[x] < mean - 12) { ink = !ink; changes++; }
+    }
+    return changes > 36L * lw;
+}
+
 /* One line with one margin around it: the engine's pieces, the sum of their confidence by character and the number of characters. false: stopped. */
 static bool look(mk_tess *t, const mk_ink_line &l, int pad, int w, int h, int dpi, Until &until, std::vector<Piece> &pieces, float &conf, int &chars)
 {
@@ -177,22 +195,33 @@ extern "C" int mk_tess_read(mk_tess *t, const unsigned char *grey, int w, int h,
     try {
         Until until{stop, std::chrono::steady_clock::now() + std::chrono::milliseconds(limit_ms)};
         const int pad = std::max(2, dpi / 36);
+        int tries = 0, gains = 0, seen = 0;
+        const int unsure0 = out->unsure;
+        const auto begun = std::chrono::steady_clock::now();
         t->api.SetImage(grey, w, h, 1, w);
         for (int i = 0; i < n; i++) {
             if (until.over()) return 1;
+            /* noise, or a photograph: line after line is nonsense, and each takes long. */
+            if (seen >= 8 && (out->unsure - unsure0) * 5 >= seen * 4 && std::chrono::steady_clock::now() - begun > std::chrono::milliseconds(limit_ms / 5)) return 2;
             if (l[i].x1 - l[i].x0 + pad < 4 || l[i].y1 - l[i].y0 + pad < 4) continue;
             /* A line that comes back empty or doubtful is looked at again with other margins: the engine scales a line by the height it is given, and a clear short word in a cell of a table can
-             * come back as nothing at all with one height and right with the next. The better reading counts. */
+             * come back as nothing at all with one height and right with the next. The better reading counts. Where that brings nothing line after line (dirt, a photograph), it is given up. */
+            seen++;
+            if (is_noise(grey, w, l[i])) { out->unsure++; continue; }
             std::vector<Piece> pieces;
             float conf = 0; int chars = 0;
+            bool better = false;
             const int margins[3] = {pad, pad * 5 / 2, 1};
-            for (int k = 0; k < 3 && (pieces.empty() || conf / static_cast<float>(chars) < RETRY); k++) {
+            const bool again = tries < 40 || gains * 8 >= tries;
+            for (int k = 0; k < (again ? 3 : 1) && (pieces.empty() || conf / static_cast<float>(chars) < RETRY); k++) {
                 std::vector<Piece> p2;
                 float c2 = 0; int n2 = 0;
                 if (k && until.over()) return 1;
                 if (!look(t, l[i], margins[k], w, h, dpi, until, p2, c2, n2)) return 1;
-                if (!p2.empty() && (pieces.empty() || c2 / static_cast<float>(n2) > conf / static_cast<float>(chars) + 10.0f)) { pieces = std::move(p2); conf = c2; chars = n2; }
+                if (!p2.empty() && (pieces.empty() || c2 / static_cast<float>(n2) > conf / static_cast<float>(chars) + 10.0f)) { if (k) better = true; pieces = std::move(p2); conf = c2; chars = n2; }
+                if (k == 1) tries++;
             }
+            if (better && conf / static_cast<float>(chars) >= RETRY) gains++;
             if (pieces.empty()) { out->unsure++; continue; }
             out->read++;
             if (conf / static_cast<float>(chars) < 45.0f) out->unsure++;

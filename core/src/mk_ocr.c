@@ -446,21 +446,35 @@ static void give_up(mk_ocr_batch *b, ocr_job *j, const char *code, const char *w
     if ((j->why = (char *)malloc(n)) != NULL) snprintf(j->why, n, "%s: %s", code, why);
 }
 
+/* What a page is drawn at, in pixels per point, and the resolution the reader is told, on which its idea of the size of print rests. Both are `want` for an ordinary page. But many scans
+ * do not say how large the paper was: telephones and tools that wrap a picture into a PDF make a page of one point for each pixel, more than a metre long, and others a page of a few
+ * centimetres. A page that size with a picture that coarse, or that fine, is taken as a sheet of A4 or drawn in the resolution of its picture. A long strip (a screenshot) is measured by its width. */
+static float scale_of(const mk_textpage *t, int want, int *seen)
+{
+    const float lng = t->width > t->height ? t->width : t->height, shrt = t->width > t->height ? t->height : t->width, ppi = t->image_cover >= 0.5f ? t->image_ppi : 0;
+    float zoom = (float)want / 72.0f, eff = (float)want, f = 1.0f, a = 595.0f / shrt, b = 842.0f / lng;
+    if (ppi > 0 && lng > 1296.0f && ppi < 130.0f) zoom *= a > b ? a : b;
+    else if (ppi > eff && lng < 600.0f) {                                         /* a card, or a sheet that says it is one: the print is taken to be of a size between the two */
+        zoom = (ppi < eff * b ? ppi : eff * b) / 72.0f;
+        eff = zoom * 72.0f / sqrtf(b);
+    }
+    if (zoom > 16.0f) f = 16.0f / zoom;                                           /* a page of a few points */
+    if (lng * zoom * f > (float)MAX_SIDE) f = (float)MAX_SIDE / (lng * zoom);
+    if ((double)lng * shrt * zoom * zoom * f * f > MAX_PIXELS) f = (float)sqrt(MAX_PIXELS / ((double)lng * shrt * zoom * zoom));
+    *seen = (int)(eff * f < 72.0f ? 72.0f : eff * f);
+    return zoom * f;
+}
+
 /* The picture of a page and its place in the queue. MK_E_CANCELLED: something else stopped the work of the doc thread, the page is taken again later. */
 static mk_status queue_page(mk_session *s, mk_ocr_batch *b, ocr_job *j, const mk_textpage *t)
 {
-    double t0 = mk_os_now_ms(), mp;
-    float longest = t->width > t->height ? t->width : t->height, zoom;
-    int dpi = b->o.dpi > 0 ? b->o.dpi : DPI, w = 0, h = 0, rc;
+    double t0 = mk_os_now_ms();
+    int dpi, w = 0, h = 0, rc;
+    float zoom = scale_of(t, b->o.dpi > 0 ? b->o.dpi : DPI, &dpi);
     unsigned char *px = NULL;
     void *dl = NULL;
     fz_irect bb;
     mk_status ms;
-    if (longest * (float)dpi / 72.0f > (float)MAX_SIDE) dpi = (int)((float)MAX_SIDE * 72.0f / longest);
-    mp = (double)t->width * (double)t->height * (double)dpi * (double)dpi / (72.0 * 72.0);
-    if (mp > MAX_PIXELS) dpi = (int)((double)dpi * sqrt(MAX_PIXELS / mp));
-    if (dpi < 50) dpi = 50;
-    zoom = (float)dpi / 72.0f;
     if ((ms = mk_page_display_list(s, j->page, &dl)) != MK_OK) return ms;
     bb = fz_round_rect(fz_transform_rect(fz_bound_display_list(s->ctx, (fz_display_list *)dl), fz_scale(zoom, zoom)));
     ms = mk_render_list(s->ctx, dl, zoom, 0, (mk_rect){ 0, 0, 0, 0 }, &w, &h, &px, NULL);

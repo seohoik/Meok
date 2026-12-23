@@ -788,5 +788,24 @@
   "colour": "DeviceGray",
   "bits": 1,
   "black1": true
+ },
+ "card_close": {
+  "file": "card_close.jpg",
+  "w": 680,
+  "h": 428,
+  "dpi": 200,
+  "items": [
+   [
+    "name",
+    "오민희"
+   ],
+   [
+    "rrn",
+    "870818-2506684"
+   ]
+  ],
+  "filter": "DCTDecode",
+  "colour": "DeviceRGB",
+  "bits": 8
  }
 }

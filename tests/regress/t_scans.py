@@ -10,18 +10,30 @@ Standard library only. Exit status 0: every case passed."""
 import argparse
 import concurrent.futures
 import json
+import random
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "data"
 SCANS = json.loads((DATA / "scans.json").read_text("utf-8"))
 ALL = ["letter", "table", "card", "form_tilted", "letter_turned", "table_fax"]
+# "name@ppi": the same picture on a page of another size. A telephone makes a page of one point for each pixel, and a card photographed from near is all large print.
+SIZES = ["letter@72", "letter@48", "letter@800", "card_close@200", "card_close@72", "card_close@12", "form_tilted@72", "noise"]
+NOISE = {"w": 1654, "h": 2339, "dpi": 200, "items": [], "filter": "FlateDecode", "colour": "DeviceGray", "bits": 8}      # nothing but dirt: it must not hold up the rest
 TEXT_NUMBER = "900101-1234568"                                      # made up, on the pages that have real text
+
+
+def scan(name):
+    name, _, ppi = name.partition("@")
+    if name == "noise":
+        return NOISE
+    return {**SCANS[name], **({"dpi": float(ppi)} if ppi else {})}
 
 
 def make_pdf(path: Path, pages):
@@ -41,11 +53,11 @@ def make_pdf(path: Path, pages):
             c = stream(b"", ("BT /F1 12 Tf 40 700 Td (%s) Tj ET" % p[1:]).encode())
             kids.append(add(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % c))
             continue
-        s = SCANS[p]
+        s = scan(p)
         w, h = s["w"] * 72.0 / s["dpi"], s["h"] * 72.0 / s["dpi"]
         parms = b"/DecodeParms << /K -1 /Columns %d /Rows %d /BlackIs1 %s >>" % (s["w"], s["h"], b"true" if s["black1"] else b"false") if s["filter"] == "CCITTFaxDecode" else b""
         im = stream(b"/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /%s /BitsPerComponent %d /Filter /%s " % (s["w"], s["h"], s["colour"].encode(), s["bits"], s["filter"].encode()) + parms,
-                    (DATA / s["file"]).read_bytes())
+                    (DATA / s["file"]).read_bytes() if "file" in s else zlib.compress(random.Random(5).randbytes(s["w"] * s["h"]), 1))
         c = stream(b"", b"q %.3f 0 0 %.3f 0 0 cm /I Do Q" % (w, h))
         kids.append(add(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Resources << /XObject << /I %d 0 R >> >> /Contents %d 0 R >>" % (w, h, im, c)))
     objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
@@ -95,7 +107,7 @@ class Case:
 
     def truth(self, kind):
         """(page from 1, text) of every item of this kind on the scans of the document."""
-        return [(n, t) for n, p in enumerate(self.pages, 1) if not p.startswith("=") for k, t in SCANS[p]["items"] if k == kind]
+        return [(n, t) for n, p in enumerate(self.pages, 1) if not p.startswith("=") for k, t in scan(p)["items"] if k == kind]
 
     def share(self, what, have, total, least):
         self.want(total and have >= least * total, "%s: %d of %d, at least %d %% are expected" % (what, have, total, round(least * 100)))
@@ -146,7 +158,9 @@ def redact_gone(c):
 
 def window_whole(c):
     """One press reads every scanned page; ticks stay as they were set; the saved file holds none of it."""
-    st = c.window(SCAN + "pii-row 1\nsleep 100\ndump-state before\n" + READ + "dump-state read\n" + APPLY + "dump-state saved\n")
+    phones = [x for _, x in c.truth("phone")]
+    st = c.window(SCAN + "pii-row 1\nsleep 100\ndump-state before\n" + READ + "dump-state read\n"
+                  + "find %s\nwait-idle 30000\nsleep 300\nassert-find-count %d\nkey Esc\n" % (phones[0], phones.count(phones[0])) + APPLY + "dump-state saved\n")
     if c.bad:
         return
     scans = [n for n, p in enumerate(c.pages, 1) if not p.startswith("=")]
@@ -162,7 +176,6 @@ def window_whole(c):
 
 
 def streams(path: Path):
-    import zlib
     data, at = path.read_bytes(), 0
     yield data
     while (at := data.find(b"stream", at)) >= 0:
@@ -208,6 +221,22 @@ def window_other(c):
     c.want(r["ocr_pages"] == [1] and r["ocr"]["total"] == 2 and r["ocr"]["read"] == 1, "the other document, read: %s, pages %s" % (r["ocr"], r["ocr_pages"]))
 
 
+def window_fix(c):
+    """"Mark all remaining" on scanned pages: what a (made-up) report calls still readable is read again and marked where it stands. The redaction is undone first, so that it is there."""
+    report = {"schema": 1, "result": "fail", "passed": False, "checks": [{"id": "V10", "state": "fail"}],
+              "findings": [{"check": "V10", "severity": "fail", "page": n, "message": "still readable", "message_ko": "still readable"} for n in range(1, len(c.pages) + 1)]}
+    (c.d / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    st = c.window("red-hold-save 1\n" + SCAN + READ + "dump-state read\ncmd CmdRedactApply\nsleep 300\nred-confirm-set target out.pdf\nred-confirm ok\nsleep 1000\nwait-idle 100000\nsleep 300\ndump-state applied\n"
+                  "cmd CmdUndo\nwait-idle 30000\nsleep 300\nvd-feed report.json\nsleep 200\nvd-click fix\nsleep 500\nwait-idle 100000\nsleep 500\ndump-state fixed\n")
+    if c.bad:
+        return
+    r, p, f = st["read"], st["applied"], st["fixed"]
+    n = r["panel"]["selected"]
+    c.want(p["redacted_unsaved"] and p["warning_codes"] == ["SCANNED_PAGE_OCR"], "after the redaction: unsaved %s, warnings %s" % (p["redacted_unsaved"], p["warning_codes"]))
+    c.want(f["fixes"] == 1 and n > 60 and f["fix_marks"] >= n, "%d places marked again, %d before" % (f["fix_marks"], n))
+    c.want(f["apply_ok"] == 1 and f["confirm_counts"]["raster"] == 0 and f["warning_codes"] == ["SCANNED_PAGE_OCR"], "the second redaction: %s, warnings %s" % (f["last_apply"], f["warning_codes"]))
+
+
 def window_none(c):
     """A document without scans: nothing to read, the ordinary search follows."""
     st = c.window("cmd CmdReadScans\n" + WAIT + "dump-state read\n")
@@ -222,10 +251,13 @@ TEXT = "=Resident %s end" % TEXT_NUMBER
 CASES = {
     "scan_finds": (scan_finds, ALL),
     "redact_gone": (redact_gone, ALL),
+    "sizes_find": (scan_finds, SIZES),
+    "sizes_gone": (redact_gone, SIZES),
     "window_whole": (window_whole, [TEXT] + ALL),
     "window_stop": (window_stop, ["letter", "table", "form_tilted", "card", "letter", "table_fax", "letter", "card"]),
     "window_edit": (window_edit, ["letter", "card", "letter", "table_fax"]),
     "window_other": (window_other, ["letter", "table", "letter", "table_fax"]),
+    "window_fix": (window_fix, ["letter", "form_tilted", "table"]),
     "window_none": (window_none, [TEXT, TEXT, TEXT]),
 }
 

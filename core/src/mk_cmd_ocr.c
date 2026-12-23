@@ -230,7 +230,7 @@ int mk_cmd_ocr(mk_cli *cli, int argc, char **argv)
         mk_json_key(j, "readings");
         mk_json_begin_array(j);
         for (k = 0; k < MK_OCR_READS; k++) {
-            static const char *const names[MK_OCR_READS] = { "builtin", "builtin_red", "windows" };
+            static const char *const names[MK_OCR_READS] = { "builtin", "builtin_red", "windows", "builtin_half", "builtin_quarter", "builtin_eighth" };
             const mk_ocr_word *w = NULL;
             mk_ocr_map m;
             int nw = mk_ocr_words(s, pages[i], k, &w, &m);

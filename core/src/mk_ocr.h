@@ -16,8 +16,9 @@ typedef struct mk_ocr_word {
      * (2: a clean gap with ink on both sides, 1: a valley that serifs or blur fill, 0: a guess that the index must widen). */
     int nch; float *cb; unsigned char *bsure;
 } mk_ocr_word;
-/* 1.1: the readings of a page. Up to three stand side by side: the built-in engine's, its second one for lines that red ink touches, and that of Windows' engine. A search looks at each. */
-enum { MK_OCR_RED = 1, MK_OCR_WIN = 2, MK_OCR_READS = 3 };
+/* 1.1: the readings of a page. They stand side by side: the built-in engine's, its second one for lines that red ink touches, that of Windows' engine, and those of larger print, from the
+ * picture in half, a quarter and an eighth of its size (MK_OCR_LARGE and the two after it). Two words for one place never share an index. A search looks at each. */
+enum { MK_OCR_RED = 1, MK_OCR_WIN = 2, MK_OCR_LARGE = 3, MK_OCR_READS = 6 };
 /* The words of a reading are points of the LEVELLED page: turned upright and freed of its tilt, as they were read. x' = a x + c y + e, y' = b x + d y + f is the place on the page itself. */
 typedef struct { float a, b, c, d, e, f; } mk_ocr_map;
 /* Deep copy of one word (text, boxes) into dst (which is overwritten); 0, or -1 when out of memory. Free the members of a word with mk_ocr_word_free (not the struct). */

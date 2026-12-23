@@ -306,6 +306,18 @@ static void t_rules(mk_test *t)
     want(t, cc, "기준일 현재 가동률은 안내문과 연락처를 서명란에", "");
     want(t, cc, "이상일 이상훈", "이상일|L|c|sweep;이상훈|L|c|sweep");                  /* 이상 is closed: 이상일 and 이상훈 are names */
     want(t, b, "확인자 서명란에 날인", "");
+    /* 1.1: the ordinary words and the addresses of a scanned contract */
+    want(t, cc, "위 사람은 계약 내용을 확인하고 이 사람의 서명을", "");
+    want(t, cc, "주소: 경기도 성남시 분당구 판교로 12", "");
+    want(t, cc, "서울 마포구 월드컵로 101", "");
+    want(t, cc, "마포구 월드컵로 101, 서울특별시 강동구", "");
+    want(t, cc, "강진구 이천구", "강진구|L|c|sweep;이천구|L|c|sweep");                     /* 강진 and 이천 have no 구: people */
+    want(t, b, "서울 강진구 부장이", "강진구|M|b|title");
+    want(t, cc, "오늘 강동구 모임에", "강동구|L|c|sweep");                                /* no address around it: still shown */
+    want(t, cc, "대표를 김민수로 2020년에 바꾸고 서울 강동구 천호대로 7", "김민수|L|c|sweep");
+    want(t, b, "성명: 조윤호 주민 등 록번호", "조윤호|H|b|label");                         /* the label of the number, taken apart by the recognition */
+    want(t, b, "성명: 주민 연락처", "주민|M|b|label");
+    want(t, b, "성명: 주민지", "주민지|H|b|label");
     /* labels: roles of people in forms and mail headers, and the job titles before a name */
     want(t, b, "간사: 황은정", "황은정|H|b|label");
     want(t, b, "참석자: 김지영, 박수빈", "김지영|H|b|label;박수빈|M|b|list");           /* the second name of a list */

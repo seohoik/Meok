@@ -90,6 +90,7 @@
 # words added after the first measurement on names-prose.pdf (WP-1.5): header cells of a form that follow a label, ordinary words of finance
 # letters and reports that begin with a surname syllable, and the verb stems that take 하다. Titles and labels are stopped by the generator.
 소속 부서 성별 소재지 상호 소재 소유
+사람 사람들
 가능 가능성 가치 가격 가산 가산금리 가입 가정 가압
 계좌 계약 계약서 계산 계획 계속 계정 계열
 모형 모델 모집 모든

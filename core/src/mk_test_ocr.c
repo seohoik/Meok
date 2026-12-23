@@ -239,7 +239,7 @@ static void test_find_and_forget(mk_test *t)
 {
     mk_session *s = open_scan(t, NULL);
     mk_ocr_word w[1];
-    mk_hit hits[4];
+    mk_hit hits[4], *one = NULL;
     int n = 0;
     if (!s) return;
     w[0] = W("홍길동", 20, 30, 60, 42, 0);
@@ -247,6 +247,9 @@ static void test_find_and_forget(mk_test *t)
     MK_CHECK_INT(t, mk_text_find(s, "홍길동", 0, 0, hits, 4, &n, NULL), MK_OK);
     MK_CHECK_INT(t, n, 1);
     if (n == 1) { MK_CHECK(t, (hits[0].flags & MK_HIT_FROM_IMAGE) != 0); mk_text_hits_free(hits, n); }
+    MK_CHECK_INT(t, mk_text_find_page(s, 0, "홍길동", MK_FIND_DISPLAYED | MK_FIND_NO_ALT, &one, &n), MK_OK);      /* the find bar */
+    MK_CHECK_INT(t, n, 1);
+    mk_text_hits_free(one, n); free(one);
     mk_ocr_forget(s);
     MK_CHECK(t, !mk_ocr_have(s, 0));
     MK_CHECK_INT(t, mk_text_find(s, "홍길동", 0, 0, hits, 4, &n, NULL), MK_OK);
