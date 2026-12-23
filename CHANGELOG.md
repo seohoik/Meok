@@ -1,14 +1,35 @@
 # Changes
 
-## 1.0.3 (2026-12-23)
+## 1.1.0 (2026-12-24)
 
-This version corrects four faults that left private data behind on the computer or in the file. A damaged or hostile PDF no longer blocks the window, and nothing is left out any more without a message.
+Meok now reads scanned documents by itself and searches them for personal data. One press of a button reads the whole document, without an internet connection and without anything to install.
 
-### If you used "Open without history" or cleared an author with an earlier version
+This version also corrects four faults that left private data behind on the computer or in the file, and a damaged or hostile PDF no longer blocks the window. Those corrections were prepared as 1.0.3, which was never published.
+
+### If you used "Open without history" or cleared an author with a version before 1.1.0
 
 - **Look in the backup folder** (`%LOCALAPPDATA%\Meok\backup`, or `data\backup` beside a portable Meok.exe). It can hold copies of files that you opened without history. They are deleted after 7 days unless you changed that; Tools > Settings > Backup > "Empty now" deletes every copy at once, those of your other files included.
 - Such files can also be in the list of recent documents, if they had a password, or if you saved them from the page organiser. Remove them there with Delete.
 - **An author, title, subject or keywords that you cleared or changed in the properties can still be in the file.** Open the file again with this version. A field that you had cleared is shown again if the file still holds it: clear it and save. A field that you had changed has to be changed once more.
+
+### Scanned documents
+
+- **Press "Read text" in the review panel once, and every page of the document that is a scan or holds a picture is read and searched** for names, resident numbers and telephone numbers. What is found is listed for review, marked on the page and removed like any other text. The command is in the menu as well: Redact > Read text in scanned pages.
+- Several pages are read at the same time, and you can go on reading and scrolling meanwhile. Esc or the same button stops it; what was read by then is kept.
+- Pages that lie askew or on their side, white text on black, fax pages, text under a red seal, and copies and close photographs of identity cards are read too. A picture that is pasted into a typed page is named and read with the rest.
+- A number that was read with a digit too many or too few, or with a sign that is no digit, is listed with the badge "Unclear digits", so that you can look at it.
+- When the check of the saved file can still read something in a picture, "Mark all remaining" finds and marks it. The command line does that by itself, up to three times.
+- Ctrl+F also searches the scanned pages that were read.
+- A redacted scan stays about as large as it was: a JPEG picture stays a JPEG. Until now it could grow to several times its size.
+- `meok-cli pii-scan --ocr` and `redact --ocr` use the same reader. Where Windows has its own Korean text recognition, that reads the pages as well, and what either of the two finds is listed.
+
+**Look at every scanned page yourself before you share it.** Handwriting and text that is faint, very small or under a stamp can be missed. The warning about this therefore stays on the result of every document with scanned pages, and Meok never calls such a page safe.
+
+### Redaction
+
+- Six digits that turn up in the raw data of a picture by chance no longer stop a save.
+- Everyday words, parts of addresses and names of cities and districts are listed less often as possible names.
+- The warnings of a result are grouped: one sentence for each kind, with its pages.
 
 ### Private data
 
@@ -40,16 +61,23 @@ This version corrects four faults that left private data behind on the computer 
 
 ### Known limits
 
+- Meok searches for names, resident numbers and telephone numbers. The numbers of passports, bank cards and accounts, e-mail addresses and postal addresses are not searched for, in scans or elsewhere: mark them by hand.
+- The text of a scan can be searched after it was read, but not selected or copied.
 - The copies in the backup folder are matched by file name. A file of the same name from another folder is counted and deleted with them, and copies made under another name are not found.
 - Windows and other programs, such as a PDF viewer that Meok hands a file to, may keep records of their own.
 - Deleting a file does not wipe the disk.
 
 ### 한국어 요약
 
-- **이전 판에서는 "기록 없이 열기"로 연 파일도 저장하면 백업 폴더에 사본이 남았습니다.** `%LOCALAPPDATA%\Meok\backup` 폴더를 확인하세요(휴대용은 Meok.exe 옆 `data\backup`). 7일이 지나면 지워지고, 도구 > 설정 > 백업의 [지금 비우기]는 다른 파일의 백업까지 모두 지웁니다.
+- **스캔한 문서도 읽어서 개인정보를 찾습니다.** 개인정보 검토 창에서 [글자 인식]을 한 번 누르면 문서 전체의 스캔한 쪽과 그림을 모두 읽습니다. 인터넷도, 따로 설치할 것도 필요 없습니다. 읽는 동안 다른 쪽을 볼 수 있고, Esc로 멈춥니다.
+- 비스듬하거나 옆으로 누운 쪽, 팩스, 신분증 사본, 빨간 도장이 찍힌 글자, 본문에 붙여 넣은 그림도 읽습니다. 숫자를 확실히 읽지 못한 번호는 "글자 불확실" 표시를 달아 목록에 올립니다.
+- **스캔한 쪽은 공유하기 전에 반드시 눈으로 확인하세요.** 손글씨, 흐리거나 아주 작은 글자, 도장에 덮인 글자는 놓칠 수 있습니다.
+- 여권 번호, 카드 번호, 계좌 번호, 이메일, 주소는 찾지 않습니다. 영역을 직접 지정해 가리세요.
+- 스캔한 문서를 가려도 파일이 커지지 않습니다. 그림 데이터에서 우연히 나온 숫자 때문에 저장이 막히던 문제도 고쳤습니다.
+- **1.0.2까지는 "기록 없이 열기"로 연 파일도 저장하면 백업 폴더에 사본이 남았습니다.** `%LOCALAPPDATA%\Meok\backup` 폴더를 확인하세요(휴대용은 Meok.exe 옆 `data\backup`). 7일이 지나면 지워지고, 도구 > 설정 > 백업의 [지금 비우기]는 다른 파일의 백업까지 모두 지웁니다.
 - 기록 없이 연 파일이 다시 읽기, 암호 입력, 쪽 정리의 저장 뒤에 최근 문서와 복구본에 남던 문제를 고쳤습니다. 최근 문서에 남은 항목은 Delete로 빼세요.
 - 가리기 전에 저장해 둔 이전 백업이 남아 있으면 검증 결과 창에서 알리고, 지울지 고를 수 있습니다. 저절로 지우지는 않습니다. 원본의 마지막 사본일 수 있기 때문입니다.
-- **문서 정보에서 지운 작성자 이름이 파일 안의 다른 자리(XMP)에 남던 문제를 고쳤습니다.** 이전 판에서 지운 파일을 이 판으로 다시 열면 남아 있는 이름이 보입니다. 한 번 더 지우고 저장하세요.
+- **문서 정보에서 지운 작성자 이름이 파일 안의 다른 자리(XMP)에 남던 문제를 고쳤습니다.** 1.0.2까지의 판에서 지운 파일을 이 판으로 다시 열면 남아 있는 이름이 보입니다. 한 번 더 지우고 저장하세요.
 - **손상되었거나 일부러 무겁게 만든 PDF가 창을 멈추지 못합니다.** 그리는 데 오래 걸리는 쪽이 있어도 다른 쪽을 보고, 저장하고, 닫을 수 있습니다. 엔진 오류가 나도 프로그램이 꺼지지 않습니다.
 - 말없이 빠지던 것을 고쳤습니다. 명령줄의 긴 쪽 목록, 64곳이 넘는 표시, 쪽 정리에서 한 번에 16개가 넘는 파일은 이제 모두 처리하거나 거절하고 알립니다.
 - 설치 프로그램이 실행 중인 Meok을 알아봅니다. 닫아 달라고 묻고, 저절로 닫지는 않습니다. 덮어 설치해도 오른쪽 클릭 메뉴와 바탕 화면 아이콘 선택은 그대로입니다.

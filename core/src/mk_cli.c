@@ -42,7 +42,7 @@
     X(replace_text, "replace-text", "replace the original text of a run, the old glyphs are removed: replace-text <in> -o <out> --find STR --with STR [--occurrence N | --all] [--page N] [--font NAME] [--allow-overflow]", 0) \
     X(sanitize, "sanitize", "remove what a shared file must not carry (Info, XMP, authors, attachments, scripts ...) and apply checked non-page hits: sanitize <in> -o <out> [--profile share|full|hits|none] [--set ITEM=VALUE] [--from-scan F] [--pii TYPES]", 0) \
     X(verify,   "verify",   "prove on a saved file that what was confirmed is gone: verify <file> [--expect-gone STR]... [--terms F] [--rect PAGE:x0,y0,x1,y1] [--plan F] [--from-scan F] [--cleanup] [--report F]", 0) \
-    X(ocr,      "ocr",      "what the Windows OCR module reads on a page (WP-2.5): ocr --probe | ocr <in> [--pages R] [--lang ko|en-US] [--dpi N] [--words] [--force]", 0) \
+    X(ocr,      "ocr",      "what the text recognition reads on scanned pages: ocr --probe | ocr <in> [--pages R] [--engine all|builtin|windows] [--threads N] [--dpi N] [--words] [--force]", 0) \
     X(sumatra_bridge, "sumatra-bridge", "SumatraPDF settings helper (WP-4.1): sumatra-bridge add|remove|check|show|pick [--settings F] [--exe E] [--date YYYYMMDD]", 0) \
     X(echo,     "echo",     "return the arguments unchanged (UTF-8 round-trip test)", 1) \
     X(recover_trial, "recover-trial", "test harness of the recovery snapshot (WP-2.8): edit, write a recovery file, open it again, compare: recover-trial <in> --dir D --recovered OUT [--control OUT]", 1) \

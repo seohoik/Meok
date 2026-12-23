@@ -27,6 +27,17 @@ The command line has layer 2 only. It has no time limit, because a script that s
 A separate process for the engine was the alternative. It was left out for the window, because the window is a process of its own already, and checking each file in a second process first would slow down every opening.
 Work on many files at once, such as a search in folders, is different: one bad file must not end the whole run, so that belongs in worker processes with a limit on time and memory.
 
+## Scanned pages
+
+- `core/src/mk_ocr.c` decides which pages are read, draws them, hands them to several threads and keeps the results. `mk_ocr_read.c` turns one picture into words: it takes red ink off, turns the page upright and
+  levels it, and reads it line by line. `mk_ocr_lines.c` finds the lines. `mk_tess.cpp` is the only file that talks to Tesseract, and `mk_ocr_win.c` to Windows' own recogniser, where there is one.
+- A page has several readings: the built-in engine without the red ink, the lines that red ink touches once more with it, smaller sizes for large print, and Windows'. They are never merged into one "best" text. Every search looks at each
+  reading by itself, and what any of them finds is listed: for a redaction, a second opinion that is wrong costs a tick, and one that is left out costs a person's number.
+- `mk_pii_read.c` looks for numbers that a reading got nearly right. These rules run on text from pictures only; in typed text they would raise false alarms.
+- After a redaction the marked pictures are read again (check V10 in `mk_verify.c`), because a line is often read better when its neighbour is gone. What turns up there is marked and the file is saved once more.
+- Nothing that was read is written into the document.
+- A page that was read never counts as safe. The warning about it stays, whatever the checks say.
+
 ## Nothing is cut short without a word
 
 A limit is allowed. Reaching it is an error or a notice, and never a shorter result that looks complete. When memory runs out for one mark of a redaction, the whole redaction stops before it changes anything.
