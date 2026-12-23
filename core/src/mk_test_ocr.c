@@ -10,6 +10,7 @@
 #include "mk_priv.h"
 #include "mk_text.h"
 #include "mk_ocr.h"
+#include "mk_ocr_lines.h"
 #include "mk_verify.h"
 
 static size_t build_doc(char *buf, size_t cap, const char *const *objs, const char *content, int n)
@@ -589,6 +590,49 @@ static void test_batch(mk_test *t)
 }
 
 /* the readings stand side by side: what only one of them has right is found, what both have is one hit, and a mark is checked against the ink of the reading that it names */
+/* One reading has a number that is whole but uncertain, another has it nearly right and is surer of it: the place is ticked. */
+static void test_surer_misread(mk_test *t)
+{
+    mk_session *s = open_scan(t, NULL);
+    mk_ocr_word a = W("820605.2510134", 20, 30, 118, 42, 0), b = W("820605-25101E4", 20, 30, 118, 42, 0);
+    mk_pii_opts o;
+    mk_hit *h = NULL;
+    mk_pii_info *x = NULL;
+    mk_pii_run run;
+    int n = 0, i, low = 0;
+    if (!s) return;
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, 0, NULL, &a, 1), 0);
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, MK_OCR_WIN, NULL, &b, 1), 0);
+    mk_pii_opts_init(&o);
+    o.types = 1u << MK_PII_RRN;
+    memset(&run, 0, sizeof run);
+    MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, &run, &h, &x, &n, NULL, NULL), MK_OK);
+    for (i = 0; i < n; i++) low += h[i].conf < MK_CONF_MEDIUM;
+    MK_CHECK(t, n >= 1 && low == 0);
+    mk_pii_free(h, n); free(x); mk_pii_run_free(&run);
+    mk_close(s);
+}
+
+/* Bands a little thicker than a rule, with a dotted edge: thousands of runs that all end at the same place. This took 31 to 40 s. */
+static void test_thick_bands(mk_test *t)
+{
+    const int w = 4900, h = 4900;
+    unsigned char *g = (unsigned char *)malloc((size_t)w * (size_t)h);
+    mk_ink_line *l = NULL;
+    int x, y, r, left = 0;
+    double t0;
+    if (!g) { MK_CHECK(t, 0); return; }
+    memset(g, 255, (size_t)w * (size_t)h);
+    for (y = 0; y + 14 < h; y += 14) {
+        for (x = 0; x < w; x += 2) g[(size_t)y * (size_t)w + (size_t)x] = 0;
+        for (r = 1; r < 12; r++) memset(g + (size_t)(y + r) * (size_t)w, 0, (size_t)w);
+    }
+    t0 = mk_os_now_ms();
+    MK_CHECK(t, mk_ink_lines(g, w, h, 100, 2000, &l, &left) >= 0);
+    MK_CHECK(t, mk_os_now_ms() - t0 < 15000.0);
+    free(l); free(g);
+}
+
 static void test_two_readings(mk_test *t)
 {
     static const float cuts[13] = { 27, 34, 41, 48, 55, 62, 69, 76, 83, 90, 97, 104, 111 };
@@ -683,5 +727,7 @@ const mk_test_case mk_tests_ocr[] = {
     { "ocr.batch", test_batch },
     { "ocr.two_readings", test_two_readings },
     { "ocr.cut_apart", test_cut_apart },
+    { "ocr.surer_misread", test_surer_misread },
+    { "ocr.thick_bands", test_thick_bands },
     { NULL, NULL },
 };

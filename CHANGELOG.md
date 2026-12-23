@@ -23,7 +23,7 @@ This version also corrects four faults that left private data behind on the comp
 - A redacted scan stays about as large as it was: a JPEG picture stays a JPEG. Until now it could grow to several times its size.
 - `meok-cli pii-scan --ocr` and `redact --ocr` use the same reader. Where Windows has its own Korean text recognition, that reads the pages as well, and what either of the two finds is listed.
 
-**Look at every scanned page yourself before you share it.** Handwriting and text that is faint, very small or under a stamp can be missed. The warning about this therefore stays on the result of every document with scanned pages, and Meok never calls such a page safe.
+**Look at every scanned page yourself before you share it.** Handwriting and text that is faint, very small or under a stamp can be missed. The warning about this therefore stays on the result of every document with scanned pages or with a picture that is more than a plain area, and Meok never calls such a page safe.
 
 ### Redaction
 

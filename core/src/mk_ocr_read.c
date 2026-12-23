@@ -474,9 +474,11 @@ static int read_large(mk_ocr_reader *rd, const mk_ocr_pic *p, unsigned char *g, 
         t.red = g; t.green = NULL; t.w = w; t.h = h;
         n = mk_ink_lines(g, w, h, p->dpi, MAX_LINES, &l, &left);
         for (i = 0; i < n; i++) if (l[i].y1 - l[i].y0 >= low && (!next || l[i].y1 - l[i].y0 <= high)) l[k++] = l[i];
-        if (k > 0 && (did = tess(rd, g, &t, l, k, stop, PAGE_MS / 6, &tw)) >= 0) {
+        if (n < 0 || left > 0) r->st.partial = 1;
+        if (k > 0 && (did = tess(rd, g, &t, l, k, stop, PAGE_MS / 6, &tw)) < 0) r->st.partial = 1;
+        else if (k > 0) {
             int m = 0;
-            if (did == 1) r->st.partial = 1;
+            if (did > 0) r->st.partial = 1;
             for (i = 0; i < tw.n; i++) if (tw.w[i].conf >= 50.0f) { mk_tess_word x = tw.w[m]; tw.w[m++] = tw.w[i]; tw.w[i] = x; }                      /* a photograph has large shapes too: only what reads well is text */
             for (i = m; i < tw.n; i++) { free(tw.w[i].text); tw.w[i].text = NULL; }
             tw.n = m;
@@ -584,7 +586,9 @@ mk_status mk_ocr_read_pic(mk_ocr_reader *rd, mk_ocr_pic *p, const mk_ocr_opts *o
         if (rc == 0 && neg) {                                                                                   /* white on dark */
             mk_ink_line *l2 = NULL;
             int n2 = mk_ink_lines(neg, p->w, p->h, p->dpi, MAX_LINES, &l2, &left), from = wl.n;
-            if (n2 > 0 && tess(rd, neg, p, l2, n2, stop, PAGE_MS / 3, &tw) >= 0) {
+            int did = n2 < 0 ? -1 : n2 == 0 ? 0 : tess(rd, neg, p, l2, n2, stop, PAGE_MS / 3, &tw);
+            if (did != 0 || left > 0) r->st.partial = 1;
+            if (n2 > 0 && did >= 0) {
                 int w = 0;
                 for (i = 0; i < tw.n; i++) { if (tw.w[i].conf >= 50.0f) { if (w != i) { mk_tess_word x = tw.w[w]; tw.w[w] = tw.w[i]; tw.w[i] = x; } w++; } }        /* a photograph is dark too: only what reads well counts */
                 for (i = w; i < tw.n; i++) free(tw.w[i].text);
@@ -601,9 +605,11 @@ mk_status mk_ocr_read_pic(mk_ocr_reader *rd, mk_ocr_pic *p, const mk_ocr_opts *o
         mk_ocr_wlist_free(&wl);
         if (builtin && p->green) {                                                                             /* with the red ink: its own lines, and those it touches */
             mk_ink_line *l2 = NULL;
-            int n2 = mk_ink_lines(p->green, p->w, p->h, p->dpi, MAX_LINES, &l2, &left), k = 0;
+            int n2 = mk_ink_lines(p->green, p->w, p->h, p->dpi, MAX_LINES, &l2, &left), k = 0, did = n2 < 0 ? -1 : 0;
             for (i = 0; i < n2; i++) if (has_red(p, &l2[i])) l2[k++] = l2[i];
-            if (k > 0 && tess(rd, p->green, p, l2, k, stop, PAGE_MS / 3, &tw) >= 0 && (take(&wl, &tw, 0) < 0 || finish(&wl, p->green, p->w, p->h, k, p->zoom, r, MK_OCR_RED) < 0)) { free(l2); free(raw); free(half); goto oom; }
+            if (k > 0) did = tess(rd, p->green, p, l2, k, stop, PAGE_MS / 3, &tw);
+            if (did != 0 || left > 0) r->st.partial = 1;
+            if (k > 0 && did >= 0 && (take(&wl, &tw, 0) < 0 || finish(&wl, p->green, p->w, p->h, k, p->zoom, r, MK_OCR_RED) < 0)) { free(l2); free(raw); free(half); goto oom; }
             mk_ocr_wlist_free(&wl);
             mk_tess_words_free(&tw);
             free(l2);

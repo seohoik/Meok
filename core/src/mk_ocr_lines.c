@@ -171,12 +171,15 @@ static void paint(unsigned char *g, int w, int x0, int y0, int x1, int y1, const
 
 /* Runs that are at least `len` pixels long and whose ink is at most `thick` pixels across at most of their places. Shorter ones (half of `len`) count when they are 16 times as long as they are
  * thick: a rule between two crossings is, the stroke of a large letter is not. A rule of a scan is not quite straight: after levelling it still moves by a row now and then, so a run may
- * continue one row above or below. */
+ * continue one row above or below. A run is followed from each place where it starts, and thick bands with a ragged edge have thousands of starts that all run to the same end: when the whole
+ * picture has taken RULE_WORK looks per pixel, the rest of it keeps its rules (a page of print takes about two, one that is white on black twenty). */
+#define RULE_WORK 64
 static void take_rules(unsigned char *b, unsigned char *g, int w, int h, int upright, int len, int thick, const unsigned char *pap, int ts, int tx, vrules *vr)
 {
     int N = upright ? w : h, M = upright ? h : w, a, c;                          /* a: the row (or column) of the run, c: the place along it */
     size_t sa = upright ? 1 : (size_t)w, sc = upright ? (size_t)w : 1;
-    for (a = 0; a < N; a++) {
+    long long work = (long long)w * h * RULE_WORK;
+    for (a = 0; a < N && work > 0; a++) {
         for (c = 0; c < M; c++) {
             int e = c, row = a, k, thin = 0, seen = 0, mass = 0, isrule;
             if (b[(size_t)a * sa + (size_t)c * sc] != 1) continue;
@@ -191,6 +194,8 @@ static void take_rules(unsigned char *b, unsigned char *g, int w, int h, int upr
                 if (row > 0 && b[(size_t)(row - 1) * sa + (size_t)(e + 1) * sc] == 1) { row--; e++; continue; }
                 break;
             }
+            work -= e - c + 1;
+            if (work <= 0) break;
             if (e - c + 1 < len / 2) { while (c + 1 <= e && b[(size_t)a * sa + (size_t)(c + 1) * sc] == 1) c++; continue; }
             for (row = a, k = c; k <= e; k++) {                                   /* how thick is it? */
                 int up = 0, dn = 0;
@@ -199,6 +204,7 @@ static void take_rules(unsigned char *b, unsigned char *g, int w, int h, int upr
                 while (dn <= thick && row + dn + 1 < N && b[(size_t)(row + dn + 1) * sa + (size_t)k * sc] == 1) dn++;
                 seen++; mass += up + dn + 1; if (up + dn + 1 <= thick) thin++;
             }
+            work -= mass;
             isrule = seen >= len ? thin * 10 >= seen * 6 : thin * 10 >= seen * 9 && (long long)mass * 16 <= (long long)seen * seen;
             if (isrule) {
                 int lo = N, hi = 0;

@@ -1455,7 +1455,7 @@ mk_status mk_text_page(mk_session *s, int page, int flags, mk_textpage **out)
     t->extract_ms = t1 - t0; t->index_ms = t2 - t1;
     t->alt_ran = alt_ran;
     if (tampered_tu) { t->unreliable = 1; t->unreliable_why |= MK_UNREL_TOUNICODE; if (t->alt) { t->alt->unreliable = 1; t->alt->unreliable_why |= MK_UNREL_TOUNICODE; } }
-    if (t->picture && mk_ocr_have(s, page) && mk_ocr_no_text(s, page)) t->picture = 0;                 /* 1.1: a typed page whose pictures were read and say nothing: a photograph, a coloured band */
+    if (t->picture && mk_ocr_have(s, page) && mk_ocr_no_text(s, page)) t->picture = 0;                 /* 1.1: a typed page whose pictures were read and show nothing: a coloured band */
     else if (t->picture && mk_ocr_have(s, page)) t->scanned = 1;        /* WP-2.7 (C50): a picture page that the person had read by OCR is searched and scanned through its OCR index, as a scan is */
     t->layers_forced = forced;
     t->loader_failed = mk_fonts_unavailable(s) > fonts0;

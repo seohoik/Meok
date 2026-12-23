@@ -33,9 +33,24 @@ TEXT_NUMBER = "900101-1234568"                                      # made up, o
 
 def scan(name):
     name, _, ppi = name.lstrip("+").partition("@")
-    if name in ("noise", "band"):
-        return NOISE if name == "noise" else BAND
+    if name in ("noise", "band", "faint"):
+        return {"noise": NOISE, "band": BAND, "faint": faint()}[name]
     return {**SCANS[name], **({"dpi": float(ppi)} if ppi else {})}
+
+
+def faint():
+    """What a copy of a card looks like that is too faint to be read: rows of small strokes, 14 levels darker than the paper."""
+    w, h = 680, 428
+    px = bytearray(b"\xf5" * (w * h))
+    r = random.Random(3)
+    for y in range(60, 400, 60):
+        for x in range(40, 600, 18):
+            for _ in range(3):
+                x0, y0, down = x + r.randrange(10), y + r.randrange(16), r.random() < 0.5
+                for k in range(12):
+                    for d in range(2):
+                        px[(y0 + (k if down else d)) * w + x0 + (d if down else k)] = 0xE7
+    return {**BAND, "w": w, "h": h, "data": bytes(px), "colour": "DeviceGray", "bits": 8}
 
 
 def make_pdf(path: Path, pages):
@@ -63,7 +78,7 @@ def make_pdf(path: Path, pages):
         c = b"q %.3f 0 0 %.3f 0 0 cm /I Do Q" % (w, h)
         if p.startswith("+"):
             c = b"q 241 0 0 %.3f 300 400 cm /I Do Q BT /F1 12 Tf 40 780 Td 16 TL " % (241 * h / w)
-            c += b"".join(b"(%s) Tj T* " % t.encode() for t in ["Resident %s end" % TEXT_NUMBER] + ["Line %d of an ordinary typed letter about nothing" % n for n in range(1, 9)]) + b"ET"
+            c += b"".join(b"(%s) Tj T* " % t.encode() for t in ["Resident %s end" % TEXT_NUMBER, "Order 010-1234-56789 is not a telephone number"] + ["Line %d of an ordinary typed letter about nothing" % n for n in range(1, 9)]) + b"ET"
             w, h = 595, 842
         c = stream(b"", c)
         kids.append(add(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Resources << /Font << /F1 3 0 R >> /XObject << /I %d 0 R >> >> /Contents %d 0 R >>" % (w, h, im, c)))
@@ -101,7 +116,8 @@ class Case:
             j = json.loads(r.stdout.decode("utf-8", "replace"))
         except ValueError:
             j = {}
-        self.want(r.returncode == status and j, "%s: exit status %d, not %d: %s" % (args[0], r.returncode, status, (json.dumps(j.get("error"), ensure_ascii=False) if j else r.stderr.decode("utf-8", "replace"))[:300]))
+        left = ["%s page %s %s" % (f.get("check"), f.get("page"), f.get("message")) for f in ((j.get("verification") or {}).get("findings") or []) if f.get("severity") == "fail"]
+        self.want(r.returncode == status and j, "%s: exit status %d, not %d: %s" % (args[0], r.returncode, status, (json.dumps(j.get("error"), ensure_ascii=False) if j else r.stderr.decode("utf-8", "replace"))[:300] + " ".join(left[:6])))
         return j
 
     def window(self, script, timeout=170):
@@ -159,7 +175,22 @@ def windows_reader(c):
     p = c.cli("ocr", "--probe")
     if not c.want("ko" in (p.get("languages") or ""), "no Korean recogniser on this PC: %s" % (p.get("languages") or p.get("why"))):
         return
-    j = c.cli("ocr", "in.pdf", "--force", "--engine", "windows")
+    j = c.cli("ocr", "in.pdf", "--force", "--engine", "windows", "--words")
+    b = c.cli("ocr", "in.pdf", "--force", "--engine", "builtin", "--words")
+    words = lambda q: [w for r in q.get("readings", []) for w in r.get("words_detail", [])]
+    same = near = 0
+    for q, o in zip(j.get("pages", []), b.get("pages", [])):                              # what both read stands where the other one says
+        if o.get("turn"):
+            continue
+        for x0, y0, x1, y1, t in words(q):
+            d = [abs(x0 - w[0]) + abs(y0 - w[1]) + abs(x1 - w[2]) + abs(y1 - w[3]) for w in words(o) if w[4] == t]
+            if len(t) >= 4 and d:
+                same += 1
+                near += min(d) < 12
+                if min(d) >= 12:
+                    print("  page %d: %s is %.1f pt away from %s" % (q["page"], t, min(d), [round(v) for v in (x0, y0, x1, y1)]), flush=True)
+    print("  words read alike: %d, in the same place: %d" % (same, near), flush=True)
+    c.share("words in the same place", near, same, 0.95)
     by = {r.get("by") for q in j.get("pages", []) for r in q.get("readings", [])}
     c.want(by == {"windows"}, "read by " + ", ".join(sorted(map(str, by))))
     seen = {q["page"]: flat("".join(r["text"] for r in q.get("readings", []))) for q in j.get("pages", [])}
@@ -195,6 +226,7 @@ def second_look(c):
         j = c.cli("redact", "in.pdf", "-o", n + ".pdf", "--text", n, "--ocr")
         m = j.get("marks") or {}
         c.want(m.get("text", 0) + m.get("second_reading", 0) >= 2 and ((j.get("save") or {}).get("verify") or {}).get("passed"), "%s: %s" % (n, m))
+        c.want(len(j.get("redaction_again", [])) == bool(m.get("second_reading")), "%s: %d repeated redactions" % (n, len(j.get("redaction_again", []))))
         c.want(not c.bad and n not in c.readable(n + ".pdf").get(1, n), n + " is still readable")
 
 
@@ -305,6 +337,16 @@ def pasted(c):
     c.want(all("Line8of" in flat(p.get("text")) and TEXT_NUMBER[-6:] not in flat(p.get("text")) for p in c.cli("text", "out.pdf").get("pages", [])), "the typed text was not redacted as it should")
 
 
+def pasted_faint(c):
+    """A picture that cannot be read is not a picture without text: the warning stays after it was read, and the saved file is not called free of personal data."""
+    j = c.cli("pii-scan", "in.pdf", "--types", "name,rrn,phone", "--ocr")
+    have = [(x["code"], x["page"]) for x in j.get("warnings", [])]
+    c.want(have == [("SCANNED_PAGE", 1)], "warnings %s" % have)
+    j = c.cli("redact", "in.pdf", "-o", "out.pdf", "--auto", "--ocr")
+    v = (j.get("save") or {}).get("verify") or {}
+    c.want(v.get("passed") and v.get("n_picture_pages") == 1, "the verifier: passed %s, %s pages with pictures" % (v.get("passed"), v.get("n_picture_pages")))
+
+
 def window_pasted(c):
     st = c.window(SCAN + "dump-state before\n" + READ + "dump-state read\n" + APPLY + "dump-state saved\n")
     if c.bad:
@@ -330,6 +372,7 @@ CASES = {
     "window_other": (window_other, ["letter", "table", "letter", "table_fax"]),
     "window_fix": (window_fix, ["letter", "form_tilted", "table"]),
     "pasted": (pasted, ["+card_close", "+band"]),
+    "pasted_faint": (pasted_faint, ["+faint", "+band"]),
     "window_pasted": (window_pasted, ["+card_close", "+band"]),
     "window_band": (window_pasted, ["+band", "+band"]),
     "window_none": (window_none, [TEXT, TEXT, TEXT]),

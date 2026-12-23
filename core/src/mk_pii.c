@@ -553,10 +553,12 @@ static int drop_misread(mk_pii_list *L, int b0)
     for (i = b0; i < L->n; i++) {
         mk_pii_item *u = &L->a[i];
         for (j = b0; j < L->n && !dead[i - b0] && (u->x.tags & MK_TAG_MISREAD); j++) {
-            const mk_pii_item *c = &L->a[j];
+            mk_pii_item *c = &L->a[j];
             if (j == i || (c->h.type != MK_PII_RRN && c->h.type != MK_PII_PHONE && c->h.type != MK_PII_CORPNO)) continue;
             if ((c->x.tags & MK_TAG_MISREAD) && (j > i || c->h.conf < u->h.conf)) continue;
-            dead[i - b0] = (unsigned char)overlap_more_than(c, u, 0.30f, 0.0f);
+            if (!overlap_more_than(c, u, 0.30f, 0.0f)) continue;
+            if (c->h.conf < u->h.conf) c->h.conf = u->h.conf;                       /* two readings say that a number stands here: both are marked, or the surer one would go and the other stay unticked */
+            else dead[i - b0] = 1;
         }
     }
     for (i = b0; i < L->n; i++) {
@@ -579,7 +581,7 @@ static int page_items(const mk_textpage *t, const mk_pii_cfg *cfg, unsigned type
         if (!p) continue;
         memset(&ml, 0, sizeof ml);
         st.cp = p->norm; st.lc = p->norm_lc; st.n = p->n_norm; st.xpos = page_xpos; st.user = p; st.brk = page_brk; st.anc = NULL; st.nanc = 0;
-        st.read = t->read || t->scanned;                                              /* a scan's own text layer was read from the picture too, by the scanner */
+        st.read = t->read || (t->scanned && !t->picture);                             /* a scan's own text layer was read from the picture too, by the scanner; a typed page with pictures on it was typed */
         mk_pii_run_matchers(&st, cfg, types, &ml);
         for (i = 0; i < ml.n && !rc; i++) {
             const mk_pii_m *m = &ml.a[i];

@@ -157,7 +157,7 @@ static int same_page(const ocr_print *was, const ocr_print *now)
 
 /* ================================================================ the cache of the session */
 
-typedef struct { int beside; uint64_t pics[64]; } ocr_place;                  /* beside: a typed page with pictures on it; pics: where (mk_textpage) */
+typedef struct { int beside, plain; uint64_t pics[64]; } ocr_place;           /* beside: a typed page with pictures on it; pics: where (mk_textpage); plain: they show nothing at all (plain_pics) */
 typedef struct { int page, generation; ocr_print look; ocr_place at; float pw, ph, cover; mk_ocr_result r; } ocr_entry;
 typedef struct { ocr_entry *e; int n, cap; } ocr_cache;                       /* it stays when the entries go: mk_ocr_used */
 
@@ -249,6 +249,37 @@ static void place_of(ocr_place *o, const mk_textpage *t)
     memcpy(o->pics, t->pics, sizeof o->pics);
 }
 
+/* The pictures of a typed page are a coloured band, an empty box: one colour or a slow change of it. px: the page as it was drawn, 4 bytes a pixel. The outermost cells of a picture are left out,
+ * since its own edge runs through them; a picture that has no others is not called plain. Anything else may be a copy of a card that is too faint for the reader, so only a person can say
+ * that it holds no text. */
+static int plain_pics(const uint64_t *pics, const unsigned char *px, int w, int h, float zoom, float ox, float oy, float pw, float ph)
+{
+    int cx, cy, x, y, cells = 0;
+    long edges = 0;
+    for (cy = 0; cy < 64; cy++) for (cx = 0; cx < 64; cx++) {
+        int dx, dy, inside = 1, x0, y0, x1, y1;
+        for (dy = -1; dy <= 1; dy++) for (dx = -1; dx <= 1; dx++) {
+            int a = cx + dx, b = cy + dy;
+            if (a >= 0 && a < 64 && b >= 0 && b < 64 && !(pics[b] >> a & 1)) inside = 0;
+        }
+        if (!inside) continue;
+        cells++;
+        x0 = (int)((float)cx / 64.0f * pw * zoom - ox); x1 = (int)((float)(cx + 1) / 64.0f * pw * zoom - ox);
+        y0 = (int)((float)cy / 64.0f * ph * zoom - oy); y1 = (int)((float)(cy + 1) / 64.0f * ph * zoom - oy);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > w - 2) x1 = w - 2;
+        if (y1 > h - 2) y1 = h - 2;
+        for (y = y0; y < y1; y++) for (x = x0; x < x1; x++) {
+            const unsigned char *p = px + 4 * ((size_t)y * (size_t)w + (size_t)x), *r = p + 8, *d = p + 8 * (size_t)w;
+            int k;
+            for (k = 0; k < 3; k++) if (abs(p[k] - r[k]) >= 8 || abs(p[k] - d[k]) >= 8) { edges++; break; }
+        }
+        if (edges > 24) return 0;
+    }
+    return cells > 0;
+}
+
 /* The middle of a word lies in a picture of the page. */
 static int in_picture(const ocr_entry *e, const mk_ocr_word *w)
 {
@@ -265,7 +296,7 @@ int mk_ocr_no_text(mk_session *s, int page)
     ocr_entry *e = s ? entry_find(s, page) : NULL;
     int k, i, chars = 0;
     const char *p;
-    if (!e || !e->at.beside || e->r.st.partial) return 0;
+    if (!e || !e->at.beside || !e->at.plain || e->r.st.partial) return 0;
     for (k = 0; k < MK_OCR_READS; k++) for (i = 0; i < e->r.n[k]; i++) if (in_picture(e, &e->r.w[k][i])) for (p = e->r.w[k][i].text; *p; p++) chars += (*p & 0xC0) != 0x80;
     return chars < 2;
 }
@@ -520,10 +551,11 @@ static mk_status queue_page(mk_session *s, mk_ocr_batch *b, ocr_job *j, const mk
     mk_display_list_free(s, dl);
     if (ms != MK_OK) return ms == MK_E_CANCELLED ? ms : mk_fail(s, ms, "OCR_RENDER", "page %d could not be rendered for recognition", j->page + 1);
     rc = mk_ocr_pic_make(&j->pic, px, w, h, dpi, zoom, (float)bb.x0, (float)bb.y0);
+    place_of(&j->at, t);
+    j->at.plain = j->at.beside && plain_pics(j->at.pics, px, w, h, zoom, (float)bb.x0, (float)bb.y0, t->width, t->height);
     free(px);
     if (rc < 0) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
     page_print(s, j->page, &j->look); j->generation = s->generation;
-    place_of(&j->at, t);
     j->pw = t->width; j->ph = t->height; j->cover = t->image_cover; j->ms_render = mk_os_now_ms() - t0;
     j->bytes = (size_t)w * (size_t)h * (j->pic.green ? 2 : 1);
     if (!more_readers(b)) { mk_ocr_pic_free(&j->pic); return mk_fail(s, MK_E_INTERNAL, "OCR_FAILED", "no thread could be started for recognition"); }

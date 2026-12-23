@@ -407,7 +407,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     unsigned only = 0, accept = 0, types = 0;
     mlist ml;
     mk_session *s = NULL;
-    mk_json_out *j = &cli->out, rep, red, red2, scanw, sanrep, ocrj, ocrw;
+    mk_json_out *j = &cli->out, rep, red, red2, reds, scanw, sanrep, ocrj, ocrw;      /* reds: what each repeated redaction reported, joined by commas */
     int use_ocr = 0, ocr_dpi = 0, n_ocr = 0;
     const char *ocr_lang = NULL;
     mk_redact_opts ro;
@@ -420,7 +420,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
 
     memset(&ml, 0, sizeof ml);
     memset(&np, 0, sizeof np);
-    mk_json_init(&rep); mk_json_init(&red); mk_json_init(&red2); mk_json_init(&scanw); mk_json_init(&sanrep); mk_json_init(&ocrj); mk_json_init(&ocrw);
+    mk_json_init(&rep); mk_json_init(&red); mk_json_init(&red2); mk_json_init(&reds); mk_json_init(&scanw); mk_json_init(&sanrep); mk_json_init(&ocrj); mk_json_init(&ocrw);
     texts = (const char **)calloc((size_t)argc + 1, sizeof *texts);
     rects = (const char **)calloc((size_t)argc + 1, sizeof *rects);
     if (!texts || !rects) { rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); goto done; }
@@ -629,6 +629,8 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
             ro.san = NULL; ro.san_report = NULL;                    /* done by the first pass */
             mk_json_reset(&red2);
             if ((ms = mk_redact_apply_ex(s, ml.m + i, ml.n - i, &ro, &red2, NULL)) != MK_OK) break;
+            if (!again) mk_json_begin_array(&reds);
+            mk_json_raw(&reds, mk_json_cstr(&red2));
             mk_json_reset(&rep);
             again++;
         }
@@ -661,6 +663,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     mk_json_knum(j, "apply_ms", t1 - t0);
     mk_json_key(j, "redaction");
     if (ml.n > 0) mk_json_raw(j, mk_json_cstr(&red)); else mk_json_null(j);
+    if (again) { mk_json_end_array(&reds); mk_json_key(j, "redaction_again"); mk_json_raw(j, mk_json_cstr(&reds)); }      /* 1.1: one for each time that marks.second_reading grew */
     if (profile != MK_SAN_NONE) {
         mk_jv *sv = mk_json_parse(mk_json_cstr(&sanrep), strlen(mk_json_cstr(&sanrep)), NULL, 0);
         const mk_jv *nf = sv ? mk_jv_get(mk_jv_get(sv, "targets"), "not_found") : NULL;
@@ -720,10 +723,12 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     {
         mk_jv *rv = mk_json_parse(mk_json_cstr(&red), strlen(mk_json_cstr(&red)), NULL, 0);
         const mk_jv *w = rv ? mk_jv_get(rv, "warnings") : NULL, *ps;
-        mk_jv *vv = vjson ? mk_json_parse(vjson, strlen(vjson), NULL, 0) : NULL;
+        mk_jv *vv = vjson ? mk_json_parse(vjson, strlen(vjson), NULL, 0) : NULL, *ra = again ? mk_json_parse(mk_json_cstr(&reds), strlen(mk_json_cstr(&reds)), NULL, 0) : NULL;
         warned = (w && mk_jv_size(w) > 0) || np_unapplied > 0 || (left > 0 && !accept_chosen) || ml.nomatch.n > 0 || s->repaired || unbound ||
                  strlen(mk_json_cstr(&scanw)) > 2 || strlen(mk_json_cstr(&ocrw)) > 2;       /* 1.0.1: a page that the search could not read is a warning, whether or not it was marked; "[]" is none */
         if (vv && (ps = mk_jv_get(vv, "possible")) != NULL && mk_jv_num(ps) > 0) warned = 1;        /* 1.0.1: V11 found what the search may have missed */
+        for (i = 0; ra && i < (int)mk_jv_size(ra); i++) if ((w = mk_jv_get(mk_jv_at(ra, (size_t)i), "warnings")) != NULL && mk_jv_size(w) > 0) warned = 1;
+        mk_jv_free(ra);
         mk_jv_free(vv);
         mk_jv_free(rv);
     }
@@ -734,7 +739,7 @@ done:
     ml_free(&ml);
     mk_np_list_free(&np);
     free(texts); free(rects);
-    mk_json_free(&rep); mk_json_free(&red); mk_json_free(&red2); mk_json_free(&scanw); mk_json_free(&sanrep); mk_json_free(&ocrj); mk_json_free(&ocrw);
+    mk_json_free(&rep); mk_json_free(&red); mk_json_free(&red2); mk_json_free(&reds); mk_json_free(&scanw); mk_json_free(&sanrep); mk_json_free(&ocrj); mk_json_free(&ocrw);
     if (s) mk_close(s);
     return rc;
 }
