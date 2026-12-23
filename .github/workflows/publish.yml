@@ -1,0 +1,172 @@
+# The publish button: Actions > Publish release > Run workflow.
+# Builds the release twice from the pinned sources, installs, updates and removes it on Windows, and then creates the release page with the four files.
+# A push that changes these files runs everything except the publication.
+name: Publish release
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/publish.yml
+      - tools/release_notes.py
+      - tools/package.sh
+      - tools/mkdist.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ready:
+    name: Ready to publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: Version and texts
+        id: version
+        run: |
+          python3 -I tools/release_notes.py --check
+          sed -n 's/^version=/version=/p' VERSION >> "$GITHUB_OUTPUT"
+
+      - name: Main branch, not published yet, tests passed
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || stop "Start this workflow from the branch main, not from $GITHUB_REF_NAME."
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" --jq '.[].ref')
+          if grep -qx "refs/tags/v$VERSION" <<< "$tags"; then stop "Version $VERSION is published already. Set a new version in VERSION and CHANGELOG.md first."; fi
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$GITHUB_SHA&branch=main&status=success" --jq .total_count)
+          [ "$passed" -gt 0 ] || stop "The workflow Test has not passed for this commit of main yet. Wait for it, then start this workflow again."
+
+  package:
+    name: Build the files
+    needs: ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      WINEDEBUG: '-all'
+      WINEDLLOVERRIDES: 'mscoree,mshtml='
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: |
+            ~/.local/share/meok-toolchain
+            ~/.cache/meok
+          key: toolchain-${{ runner.os }}-${{ hashFiles('tools/bootstrap.sh', 'tools/build_mupdf.sh', 'tools/toolchain.lock', 'third_party/patches/**') }}
+
+      - name: Toolchain
+        run: tools/bootstrap.sh
+
+      # The compiler of the installer is a Windows program of 32 bits. tools/mkdist.py starts it as it would in WSL, and asks wslpath for Windows paths.
+      - name: Wine
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends wine wine64 wine32:i386
+          [ -e /proc/sys/fs/binfmt_misc/winexe ] || echo ':winexe:M::MZ::/usr/bin/wine:' | sudo tee /proc/sys/fs/binfmt_misc/register
+          mkdir -p "$RUNNER_TEMP/bin"
+          printf '#!/bin/bash\n[ "$1" = -w ] && shift\nexec winepath -w "$1" 2>/dev/null\n' > "$RUNNER_TEMP/bin/wslpath"
+          chmod +x "$RUNNER_TEMP/bin/wslpath"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          wineboot -i
+          ~/.local/share/meok-toolchain/nsis/makensis.exe /VERSION
+
+      - name: Release files, built twice and compared
+        run: tools/package.sh
+
+      - name: Text of the release page
+        run: |
+          mkdir release
+          cp -r dist release/dist
+          python3 -I tools/release_notes.py --dist dist --out release/notes.md
+          cat release/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+          retention-days: 14
+
+  check:
+    name: Install and update on Windows
+    needs: [ready, package]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      VERSION: ${{ needs.ready.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: release
+          path: build/release
+
+      - name: Install, use, remove
+        run: python tests/install_check.py --dir build/release/dist
+
+      - name: Update from the last published version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --pattern 'Meok-Setup-*.exe' --pattern SHA256SUMS --repo "$GITHUB_REPOSITORY" --dir build/last
+          (cd build/last && grep 'Meok-Setup-' SHA256SUMS | sha256sum --check)
+          mkdir build/programs
+          unzip -q "build/release/dist/Meok-portable-$VERSION.zip" Meok.exe meok-cli.exe -d build/programs
+          python tests/update_check.py --setup "build/release/dist/Meok-Setup-$VERSION.exe" --old build/last/Meok-Setup-*.exe --programs build/programs
+
+  # The only job that may write. It runs no file of the repository, and only for someone who pressed the button.
+  publish:
+    name: Publish
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [ready, package, check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.create.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: release
+          path: release
+
+      - name: Create the release
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.ready.outputs.version }}
+        run: |
+          cd release/dist
+          sha256sum --check --quiet SHA256SUMS
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Meok $VERSION" --notes-file ../notes.md --latest \
+            "Meok-Setup-$VERSION.exe" "Meok-portable-$VERSION.zip" "Meok-source-$VERSION.zip" SHA256SUMS
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+  # A release that a workflow creates does not start other workflows, so the check of the published files is called here.
+  published:
+    name: Published files
+    needs: publish
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.publish.outputs.tag }}

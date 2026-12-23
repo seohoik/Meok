@@ -68,6 +68,15 @@ keeps the user's choices. It is for a test machine too.
 `tests/install_check.py --dir FOLDER` checks the files of a release: checksums, install, install over itself, uninstall, and that the user's files stay. It is for a test machine: it refuses to start where Meok is
 installed. `.github/workflows/release.yml` runs it when a release is published.
 
+## Publishing a release
+
+1. Set the version and the date in `VERSION`, give `CHANGELOG.md` the same heading, and change the other places that name the version (`python3 tools/release_notes.py --check` lists what is missing).
+2. Bring the commit to `main` and wait until the workflow "Test" has passed.
+3. On GitHub: Actions > Publish release > Run workflow.
+
+The workflow (`.github/workflows/publish.yml`) builds the files with `tools/package.sh`, installs, updates and removes them on Windows, creates the tag and the release page with the section of `CHANGELOG.md`, and
+checks the published files once more. It stops for a version that is published already, for another branch than `main`, and for a commit whose tests have not passed. Only its last step can write to the repository.
+
 ## The Windows Package Manager (winget)
 
 `python3 tools/winget.py` writes the files that offer a published release to winget, into `build/winget`. Meok itself stays offline; with these files in Microsoft's list, `winget upgrade` finds a new version when the
