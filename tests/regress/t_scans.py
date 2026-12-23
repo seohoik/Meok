@@ -221,11 +221,12 @@ def stays_small(c):
 
 
 def second_look(c):
-    """The picture is read again when the numbers beside it are gone, and may be read better then: what the check finds there is marked as well, and the file is saved. The rows hold every number twice."""
-    for n in ("010-1234-0013", "010-1234-0019"):
+    """The picture is read again when the numbers beside it are gone, and may be read better then: what the check finds there is marked as well, and the file is saved. The rows hold every number twice.
+    The third number is what one row is read as, with spaces instead of dashes: the check takes that for the number, so the place must be found and marked."""
+    for n, least in (("010-1234-0013", 2), ("010-1234-0019", 2), ("010-1234-0913", 1)):
         j = c.cli("redact", "in.pdf", "-o", n + ".pdf", "--text", n, "--ocr")
         m = j.get("marks") or {}
-        c.want(m.get("text", 0) + m.get("second_reading", 0) >= 2 and ((j.get("save") or {}).get("verify") or {}).get("passed"), "%s: %s" % (n, m))
+        c.want(m.get("text", 0) + m.get("second_reading", 0) >= least and ((j.get("save") or {}).get("verify") or {}).get("passed"), "%s: %s" % (n, m))
         c.want(len(j.get("redaction_again", [])) == bool(m.get("second_reading")), "%s: %d repeated redactions" % (n, len(j.get("redaction_again", []))))
         c.want(not c.bad and n not in c.readable(n + ".pdf").get(1, n), n + " is still readable")
 

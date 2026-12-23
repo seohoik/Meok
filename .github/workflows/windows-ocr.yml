@@ -83,36 +83,7 @@ jobs:
           }
           build/out/release/meok-cli.exe ocr --probe
 
-      - name: Rows, looked at closely
-        shell: bash
-        run: |
-          cat > look.py <<'E'
-          import sys, json, subprocess, base64
-          from pathlib import Path
-          sys.path.insert(0, "tests/regress")
-          import t_scans as T
-          T.make_pdf(Path("rows.pdf"), ["rows"])
-          def run(*a):
-              r = subprocess.run(["build/out/release/meok-cli.exe", *a], capture_output=True)
-              try: return r.returncode, json.loads(r.stdout)
-              except ValueError: return r.returncode, r.stdout[-300:].decode("utf-8", "replace") + r.stderr[-300:].decode("utf-8", "replace")
-          for e in ("all", "windows"):
-              print("OCR", e, json.dumps(run("ocr", "rows.pdf", "--force", "--words", "--engine", e)[1], ensure_ascii=False))
-          for k in range(13, 23):
-              n = "010-1234-00%d" % k
-              rc, j = run("redact", "rows.pdf", "-o", "o%d.pdf" % k, "--text", n, "--ocr", "--overwrite")
-              if rc == 0: print("PASS", n, json.dumps(j.get("marks"))); continue
-              print("FAIL", n, rc, json.dumps([(f.get("check"), f.get("severity"), f.get("where"), f.get("message")) for f in ((j.get("verification") or {}).get("findings") or [])]))
-              rc, j = run("redact", "rows.pdf", "-o", "n%d.pdf" % k, "--text", n, "--ocr", "--overwrite", "--test-no-verify")
-              print("  saved without the check", rc, json.dumps(j.get("marks")) if isinstance(j, dict) else j)
-              rc, j = run("ocr", "n%d.pdf" % k, "--force", "--words")
-              print("  read again", json.dumps(j, ensure_ascii=False) if isinstance(j, dict) else j)
-              if Path("n%d.pdf" % k).exists(): print("  FILE", k, base64.b64encode(Path("n%d.pdf" % k).read_bytes()).decode())
-          E
-          python look.py
-
       - name: What it reads
-        if: ${{ !cancelled() }}
         run: python tests/regress/t_scans.py --exe build/out/release/Meok.exe --only windows_reader
 
       - name: Scanned documents, both readers

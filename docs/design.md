@@ -35,6 +35,7 @@ Work on many files at once, such as a search in folders, is different: one bad f
   reading by itself, and what any of them finds is listed: for a redaction, a second opinion that is wrong costs a tick, and one that is left out costs a person's number.
 - `mk_pii_read.c` looks for numbers that a reading got nearly right. These rules run on text from pictures only; in typed text they would raise false alarms.
 - After a redaction the marked pictures are read again (check V10 in `mk_verify.c`), because a line is often read better when its neighbour is gone. What turns up there is marked and the file is saved once more.
+  Text that was read is searched by the rule of that check, in which spaces and dashes count for nothing (`MK_FIND_LOOSE`): a machine puts them where it sees gaps.
 - Nothing that was read is written into the document.
 - A page that was read never counts as safe. The warning about it stays, whatever the checks say. The one exception is a typed page whose pictures show nothing at all, such as a coloured band.
 

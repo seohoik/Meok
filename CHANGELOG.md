@@ -19,7 +19,7 @@ This version also corrects four faults that left private data behind on the comp
 - Pages that lie askew or on their side, white text on black, fax pages, text under a red seal, and copies and close photographs of identity cards are read too. A picture that is pasted into a typed page is named and read with the rest.
 - A number that was read with a digit too many or too few, or with a sign that is no digit, is listed with the badge "Unclear digits", so that you can look at it.
 - When the check of the saved file can still read something in a picture, "Mark all remaining" finds and marks it. The command line does that by itself, up to three times.
-- Ctrl+F also searches the scanned pages that were read.
+- Ctrl+F also searches the scanned pages that were read. A name or number that you type is found there even where the reading has a space too many or a space instead of a dash.
 - A redacted scan stays about as large as it was: a JPEG picture stays a JPEG. Until now it could grow to several times its size.
 - `meok-cli pii-scan --ocr` and `redact --ocr` use the same reader. Where Windows has its own Korean text recognition, that reads the pages as well, and what either of the two finds is listed.
 

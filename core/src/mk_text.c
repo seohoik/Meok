@@ -1668,18 +1668,31 @@ static int is_script_gap(const mk_textpage *t, int i)
     return is_word_cp(a) && is_word_cp(b) && ((a < 0x80 && b >= 0xAC00 && b <= 0xD7A3) || (b < 0x80 && a >= 0xAC00 && a <= 0xD7A3));
 }
 
-/* One match attempt at stream position i. LB is transparent; a needle space eats one or more of space, LB and GAP. joined: is_script_gap is transparent too. */
-/* MK_FIND_LOOSE: what may stand before the next character nd[j] of the needle, as the verifier reads it (vpat_at, mk_verify.c). Returns the place after it. */
-static int skip_loose(const uint32_t *hay, int nh, int i, const uint32_t *nd, int j)
+/* MK_FIND_LOOSE is the verifier's rule (vpat_make and vpat_at, mk_verify.c): the needle loses its spaces, dashes and dots, and sep[j] says that one stood before character j. Returns the new
+ * length. A picture shows why: "010-1234-0013" is read as "010 1234 0013", and what the verifier finds there must be found here as well. */
+static int drop_separators(mk_norm *nn, int m, unsigned char *sep)
 {
-    int k = i, digits = nd[j - 1] >= '0' && nd[j - 1] <= '9' && nd[j] >= '0' && nd[j] <= '9';
-    while (k < nh && k < i + 6 && hay[k] != nd[j] && (hay[k] == ' ' || hay[k] == MK_TOK_LB || hay[k] == MK_TOK_GAP || (digits && (hay[k] == '-' || hay[k] == '.')))) k++;
+    int i, k = 0, was = 0;
+    for (i = 0; i < m; i++) {
+        uint32_t c = nn->lc[i];
+        if (c == ' ' || c == '-' || c == '.') { was = 1; continue; }
+        nn->cp[k] = nn->cp[i]; nn->lc[k] = c; sep[k] = (unsigned char)(was && k > 0); was = 0; k++;
+    }
     return k;
 }
 
-static int match_at(const mk_textpage *t, const uint32_t *hay, int nh, int i, const uint32_t *nd, int m, int flags, int *end)
+/* What may stand before the next character nd[j] of such a needle. Returns the place after it. */
+static int skip_loose(const uint32_t *hay, int nh, int i, const uint32_t *nd, int j, int sep)
 {
-    const int joined = (flags & MK_SEARCH_JOINED) != 0, loose = (flags & MK_FIND_LOOSE) != 0;
+    int k = i, dash = sep || (nd[j - 1] >= '0' && nd[j - 1] <= '9' && nd[j] >= '0' && nd[j] <= '9');
+    while (k < nh && hay[k] != nd[j] && (hay[k] == ' ' || hay[k] == MK_TOK_LB || hay[k] == MK_TOK_GAP || (dash && (hay[k] == '-' || hay[k] == '.')))) k++;
+    return k;
+}
+
+/* One match attempt at stream position i. LB is transparent; a needle space eats one or more of space, LB and GAP. joined: is_script_gap is transparent too. sep: MK_FIND_LOOSE, else NULL. */
+static int match_at(const mk_textpage *t, const uint32_t *hay, int nh, int i, const uint32_t *nd, int m, int flags, const unsigned char *sep, int *end)
+{
+    const int joined = (flags & MK_SEARCH_JOINED) != 0;
     int j = 0;
     while (j < m) {
         if (nd[j] == ' ') {
@@ -1687,7 +1700,7 @@ static int match_at(const mk_textpage *t, const uint32_t *hay, int nh, int i, co
             while (i < nh && (hay[i] == ' ' || hay[i] == MK_TOK_LB || hay[i] == MK_TOK_GAP)) { i++; k++; }
             if (k == 0) return 0;
         } else {
-            if (loose && j > 0) i = skip_loose(hay, nh, i, nd, j);
+            if (sep && j > 0) i = skip_loose(hay, nh, i, nd, j, sep[j]);
             while (i < nh && (hay[i] == MK_TOK_LB || (joined && j > 0 && is_script_gap(t, i)))) i++;
             if (i >= nh || hay[i] != nd[j]) return 0;
             i++;
@@ -1702,21 +1715,27 @@ int mk_text_search(const mk_textpage *t, const char *needle, int flags, mk_span 
 {
     mk_norm nn;
     const uint32_t *hay, *nd;
+    unsigned char *sep = NULL;
     int i = 0, cnt = 0, m;
     mk_norm_init(&nn);
     if (!needle || mk_norm_utf8(&nn, needle) < 0) { mk_norm_free(&nn); return -1; }
     m = nn.n;
     while (m > 0 && nn.cp[m - 1] == ' ') m--;                          /* leading spaces never enter the stream; trim the trailing ones */
-    if (m == 0) { mk_norm_free(&nn); return 0; }
+    if (m > 0 && (flags & MK_FIND_LOOSE)) {
+        if (!(sep = (unsigned char *)malloc((size_t)m))) { mk_norm_free(&nn); return -1; }
+        m = drop_separators(&nn, m, sep);
+    }
+    if (m == 0) { free(sep); mk_norm_free(&nn); return 0; }
     hay = (flags & MK_FIND_CASE) ? t->norm : t->norm_lc;
     nd = (flags & MK_FIND_CASE) ? nn.cp : nn.lc;
     while (i < t->n_norm && cnt < max) {
         int e;
-        if (hay[i] != nd[0] || !match_at(t, hay, t->n_norm, i, nd, m, flags, &e)) { i++; continue; }
+        if (hay[i] != nd[0] || !match_at(t, hay, t->n_norm, i, nd, m, flags, sep, &e)) { i++; continue; }
         if ((flags & MK_FIND_WORD) && ((i > 0 && is_word_cp(hay[i - 1]) && is_word_cp(hay[i])) || (e < t->n_norm && is_word_cp(hay[e]) && is_word_cp(hay[e - 1])))) { i++; continue; }
         out[cnt].begin = i; out[cnt].end = e; cnt++;
         i = e;
     }
+    free(sep);
     mk_norm_free(&nn);
     return cnt;
 }
@@ -1827,16 +1846,17 @@ static int find_in_page(const mk_textpage *t, const char *needle, int flags, mk_
 
 int mk_text_find_in_page(const mk_textpage *t, const char *needle, int flags, mk_hit **hits, int *n, int *cap) { return find_in_page(t, needle, flags, hits, n, cap, *n); }
 
-/* One page, everything that can be read on it: a scan that was recognised is searched through every reading of it too. */
+/* One page, everything that can be read on it: a scan that was recognised is searched through every reading of it too. A machine puts the spaces of a scan where it sees gaps and takes a dash for a
+ * space, so what was read (here, or by whoever made the text layer of a scan) is searched by the verifier's rule: typed text that the check would find is found and marked in the first place. */
 int mk_text_find_on(mk_session *s, int page, const mk_textpage *t, const char *needle, int flags, mk_hit **hits, int *n, int *cap)
 {
     int k, base = *n, bad = 0;
     for (k = 0; k < MK_OCR_READS && !bad && t->scanned; k++) {                    /* WP-2.5: a scan that was recognised is searched through its OCR index (1.1: through every reading of it); 1.0.1: and through the text that lies under the picture */
         mk_textpage *oc = mk_ocr_cached_text(s, page, k, t, &bad);
-        bad |= oc && find_in_page(oc, needle, flags, hits, n, cap, base) < 0;
+        bad |= oc && find_in_page(oc, needle, flags | MK_FIND_LOOSE, hits, n, cap, base) < 0;
         mk_text_free(oc);
     }
-    return bad || find_in_page(t, needle, flags, hits, n, cap, base) < 0 ? -1 : 0;
+    return bad || find_in_page(t, needle, t->scanned && !t->picture ? flags | MK_FIND_LOOSE : flags, hits, n, cap, base) < 0 ? -1 : 0;
 }
 
 mk_status mk_text_find(mk_session *s, const char *needle, int flags, int from_page, mk_hit *out, int max, int *n, mk_progress *p)

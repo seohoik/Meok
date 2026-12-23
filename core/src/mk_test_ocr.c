@@ -239,7 +239,7 @@ static void test_scan_and_layer(mk_test *t)
 static void test_find_and_forget(mk_test *t)
 {
     mk_session *s = open_scan(t, NULL);
-    mk_ocr_word w[1];
+    mk_ocr_word w[1], p[5];
     mk_hit hits[4], *one = NULL;
     int n = 0;
     if (!s) return;
@@ -255,6 +255,14 @@ static void test_find_and_forget(mk_test *t)
     MK_CHECK(t, !mk_ocr_have(s, 0));
     MK_CHECK_INT(t, mk_text_find(s, "홍길동", 0, 0, hits, 4, &n, NULL), MK_OK);
     MK_CHECK_INT(t, n, 0);
+    p[0] = W("홍", 20, 30, 32, 42, 0); p[1] = W("길동", 36, 30, 60, 42, 0); p[2] = W("010", 70, 30, 90, 42, 0); p[3] = W("1234", 96, 30, 120, 42, 0); p[4] = W("0018", 126, 30, 150, 42, 0);
+    mk_ocr_test_put(s, 0, 0, NULL, p, 5);                                                /* a machine sees spaces in a name and none of the dashes of a number */
+    MK_CHECK_INT(t, mk_text_find(s, "홍길동", 0, 0, hits, 4, &n, NULL), MK_OK);
+    MK_CHECK_INT(t, n, 1);
+    mk_text_hits_free(hits, n);
+    MK_CHECK_INT(t, mk_text_find(s, "010-1234-0018", 0, 0, hits, 4, &n, NULL), MK_OK);
+    MK_CHECK_INT(t, n, 1);
+    if (n == 1) { MK_CHECK(t, hits[0].n_quads == 1 && hits[0].quads[0].ulx < 71 && hits[0].quads[0].urx > 149); mk_text_hits_free(hits, n); }
     mk_close(s);
 }
 

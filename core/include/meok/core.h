@@ -348,7 +348,7 @@ void        mk_pages_source_name(mk_session *s, int src, const char *name_utf8);
  * matches across line breaks and table-cell gaps, see mk_text.h) and fills up to max hits (mk_hit, type MK_PII_CUSTOM, rule "find",
  * page 0-based, exact quads, one per row and per cell). Flags: MK_FIND_CASE, MK_FIND_WORD, MK_FIND_DISPLAYED (as MK_TEXT_DISPLAYED),
  * MK_FIND_NO_ALT, MK_FIND_LOOSE (the verifier's rule: spaces, line breaks and cell gaps may stand between any two characters, dashes and dots
- * between two digits: "01012345678" finds 010-1234-5678). It follows the font-loader rule of WP-1.2: after reading the pages it calls mk_fonts_require() and fails with
+ * between two digits or where the needle has a separator: "01012345678" and "010-1234-5678" both find 010-1234-5678 and 010 1234 5678). It follows the font-loader rule of WP-1.2: after reading the pages it calls mk_fonts_require() and fails with
  * FONT_LOADER_UNAVAILABLE instead of reporting a count. Free the hits with mk_text_hits_free (the array stays the caller's).
  * mk_text_select (4.5) is not implemented: it belongs to the selection work package (1.14). */
 enum { MK_TEXT_DISPLAYED = 1, MK_TEXT_NO_ALT = 2 };
