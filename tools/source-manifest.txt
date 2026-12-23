@@ -26,6 +26,7 @@ tools/package.sh
 tools/scan_export.py
 tools/source-manifest.txt
 tools/toolchain.lock
+tools/winget.py
 tools/lockhold.c
 tools/fakeviewer.c
 # the MuPDF 1.28.7 source archive as it was downloaded (checked against tools/toolchain.lock): the Corresponding Source includes the library, patched at build time by third_party/patches

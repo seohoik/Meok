@@ -8,12 +8,17 @@
 ; What it writes: files under the install folder, a Start menu shortcut (and a desktop one if ticked), and keys under HKEY_CURRENT_USER only. What it does not do: no HKLM, no
 ; PATH change, no service, no scheduled task, no run-at-login, no network, and it never changes the default PDF program (it adds Meok to the "Open with" list). Everything the
 ; install section writes is removed by the uninstall section; tests/suites/t_inst.py checks that, on this script and on the installer as compiled.
+;
+; 1.0.3, for updates (winget runs `Meok-Setup-<ver>.exe /S`; tests/update_check.py checks this part on Windows):
+;   - While a program of Meok is running nothing is changed. The window asks the user to close it; a silent run ends with exit code 3. Meok is never closed from here: it may hold unsaved work.
+;   - An installation over an earlier one keeps its choices: no right-click entry comes back that the user had declined.
 Unicode true
 ManifestDPIAware true
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetDateSave off
 SetOverwrite on
+AllowSkipFiles off                 ; 1.0.3: a file that cannot be written stops the installation. A silent one went on without it and still recorded the new version
 CRCCheck on
 
 !ifndef VERSION
@@ -58,6 +63,8 @@ Var CkBackups
 Var CkSettings
 Var DelBackups
 Var DelSettings
+Var InUse
+Var Upgrade
 
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Meok"
 !define APPPATH_KEY "Software\Microsoft\Windows\CurrentVersion\App Paths\Meok.exe"
@@ -65,6 +72,7 @@ Var DelSettings
 !define PROGID_KEY "Software\Classes\Meok.Document"
 !define OPENWITH_KEY "Software\Classes\.pdf\OpenWithProgids"
 !define CONTEXT_KEY "Software\Classes\SystemFileAssociations\.pdf\shell\MeokEdit"
+!define EXIT_IN_USE 3
 
 ; ---------------------------------------------------------------------------------------------------------------------------------- pages
 Page custom OptionsShow OptionsLeave
@@ -98,6 +106,8 @@ LangString OPT_CONTEXT ${LANG_KOREAN} "오른쪽 클릭 메뉴에 $\"Meok으로 
 LangString OPT_CONTEXT ${LANG_ENGLISH} "Add $\"Meok으로 편집$\" (edit with Meok) to the right-click menu"
 LangString OPT_BRIDGE ${LANG_KOREAN} "SumatraPDF에서 Ctrl+E로 열기 설정"
 LangString OPT_BRIDGE ${LANG_ENGLISH} "Set up Ctrl+E in SumatraPDF to open Meok"
+LangString IN_USE ${LANG_KOREAN} "Meok이 실행 중입니다. 작업을 저장하고 Meok 창을 모두 닫은 다음 [다시 시도]를 누르세요.$\r$\n$\r$\n[취소]를 누르면 아무것도 바꾸지 않고 끝냅니다."
+LangString IN_USE ${LANG_ENGLISH} "Meok is running. Save your work, close every Meok window, and then choose Retry.$\r$\n$\r$\nCancel ends without changing anything."
 LangString BRIDGE_OK ${LANG_KOREAN} "SumatraPDF 설정에 Meok 항목을 넣었거나 이미 있습니다. SumatraPDF에서 Ctrl+E를 누르면 Meok이 열립니다."
 LangString BRIDGE_OK ${LANG_ENGLISH} "Meok's entry is in SumatraPDF's settings. Ctrl+E in SumatraPDF now opens Meok."
 LangString BRIDGE_FAIL ${LANG_KOREAN} "SumatraPDF의 설정 파일을 자동으로 바꾸지 못했습니다. 아무것도 바꾸지 않았습니다.$\r$\n$\r$\n직접 하려면: SumatraPDF에서 설정 > 고급 옵션을 열고, ExternalViewers 부분을 아래 내용으로 바꿔 저장하세요.$\r$\n$\r$\nExternalViewers [$\r$\n$\t[$\r$\n$\t$\tCommandLine = $\"$INSTDIR\Meok.exe$\" --from-sumatra --page %p $\"%1$\"$\r$\n$\t$\tName = Meok으로 편집(&E)$\r$\n$\t$\tFilter = *.pdf$\r$\n$\t$\tKey = Ctrl + e$\r$\n$\t]$\r$\n]"
@@ -119,10 +129,55 @@ LangString UN_BRIDGE_ASK ${LANG_ENGLISH} "SumatraPDF's settings hold the entry (
 LangString UN_BRIDGE_FAIL ${LANG_KOREAN} "SumatraPDF 설정에서 항목을 지우지 못했습니다. 아무것도 바꾸지 않았습니다. SumatraPDF의 설정 > 고급 옵션에서 ExternalViewers 안의 Meok 항목을 직접 지울 수 있습니다."
 LangString UN_BRIDGE_FAIL ${LANG_ENGLISH} "The entry could not be removed from SumatraPDF's settings. Nothing was changed. You can delete the Meok entry inside ExternalViewers yourself under Settings > Advanced Options in SumatraPDF."
 
+; Goes on when no program of Meok runs from the install folder. Windows does not let a program file be opened for writing while the program runs.
+!macro WaitUntilClosed un
+Function ${un}WaitUntilClosed
+  again:
+  StrCpy $InUse 0
+  ${If} ${FileExists} "$INSTDIR\Meok.exe"
+    ClearErrors
+    FileOpen $R2 "$INSTDIR\Meok.exe" a
+    ${If} ${Errors}
+      StrCpy $InUse 1
+    ${Else}
+      FileClose $R2
+    ${EndIf}
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\meok-cli.exe"
+    ClearErrors
+    FileOpen $R2 "$INSTDIR\meok-cli.exe" a
+    ${If} ${Errors}
+      StrCpy $InUse 1
+    ${Else}
+      FileClose $R2
+    ${EndIf}
+  ${EndIf}
+  ${If} $InUse == 1
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IN_USE)" /SD IDCANCEL IDRETRY again
+    SetErrorLevel ${EXIT_IN_USE}
+    Abort
+  ${EndIf}
+FunctionEnd
+!macroend
+!insertmacro WaitUntilClosed ""
+!insertmacro WaitUntilClosed "un."
+
 Function .onInit
   StrCpy $DoDesktop 0
   StrCpy $DoContext 1
   StrCpy $DoBridge 0
+  StrCpy $Upgrade 0
+  ReadRegStr $R1 HKCU "${UNINST_KEY}" "UninstallString"
+  ${If} $R1 != ""
+    StrCpy $Upgrade 1
+    ReadRegStr $R1 HKCU "${CONTEXT_KEY}\command" ""
+    ${If} $R1 == ""
+      StrCpy $DoContext 0
+    ${EndIf}
+    ${If} ${FileExists} "$DESKTOP\Meok.lnk"
+      StrCpy $DoDesktop 1
+    ${EndIf}
+  ${EndIf}
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/DESKTOP" $R1
@@ -175,6 +230,7 @@ FunctionEnd
 ; ---------------------------------------------------------------------------------------------------------------------------------- install
 Section "Meok" SecMain
   SetShellVarContext current
+  Call WaitUntilClosed
   SetOutPath "$INSTDIR"
   File "${STAGE}\Meok.exe"
   File "${STAGE}\meok-cli.exe"
@@ -186,13 +242,21 @@ Section "Meok" SecMain
 
   CreateShortcut "$SMPROGRAMS\Meok.lnk" "$INSTDIR\Meok.exe"
   ${If} $DoDesktop == 1
-    CreateShortcut "$DESKTOP\Meok.lnk" "$INSTDIR\Meok.exe"
+    ${IfNot} ${FileExists} "$DESKTOP\Meok.lnk"                 ; one that is there stays as the user has it
+      CreateShortcut "$DESKTOP\Meok.lnk" "$INSTDIR\Meok.exe"
+    ${EndIf}
+  ${ElseIf} $Upgrade == 1                                      ; the box was ticked, and the user took the tick away
+    Delete "$DESKTOP\Meok.lnk"
   ${EndIf}
 
   ; Add/Remove Programs
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "Meok"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "seohoik"
+  WriteRegStr HKCU "${UNINST_KEY}" "URLInfoAbout" "https://github.com/seohoik/Meok"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\Meok.exe"
   WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
   WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
@@ -214,6 +278,8 @@ Section "Meok" SecMain
   ${If} $DoContext == 1
     WriteRegStr HKCU "${CONTEXT_KEY}" "" "Meok으로 편집"
     WriteRegStr HKCU "${CONTEXT_KEY}\command" "" "$\"$INSTDIR\Meok.exe$\" $\"%1$\""
+  ${ElseIf} $Upgrade == 1
+    DeleteRegKey HKCU "${CONTEXT_KEY}"
   ${EndIf}
 
   ; Ctrl+E in SumatraPDF (design 10.3): Meok's own helper edits SumatraPDF's settings file, with a backup, and does nothing when the file is not as expected
@@ -287,6 +353,7 @@ FunctionEnd
 ; ---------------------------------------------------------------------------------------------------------------------------------- uninstall
 Section "Uninstall"
   SetShellVarContext current
+  Call un.WaitUntilClosed
 
   ; the entry that Meok put into SumatraPDF's settings, if it did (the helper checks for its own entry and its backup copy); a silent uninstall leaves SumatraPDF's file alone
   ${IfNot} ${Silent}
