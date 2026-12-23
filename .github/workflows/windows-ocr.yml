@@ -1,0 +1,91 @@
+# Scanned pages on a Windows that has its own Korean text recognition, which is then the second reader of every page. Windows takes about half an hour to install it, so this
+# runs only when the reader changes, or by hand (Actions > Windows recognition > Run workflow). The workflow "Test" checks the built-in reader on every push.
+name: Windows recognition
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - .github/workflows/windows-ocr.yml
+      - core/src/mk_ocr*
+      - core/src/mk_tess*
+      - tests/regress/t_scans.py
+      - tests/regress/data/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ocr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      # The toolchain and MuPDF change only with these files. Every download is checked against tools/toolchain.lock.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: |
+            ~/.local/share/meok-toolchain
+            ~/.cache/meok
+          key: toolchain-${{ runner.os }}-${{ hashFiles('tools/bootstrap.sh', 'tools/build_mupdf.sh', 'tools/toolchain.lock', 'third_party/patches/**') }}
+
+      - name: Toolchain
+        run: tools/bootstrap.sh
+
+      - name: MuPDF
+        run: MEOK_XCFLAGS_EXTRA="-mguard=cf" MEOK_OUT_TAG=-cfg tools/build_mupdf.sh release
+
+      - name: Meok
+        run: |
+          tools/build.sh release
+          sha256sum build/out/release/*.exe build/out/release/*.dll
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: programs
+          path: build/out/release
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Scanned pages with Windows' Korean recognition
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 80
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: programs
+          path: build/out/release
+
+      - name: Korean text recognition
+        shell: pwsh
+        timeout-minutes: 60
+        run: |
+          Set-Service wuauserv -StartupType Manual
+          Start-Service wuauserv
+          foreach ($n in 'Language.Basic~~~ko-KR~0.0.1.0', 'Language.OCR~~~ko-KR~0.0.1.0') {
+            $t = Get-Date
+            Add-WindowsCapability -Online -Name $n | Format-List
+            '{0}: {1:n0} s' -f $n, ((Get-Date) - $t).TotalSeconds
+          }
+          build/out/release/meok-cli.exe ocr --probe
+
+      - name: What it reads
+        run: python tests/regress/t_scans.py --exe build/out/release/Meok.exe --only windows_reader
+
+      - name: Scanned documents, both readers
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_scans.py --exe build/out/release/Meok.exe
