@@ -1352,10 +1352,10 @@ static const wchar_t *badge_of(const RHit *h)
 {
     if (h->flags & MK_HIT_ALLOWLISTED) return rs(R_B_ALLOW);
     if (h->flags & MK_HIT_MASKED_ALREADY) return rs(R_B_MASKED);
+    if (h->tags & MK_TAG_MISREAD) return rs(R_B_MISREAD);                    /* 1.1: read from a picture and only nearly a number: the place is right, the digits may not be */
     if (h->flags & MK_HIT_INVISIBLE_TEXT) return rs(R_B_OCR);
     if (h->tags & MK_TAG_LONG_CHAIN) return rs(R_B_LONG);
     if (h->tags & MK_TAG_ACCOUNT_MAYBE) return rs(R_B_ACCT);
-    if (h->tags & MK_TAG_MISREAD) return rs(R_B_MISREAD);                    /* 1.1: read from a picture and only nearly a number: the place is right, the digits may not be */
     if (h->tags & MK_TAG_REFERENCE) return rs(R_B_REFNO);                    /* C67 (WP-2.3b): a landline-shaped number after a reference label */
     if (h->tags & MK_TAG_INSIDE_WORD) return rs(R_B_INSIDE);
     if (h->conf != MK_CONF_HIGH && h->group != G_MAYBE) return rs(R_B_CHECK);

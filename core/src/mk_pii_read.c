@@ -129,11 +129,11 @@ static int phone(const mk_pii_stream *st, int i, int run0, int from, mk_pii_ml *
     return 1;
 }
 
-/* the day at p (six digits), whether it can exist, and whether half of it can */
+/* the day at p: six digits, the last perhaps a sign that looks like one */
 static int day_at(const mk_pii_stream *st, int p, char d[8], int *mm, int *dd)
 {
     int k;
-    for (k = 0; k < 6; k++) { if (!ISD(AT(p + k))) return 0; d[k] = (char)AT(p + k); }
+    for (k = 0; k < 6; k++) if (look(AT(p + k), &d[k]) != C_DIGIT && (k < 5 || !d[k])) return 0;
     d[6] = '\0';
     *mm = (d[2] - '0') * 10 + d[3] - '0'; *dd = (d[4] - '0') * 10 + d[5] - '0';
     return 1;
@@ -174,9 +174,11 @@ static int resident(const mk_pii_stream *st, const mk_pii_cfg *cfg, int run0, in
     lvl = ctx ? 2 : 1;
     if (ok && whole && (b.odd + b.star > 0 || b.n <= 8 || b.d[7] == '0' || (strlen(b.d) >= 7 && mk_rrn_check_ok(w, g >= 5)))) lvl = 2;
     if (ok && b.n < 7 && b.odd > 0) lvl = 2;
+    if (!ok && g <= 4) lvl = 2;                                                      /* the whole shape and nothing beside it: a digit of the date was misread */
     if (ok && mk_rrn_implausible(century, (d[0] - '0') * 10 + d[1] - '0', mm, dd, cfg->year, cfg->month, cfg->day)) lvl--;
     if ((owner & L_OTHER) && !(owner & L_CTX)) lvl--;
     if (lvl < 1) lvl = 1;
+    if (!ok && run1 - run0 == 7) i = run0;                                          /* a digit too many in the date */
     if (!(m = put(out, MK_PII_RRN, g >= 5 ? MK_RRN_SUB_FRN : MK_RRN_SUB_RRN, lvl, i, b.end, "rrn.misread", ctx ? cx.label[0] : NULL, ctx))) return 0;
     if (cfg->rrn_mask == MK_RRN_BACK6) m->mb = gp + 1; else if (cfg->rrn_mask == MK_RRN_BACK7) m->mb = gp;
     m->short_by = b.n < 7 ? 7 - b.n : 0;
@@ -196,7 +198,7 @@ int mk_pii_read_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, unsigned ty
             continue;
         }
         while (j < st->n && ISD(st->cp[j])) j++;
-        if (types & (1u << MK_PII_RRN)) n += resident(st, cfg, b, j, from, out);
+        if (types & (1u << MK_PII_RRN)) n += resident(st, cfg, b, j - b == 5 && !ISD(AT(j)) && AT(j + 1) == '-' && look(AT(j), &d[0]) == C_OTHER && d[0] ? j + 1 : j, from, out);
         if (types & (1u << MK_PII_PHONE)) for (k = b; k + 1 < j; k = k == b && j - 3 > b ? j - 3 : j) n += phone(st, k, b, from, out);     /* at the start of the run, or its last three */
     }
     return n;
