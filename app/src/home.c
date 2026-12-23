@@ -438,7 +438,7 @@ void home_locate_done(const wchar_t *np)
     frame_open_file(np);
 }
 
-int home_spawn(const char *path, int page, int priv)              /* another Meok with this file; 1: it was started (in the self-test: written down) */
+int home_spawn(const char *path, int page, int how)               /* another Meok with this file; 1: it was started (in the self-test: written down) */
 {
     wchar_t exe[520], cmd[2200], *wp = app_utf8_to_w(path);
     wchar_t flags[600] = L"";
@@ -450,7 +450,8 @@ int home_spawn(const char *path, int page, int priv)              /* another Meo
     if (GetModuleHandleW(L"meokdev.dll")) wcscat(flags, L" --ui");               /* started through the development host */
     if (rf & 2) wcscat(flags, L" --ghost"); else if (rf & 1) wcscat(flags, L" --background");
     if (hist_test_profile()) { wchar_t *pd = app_utf8_to_w(hist_profile()); _snwprintf(flags + wcslen(flags), 300, L" --test-profile-dir \"%ls\"", pd); free(pd); }
-    if (priv) wcscat(flags, L" --private");
+    if (how & SPAWN_PRIVATE) wcscat(flags, L" --private");
+    if (how & SPAWN_RECOVER) wcscat(flags, L" --recover");
     _snwprintf(cmd, 2200, L"\"%ls\"%ls --page %d \"%ls\"", exe, flags, page, wp);
     WideCharToMultiByte(CP_UTF8, 0, cmd, -1, shown, (int)sizeof shown, NULL, NULL);
     if (hm.nspawn < MAX_SPAWN) snprintf(hm.spawn[hm.nspawn++], sizeof hm.spawn[0], "%s", shown);

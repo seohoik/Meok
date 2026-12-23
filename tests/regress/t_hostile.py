@@ -21,6 +21,7 @@ from pathlib import Path
 
 TEXT = b"BT /F1 12 Tf 50 700 Td (ordinary text 010-1234-5678) Tj ET\n"
 FORM = b"/Type /XObject /Subtype /Form /BBox [0 0 595 842]"
+SLOW_DEEP = 7                                                                        # forms in forms: 1,000,000 lines of text
 FONT = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
 
 
@@ -53,10 +54,24 @@ def page(content, res=b"", cat=b"", extra=None, before=0):
     return pdf(objs)
 
 
-def nested_forms(before=0):
+def nested_forms(before=0, deep=10, extra=None):
     """Ten forms, each of which draws the next one ten times: 10,000,000,000 lines of text."""
-    e = {10 + i: (FORM + b" /Resources << /Font << /F1 5 0 R >> %s >>" % (b"/XObject << /N %d 0 R >>" % (11 + i) if i < 9 else b""), b"/N Do " * 10 if i < 9 else TEXT) for i in range(10)}
+    e = {10 + i: (FORM + b" /Resources << /Font << /F1 5 0 R >> %s >>" % (b"/XObject << /N %d 0 R >>" % (11 + i) if i < deep - 1 else b""), b"/N Do " * 10 if i < deep - 1 else TEXT) for i in range(deep)}
+    e.update(extra or {})
     return page(b"/N Do", b"/XObject << /N 10 0 R >>", extra=e, before=before)
+
+
+MARKED = b"<< /Type /Annot /Subtype /Highlight /Rect [50 696 200 712] /QuadPoints [50 712 200 712 50 696 200 696] /C [1 1 0] /P %d 0 R >>"
+
+
+def marked_forms():
+    """An ordinary page, then the forms with a highlight on them: the list of comments shows the text under it, and that means reading the page."""
+    return nested_forms(1, extra={3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /N 10 0 R >> >> /Annots [30 0 R] >>", 30: MARKED % 3})
+
+
+def slow_second():
+    """An ordinary page with a highlight, then a page that takes some seconds."""
+    return nested_forms(1, SLOW_DEEP, {900000: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 6 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [30 0 R] >>", 30: MARKED % 900000})
 
 
 def nested_masks():
@@ -68,9 +83,9 @@ def nested_masks():
     return page(b"/G gs " + TEXT, b"/ExtGState << /G 10 0 R >>", extra=e)
 
 
-def huge_path():
+def huge_path(before=0):
     """One shape with 400,000 corners: a single step for the engine, which nothing can stop."""
-    return page(b"0 0 m " + b"".join(b"%d %d l " % (i * 7919 % 595, i * 104729 % 842) for i in range(400000)) + b"f*")
+    return page(b"0 0 m " + b"".join(b"%d %d l " % (i * 7919 % 595, i * 104729 % 842) for i in range(400000)) + b"f*", before=before)
 
 
 def shared_forms(n=60):
@@ -89,7 +104,7 @@ def good(n=3):
 
 FILES = {
     "forms": nested_forms, "masks": nested_masks, "path": huge_path, "shared": shared_forms, "good": good, "other": lambda: good(2),
-    "second_page": lambda: nested_forms(before=1),
+    "second_page": lambda: nested_forms(before=1), "marked": marked_forms, "slow_second": slow_second,
     "labels": lambda: page(TEXT, cat=b"/PageLabels 10 0 R", extra={10: b"<< /Kids [11 0 R 11 0 R] >>", 11: b"<< /Kids [10 0 R 10 0 R] >>"}),
     "outline": lambda: page(TEXT, cat=b"/Outlines 10 0 R", extra={**{10 + i: b"<< /Title (x) /Parent %d 0 R /First %d 0 R /Last %d 0 R /Count 1 >>" % (9 + i if i else 10, 11 + i, 11 + i)
                                                                      for i in range(50000)}, 50010: b"<< /Title (end) /Parent 50009 0 R >>"}),
@@ -105,7 +120,21 @@ FILES = {
 }
 
 END = "dump-state end\nquit\n"
+HIGHLIGHT = "drag-pt 1 45 128 280 148\nsleep 300\ncmd CmdHighlight\nsleep 300\nwait-idle 5000\n"
 GOOD = "open good.pdf\nwait-idle 8000\nassert-pages 3\n"
+
+
+def content(path):
+    """The bytes of the file and of every packed stream in it."""
+    data = path.read_bytes() if path.exists() else b""
+    parts, at = [data], 0
+    while (at := data.find(b"stream", at)) >= 0:
+        at += 6
+        try:
+            parts.append(zlib.decompressobj().decompress(data[at:].lstrip(b"\r\n")))
+        except zlib.error:
+            pass
+    return b"\n".join(parts)
 
 
 def works(st, title="good.pdf"):
@@ -162,6 +191,34 @@ def chk_fault_save(d, st):
     return chk_save(d, st) + works(st["end"]) + ([] if st["end"]["render"]["cut_off"] == 1 else ["no error was met"]) + (["the save that failed left a file"] if (d / "lost.pdf").exists() else [])
 
 
+def chk_unsaved(d, st):
+    """A highlight, and then a save that an engine error cut off: the highlight is still unsaved, there is a recovery copy, and the next save has it."""
+    m, bad = st["mid"], chk_fault_save(d, st)
+    if not m["annot"]["dirty"]:
+        bad.append("the window says that nothing is unsaved")
+    if m["recovery"]["files"] != 1:
+        bad.append("%s recovery copies" % m["recovery"]["files"])
+    return bad + ([] if b"/Highlight" in content(d / "copy.pdf") else ["the next save has no highlight"])
+
+
+def chk_org_fault(d, st):
+    """The pages in another order, and a save that was cut off after they had been moved: the next save moves them once."""
+    o = st["mid"]["organiser"]
+    bad = [] if o["open"] and o["dirty"] else ["the page changes are gone from the screen"]
+    return chk_save(d, st) + bad + (["the save that failed left a file"] if (d / "lost.pdf").exists() else []) + ([] if st["end"]["render"]["cut_off"] == 1 else ["no error was met"])
+
+
+def chk_marked(d, st):
+    a = st["end"]["annot"]
+    rows = [r["text"] for r in a["panel"]["rows_text"]]
+    return chk_save(d, st) + ([] if len(a["items"]) == 1 and a["items"][0]["text"] == "" and rows and rows[0] else ["the list: %s" % json.dumps(a["panel"]["rows_text"])[:200]])
+
+
+def chk_in_view(d, st):
+    e = st["end"]
+    return works(e, "slow_second.pdf") + ([] if e["canvas"]["page"] == 2 else ["on page %s" % e["canvas"]["page"]]) + ([] if (d / "list.md").exists() else ["the comments were not exported"])
+
+
 def chk_unchanged(d, st):
     return works(st["end"], "bad_marks.pdf") + (["reading the bookmarks changed the document"] if st["end"]["annot"].get("dirty") else [])
 
@@ -183,6 +240,12 @@ WINDOW = {
                + GOOD + END, chk_faults),
     "fault_open": (["good", "other"], "open other.pdf\nwait-idle 8000\ndt-fault 1\nopen good.pdf\nwait-idle 8000\ndump-state mid\n" + GOOD + END, chk_fault_open),
     "fault_save": (["good"], GOOD + "dt-fault 11\nsave-as lost.pdf\nsleep 500\nwait-idle 8000\nsave-as copy.pdf\nwait-file copy.pdf 8000\nwait-idle 8000\nopen good.pdf\nwait-idle 8000\n" + END, chk_fault_save),
+    "fault_unsaved": (["good"], GOOD + HIGHLIGHT + "dt-fault 11\nsave-as lost.pdf\nsleep 500\nwait-idle 8000\nrec-tick\nrec-wait-written 8000\ndump-state mid\n"
+                      + "save-as copy.pdf\nwait-file copy.pdf 8000\nwait-idle 8000\nopen good.pdf\nwait-idle 8000\n" + END, chk_unsaved),
+    "fault_organiser": (["good"], GOOD + "org-open\nwait-idle 8000\norg-click 1\norg-cmd delete\norg-assert-dirty 1\ndt-fault 100\norg-save-as lost.pdf\nsleep 500\nwait-idle 8000\ndump-state mid\n"
+                        + "org-save-as copy.pdf\nwait-file copy.pdf 8000\nsleep 500\nwait-idle 8000\nassert-pages 2\n" + END, chk_org_fault),
+    "highlight_on_bad_page": (["marked"], "open marked.pdf\nsleep 1000\nsave-as copy.pdf\nwait-file copy.pdf 15000\nwait-idle 60000\nsleep 300\n" + END, chk_marked),
+    "page_comes_into_view": (["slow_second"], "open slow_second.pdf\nsleep 700\ngoto 2\nsleep 100\nannot-export-to list.md\ncmd CmdAnnotExport\nsleep 500\nwait-idle 60000\n" + END, chk_in_view),
     "marks_not_a_change": (["bad_marks"], "open bad_marks.pdf\nwait-idle 8000\n" + END, chk_unchanged),
 }
 

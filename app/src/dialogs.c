@@ -826,7 +826,7 @@ static int djob_run(mk_session *s, void *arg)
             if ((j->meta_mask >> k) & 1) { if (mk_set_metadata(s, keys[k], j->meta[k]) != MK_OK) res_fail_last(r, mk_last_error(s)); else changed = 1; }
         break;
     }
-    case DJ_TRIAL: case DJ_ENCRYPT: job_tool(j, r, s); break;
+    case DJ_TRIAL: case DJ_ENCRYPT: dt_job_writes(j->op == DJ_ENCRYPT); job_tool(j, r, s); break;
     case DJ_FONTS: job_fonts(s, r); break;
     case DJ_AUTH: if (mk_authenticate(s, j->pw) == MK_OK) r->ok = 1; else res_fail(r, "PASSWORD_WRONG", ""); break;          /* WP-2.9 (D4): the owner password, in the session that is open */
     case DJ_VERIFY: job_verify(j, r); break;

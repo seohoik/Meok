@@ -43,17 +43,21 @@
 #define FIND_FLAGS (MK_FIND_DISPLAYED | MK_FIND_NO_ALT)
 #define MAX_JOBS   32
 
-typedef struct { dt_job_fn fn; void *arg; int read; } Job;      /* read: 1.0.3: it changes nothing and may be stopped */
+typedef struct { dt_job_fn fn; void *arg; int read, quiet; } Job;      /* 1.0.3: read: it changes nothing and may be stopped; quiet: nobody waits for it */
 
 enum { J_OPEN = 1, J_RENDER, J_BOXES, J_TEXT, J_FIND, J_OUTLINE, J_LABELS, J_CLOSE, J_ORG, J_OTHUMB, J_USER, J_DOCINFO, J_WARM };      /* J_WARM: the list of page 1 (WP-3.3) */
 enum { WHY_YIELD = 1, WHY_LIMIT, WHY_GONE };
 #define YIELD_MS     500.0                      /* background work that has run this long makes room for what the person waits for */
 #define YIELD_PAGE_MS 2000.0                    /* the page on the screen makes room for a command (an edit, a save) */
 #define YIELDS       3                          /* ... at most this often in a row, so that it is done in the end */
+#define QUIET_MS     20000.0                    /* the same for a job that nobody waits for (the recovery copy, the text under the pointer); twice as long after each time, so that the page is drawn in the end */
+#define QUIET_MAX_MS 300000.0
 #define LIMIT_MS     10000.0                    /* background work is given up after this time */
 #define LIMIT_READ_MS 20000.0                   /* the text of one page, for the selection or a search */
+#define LIMIT_STEP_MS 5000.0                    /* one page of a job that reads several (dt_job_reads) */
 #define LEAVE_MS     2000.0                     /* a stopped job that is still in the engine after this time does not come back soon */
 #define LEAVE_EDIT_MS 15000.0                   /* the same for a job that cannot be stopped, from the moment a document waits for it */
+#define LEAVE_WRITE_MS 120000.0                 /* the same for a job that writes a file which the person asked for (one page, the list of comments) */
 #define SLOW_MS      6000.0                     /* the status bar says that the page takes long */
 #define MAX_SLOW     64
 
@@ -84,6 +88,10 @@ static struct {
     int                nwant;
     int                box_pending;
     int                run, run_read, run_list, run_page, cur_stale;      /* 1.0.3: the job that runs now (J_*, 0 none); it may be stopped; it is still building the display list of run_page; nobody wants its bitmap any more */
+    double             step_t0;                              /* 1.0.3: when a dt_job said that it reads the next page (dt_job_reads); 0: it did not */
+    double             quiet_ms;                             /* how long a page on the screen is drawn before a quiet job may interrupt it */
+    volatile LONG      writing;                              /* dt_job_writes */
+    int                org_applied;                          /* doc thread: the organiser's plan is in the document and not yet in the file */
     double             run_t0, stop_t0, wait_t0;             /* when it began, when it was asked to stop, when a document began to wait */
     int                stop_why, yields;
     dt_item            cur;                                  /* the bitmap that J_RENDER makes */
@@ -148,6 +156,8 @@ static void drop_msg(UINT msg, void *p)
 }
 
 static int same_item(const dt_item *a, const dt_item *b);
+static int g_fault;                                          /* the self-test: the next job of this kind meets an error that nothing catches */
+#define FAULT_ORG_WRITE 100                                  /* ... the organiser's save, between the plan and the file */
 
 static void post(UINT msg, void *p)
 {
@@ -260,6 +270,23 @@ static int stopped(void)                                     /* doc thread: why 
     return why ? why : WHY_GONE;
 }
 
+/* A dt_job says that it only reads from here on, and says it again before each page: it can then be stopped, and a page that takes too long is given up without the pages after it.
+ * 0: the document is on its way out and nobody wants the result. */
+int dt_job_reads(void)
+{
+    int go;
+    EnterCriticalSection(&dt.cs);
+    go = !dt.quit && !dt.has_open && !dt.has_close && dt.stop_why != WHY_GONE;
+    if (go) { dt.stop_why = 0; dt.run_read = 1; dt.step_t0 = app_ms(); mk_render_cookie_reset(dt.cookie); }
+    LeaveCriticalSection(&dt.cs);
+    if (go) mk_stop_use(dt.cookie);
+    return go;
+}
+
+/* A dt_job says that it writes a file that the person asked for. 2: a save of the document: this process does not end before the job has (the recovery copies go after the file is
+ * written, and so does the record of a redaction). 1: another file: it is waited for longer than an edit. */
+void dt_job_writes(int what) { InterlockedExchange(&dt.writing, what); }
+
 static int run_is_background(void)                           /* under cs */
 {
     return (dt.run == J_RENDER && (dt.cur.thumb || dt.cur.prio > 0)) || dt.run == J_OUTLINE || dt.run == J_LABELS || dt.run == J_OTHUMB || dt.run == J_DOCINFO;
@@ -267,6 +294,8 @@ static int run_is_background(void)                           /* under cs */
 
 static int page_is_slow(int page) { int i; for (i = 0; i < dt.nslow; i++) if (dt.slow[i] == page) return 1; return 0; }
 static void page_slow(int page) { if (dt.nslow < MAX_SLOW && !page_is_slow(page)) dt.slow[dt.nslow++] = page; }
+
+int dt_was_cut(void) { return dt.cut; }                      /* doc thread: the job is asked to report an engine error that cut it off */
 
 /* What a job says when it has no document to work on: the document was replaced, or (1.0.3) an engine error cut the job off. */
 void dt_no_doc(char *code, size_t ncode, char *msg, size_t nmsg)
@@ -385,13 +414,14 @@ static void render_failed(int page)
 
 static void again(const dt_item *it)                         /* it made room for something else and is due again, when the lists are still those of this document */
 {
-    int i;
+    int i, prio;
     EnterCriticalSection(&dt.cs);
+    prio = same_item(&dt.cur, it) ? dt.cur.prio : it->prio;  /* it may have come into view since it was started */
     if (it->doc != dt.doc_shared) ;
     else if (it->thumb) { if (dt.ntwant < MAX_THUMB) dt.twant[dt.ntwant++] = *it; }
-    else if (it->prio == 0 && !dt.cur_stale) {               /* a page on the screen: right after the command that it made room for */
+    else if (prio == 0 && !dt.cur_stale) {                   /* a page on the screen: right after the command that it made room for */
         for (i = 0; i < dt.nwant && !same_item(&dt.want[i], it); i++) ;
-        if (i == dt.nwant && dt.nwant < MAX_WANT) dt.want[dt.nwant++] = *it;
+        if (i == dt.nwant && dt.nwant < MAX_WANT) { dt.want[dt.nwant] = *it; dt.want[dt.nwant++].prio = 0; }
     }
     LeaveCriticalSection(&dt.cs);
 }
@@ -693,20 +723,21 @@ static void do_user_job(const Job *j)
     if (changed) dl_clear();
 }
 
-static void job_push(dt_job_fn fn, void *arg, int read)
+static void job_push(dt_job_fn fn, void *arg, int read, int quiet)
 {
     int ok;
     EnterCriticalSection(&dt.cs);
     ok = dt.njobs < MAX_JOBS;
-    if (ok) { dt.jobs[dt.njobs].fn = fn; dt.jobs[dt.njobs].arg = arg; dt.jobs[dt.njobs].read = read; dt.njobs++; }
+    if (ok) { dt.jobs[dt.njobs].fn = fn; dt.jobs[dt.njobs].arg = arg; dt.jobs[dt.njobs].read = read; dt.jobs[dt.njobs].quiet = quiet; dt.njobs++; }
     LeaveCriticalSection(&dt.cs);
     if (ok) { SetEvent(dt.ev); watch_on(); }
     else fn(NULL, arg);                                     /* the queue is full: the job reports the failure itself (it frees its argument) */
 }
 
-void dt_job(dt_job_fn fn, void *arg) { job_push(fn, arg, 0); }
+void dt_job(dt_job_fn fn, void *arg) { job_push(fn, arg, 0, 0); }
 /* 1.0.3: a job that reads and changes nothing in the document: it is stopped when the document goes. Its reads then fail (MK_E_CANCELLED); its answer is for a document that is gone. */
-void dt_job_read(dt_job_fn fn, void *arg) { job_push(fn, arg, 1); }
+void dt_job_read(dt_job_fn fn, void *arg) { job_push(fn, arg, 1, 0); }
+void dt_job_quiet(dt_job_fn fn, void *arg) { job_push(fn, arg, 0, 1); }      /* 1.0.3: a job that nobody waits for: a page that is being drawn does not make room for it so soon */
 
 unsigned dt_job_doc(void) { return dt.doc; }
 
@@ -797,7 +828,11 @@ static void do_org_save(const OJob *j)
             o.keep_backup = j->backup && !o.verify;
             mk_json_init(&vrep);
             wipe = rec_dt_before_save(dt.s, j->path);
+            dt_job_writes(2);
+            dt.org_applied = applied;
+            if (applied && g_fault == FAULT_ORG_WRITE) { g_fault = 0; mk_test_uncaught(dt.s); }
             st = mk_save(dt.s, j->path, &o, o.verify ? &vrep : NULL, NULL);
+            dt.org_applied = 0;
             rec_dt_after_save(wipe, st == MK_OK, j->path);
             if (o.verify) red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(dt.s) : "");
             mk_json_free(&vrep);
@@ -825,6 +860,7 @@ static void do_org_extract(const OJob *j)
         mk_status st;
         mk_save_opts_init(&o);
         o.keep_locked_copy = 0;                                  /* WP-2.4 (C27): a refused save leaves no .~mk<pid>.tmp behind */
+        dt_job_writes(1);
         st = mk_pages_extract(dt.s, j->pages, j->n, j->path, &o);
         if (st != MK_OK) split_error(mk_last_error(dt.s), r->code, sizeof r->code, r->msg, sizeof r->msg);
         r->ok = st == MK_OK;
@@ -918,7 +954,6 @@ typedef struct {                                             /* the job in hand:
     OJob     oj;
 } Run;
 
-static int g_fault;                                          /* the self-test: the next job of this kind meets an error that nothing catches */
 void dt_test_fault(int kind) { g_fault = kind; }
 
 static void run_job(void *arg)
@@ -944,6 +979,7 @@ static void run_job(void *arg)
 }
 
 static void report_user(void *arg) { Run *r = (Run *)arg; r->uj.fn(NULL, r->uj.arg); }
+static void undo_plan(void *arg) { (void)arg; mk_undo(dt.s); }
 
 /* 1.0.3: the job met an engine error that nothing caught. What it had allocated is lost. The window gets the answer it waits for, and a change that was half made is taken back. */
 static void cut_off(Run *r, unsigned posted)
@@ -951,7 +987,7 @@ static void cut_off(Run *r, unsigned posted)
     int told = dt.n_posted != posted;                        /* the job had answered before the error */
     dt.n_cut++;
     dt.cut = 1;
-    if (r->kind == J_USER || r->kind == J_ORG) { red_plan_back(); if (dt.s) { mk_after_cutoff(dt.s); dt.npages = mk_page_count(dt.s); } dl_clear(); }
+    if (r->kind == J_USER || r->kind == J_ORG) { red_plan_back(); if (dt.s) { mk_after_cutoff(dt.s); if (dt.org_applied) mk_guarded(undo_plan, NULL); dt.npages = mk_page_count(dt.s); } dt.org_applied = 0; dl_clear(); }      /* the page plan is still on the screen: it must not be applied twice */
     if (r->kind == J_OPEN || r->kind == J_CLOSE) {           /* nothing of the session can be trusted, not even to be freed */
         dt.s = NULL; dt.clone = NULL;
         memset(dt.dl, 0, sizeof dt.dl);
@@ -1046,6 +1082,7 @@ static DWORD WINAPI dt_main(LPVOID arg)
             dt.run_page = job == J_RENDER ? r.it.page : job == J_TEXT ? dt.tq[0] : 0;
             dt.run_t0 = app_ms();
             dt.stop_why = dt.cur_stale = dt.uj_back = 0;
+            dt.step_t0 = 0;
             if (job == J_RENDER) dt.cur = r.it;
             mk_render_cookie_reset(dt.cookie);
         }
@@ -1055,7 +1092,9 @@ static DWORD WINAPI dt_main(LPVOID arg)
         if (mk_guarded(run_job, &r)) { mk_stop_use(NULL); cut_off(&r, posted); }
         mk_stop_use(NULL);
         if (r.kind == J_ORG) oq_free_job(&r.oj);
+        dt_job_writes(0);
         EnterCriticalSection(&dt.cs);
+        if (dt.run == J_OPEN || (dt.run == J_RENDER && !dt.cur.thumb && dt.cur.prio == 0 && !dt.stop_why)) dt.quiet_ms = QUIET_MS;
         if (run_is_background()) { if (dt.stop_why == WHY_YIELD) dt.yields++; else dt.yields = 0; }
         dt.run = dt.run_list = 0;
         LeaveCriticalSection(&dt.cs);
@@ -1090,6 +1129,7 @@ void dt_start(HWND notify)
     InitializeCriticalSection(&dt.cs);
     dt.ev = CreateEventW(NULL, FALSE, FALSE, NULL);
     dt.cookie = mk_render_cookie_new();
+    dt.quiet_ms = QUIET_MS;
     dt.started = 1;
     dt.thread = CreateThread(NULL, 0, dt_main, NULL, 0, NULL);
 }
@@ -1107,7 +1147,7 @@ int dt_stop(int wait_ms)
     SetEvent(dt.ev);
     if (dt.thread) {
         gone = WaitForSingleObject(dt.thread, (DWORD)wait_ms);
-        while (gone == WAIT_TIMEOUT && mk_saving()) gone = WaitForSingleObject(dt.thread, 100);
+        while (gone == WAIT_TIMEOUT && (mk_saving() || dt.writing == 2)) gone = WaitForSingleObject(dt.thread, 100);
     }
     if (gone == WAIT_TIMEOUT) {
         Job left[MAX_JOBS];
@@ -1146,21 +1186,27 @@ int dt_watch(void)
     static int told_page = -1;
     static unsigned told_doc;
     double now = app_ms(), ran;
-    int i, visible = 0, waiting, stuck = 0, slow = 0;
+    int i, visible = 0, waiting, stuck = 0, slow = 0, urgent, quiet = 0;
     EnterCriticalSection(&dt.cs);
     ran = now - dt.run_t0;
     for (i = 0; i < dt.nwant; i++) if (dt.want[i].prio == 0) visible = 1;
     waiting = visible || dt.njobs > 0 || dt.noq > 0;
+    urgent = dt.noq > 0;
+    for (i = 0; i < dt.njobs; i++) if (dt.jobs[i].quiet) quiet = 1; else urgent = 1;
     if (dt.run && run_is_background()) {
         if (ran > LIMIT_MS) stop_run(WHY_LIMIT);
         else if (ran > YIELD_MS && dt.yields < YIELDS && (waiting || dt.ntq > 0 || dt.find_active)) stop_run(WHY_YIELD);
     } else if (dt.run == J_TEXT || dt.run == J_FIND) {
         if (ran > LIMIT_READ_MS) stop_run(WHY_LIMIT);
         else if (ran > YIELD_MS && (waiting || (dt.run == J_FIND && dt.ntq > 0))) stop_run(WHY_YIELD);
-    } else if ((dt.run == J_RENDER || dt.run == J_WARM) && ran > YIELD_PAGE_MS && (dt.njobs > 0 || dt.noq > 0)) stop_run(WHY_YIELD);      /* a page on the screen: an edit or a save does not wait for it for ever */
+    } else if (dt.run == J_RENDER || dt.run == J_WARM) {     /* a page on the screen: an edit or a save does not wait for it for ever */
+        if (dt.stop_why) ;
+        else if (urgent && ran > YIELD_PAGE_MS) stop_run(WHY_YIELD);
+        else if (quiet && ran > dt.quiet_ms) { stop_run(WHY_YIELD); dt.quiet_ms = dt.quiet_ms * 2 < QUIET_MAX_MS ? dt.quiet_ms * 2 : QUIET_MAX_MS; }
+    } else if (dt.run == J_USER && dt.step_t0 > 0 && now - dt.step_t0 > (waiting ? YIELD_PAGE_MS : LIMIT_STEP_MS)) stop_run(WHY_LIMIT);      /* one page of a job that reads (dt_job_reads) */
     if (dt.run && dt.has_open) {
         if (dt.run_read) stuck = dt.stop_why && now - dt.stop_t0 > LEAVE_MS;
-        else stuck = now - dt.wait_t0 > LEAVE_EDIT_MS && !mk_saving();
+        else stuck = now - dt.wait_t0 > (dt.writing ? LEAVE_WRITE_MS : LEAVE_EDIT_MS) && !mk_saving() && dt.writing != 2;
     }
     if ((dt.run == J_WARM || (dt.run == J_RENDER && !dt.cur.thumb && dt.cur.prio == 0)) && !dt.has_open && !dt.has_close && ran > SLOW_MS && (dt.run_page != told_page || dt.doc_shared != told_doc)) {
         slow = 1;
@@ -1251,7 +1297,7 @@ void dt_set_thumbs(const dt_item *items, int n, unsigned doc)
     EnterCriticalSection(&dt.cs);
     if (doc != dt.doc_shared) n = 0;
     for (i = 0; i < n && k < MAX_THUMB; i++) {
-        if (dt.run == J_RENDER && dt.cur.thumb && same_item(&dt.cur, &items[i])) { keep = 1; continue; }      /* being rendered now */
+        if (dt.run == J_RENDER && dt.cur.thumb && !dt.stop_why && same_item(&dt.cur, &items[i])) { keep = 1; continue; }      /* being rendered now */
         dt.twant[k] = items[i];
         dt.twant[k++].thumb = 1;
     }

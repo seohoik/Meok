@@ -15,6 +15,8 @@ A PDF can ask for hours of drawing in a few hundred bytes, and MuPDF ends the pr
 1. **Work can be stopped.** Everything that only reads a document runs with MuPDF's cookie. It is stopped when nobody wants the result any more (another page, another file, the window closes), when background work keeps
    something waiting that the person looks at (it is done again later), and when background work goes on for too long (it is given up). The limits are at the top of `docthread.c`. Work that changes or saves a document is
    never stopped halfway.
+   A job that changes the document and then reads it, such as the list of comments, says so with `dt_job_reads()` before each page; from there on it can be stopped, and only the page that takes too long is given up.
+   A job that nobody waits for (the recovery copy, the text under the pointer) interrupts the page on the screen only after 20 seconds, and then less and less often, so that the page is drawn in the end.
 2. **An error costs the job, not the program.** `mk_guarded()` (`core/src/mk_session.c`) catches an engine error that nothing else caught. The job reports a failure, and a change that was
    half done is taken back (`mk_after_cutoff()`).
 3. **The window can leave.** One path, one shading or one text operator is a single step for MuPDF and does not look at the cookie. When the person opens another file while such a step runs, the window hands that file

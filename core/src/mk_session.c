@@ -549,12 +549,14 @@ void mk_test_uncaught(mk_session *s) { fz_throw(s->ctx, FZ_ERROR_GENERIC, "test"
 /* 1.0.3: after mk_guarded() said that work on this session was cut off: what was half changed is taken back, as mk_run_op() does for an error that it caught */
 void mk_after_cutoff(mk_session *s)
 {
-    int k, more = 1;
+    int k, more = 1, was;
     if (!s || !s->pdf) return;
+    was = mk_is_dirty(s);
     for (k = 0; k < 64 && more; k++) {                               /* an operation inside an operation: the engine throws when there is none left */
         fz_try(s->ctx) pdf_abandon_operation(s->ctx, s->pdf);
         fz_catch(s->ctx) { fz_ignore_error(s->ctx); more = 0; }
     }
+    if (was && !mk_is_dirty(s)) mk_recovery_force_dirty(s);          /* unsaved work must not look saved */
     mk_forget_resources(s);
     s->generation++;
 }

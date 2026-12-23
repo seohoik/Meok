@@ -627,7 +627,13 @@ static void run_command(char *line)
     else if (!strcmp(t[0], "locate-pick") && n >= 2) { resolve(t[1], path, 1040); home_locate_done(path); }
     else if (!strcmp(t[0], "import-file") && n >= 2) { char *u; resolve(t[1], path, 1040); u = app_w_to_utf8(path); if (u) home_import_file(u); free(u); }
     else if (!strcmp(t[0], "hist-bulk") && n >= 3) hist_test_bulk(atoi(t[1]), t[2]);
-    else if (!strcmp(t[0], "settings-set") && n >= 3) { if (settings_set(t[1], t[2]) != 0) fail("settings_set %s failed", t[1]); bridge_sumatra_reset(); }
+    else if (!strcmp(t[0], "settings-set") && n >= 3) {                     /* a thread that reads or writes the file right now is waited for: the script goes on with the setting in place */
+        double t0 = app_ms();
+        int rc;
+        while ((rc = settings_set(t[1], t[2])) != 0 && app_ms() - t0 < 3000) Sleep(20);
+        if (rc != 0) fail("settings_set %s failed", t[1]);
+        bridge_sumatra_reset();
+    }
     else if (!strcmp(t[0], "assert-menu-has") && n >= 3) { int id = cmd_by_name(t[1]); if (!id || cmd_menu_has(id) != atoi(t[2])) fail("command %s is %s its menu, want %s", t[1], id && cmd_menu_has(id) ? "in" : "not in", atoi(t[2]) ? "in it" : "out of it"); }
     else if (!strcmp(t[0], "settings-put-async") && n >= 3) settings_put_async(t[1], t[2]);
     else if (!strcmp(t[0], "settings-try") && n >= 3) { double t0 = app_ms(); int rc = settings_set(t[1], t[2]); settings_try_note(rc, app_ms() - t0); }

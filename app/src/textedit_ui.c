@@ -76,6 +76,7 @@ static struct {
     HWND     frame, sink, box, edit, ind;
     int      mode, serial, gen;
     int      ptr_ok, ptr_page;  float ptr_x, ptr_y;                              /* the pointer, in page points */
+    unsigned slow_doc;  int slow_page;                                           /* 1.0.3: a page whose text takes too long */
     int      hv_ok, hv_page, hv_refused, hv_busy;  float hv_b[4], hv_sx, hv_sy;  double hv_t;
     int      open_seq, open_busy;  float ck_x;                                   /* the click being opened */
     int      composing, comp_len, rbusy, mbusy, mdirty, ind_state, ind_above;
@@ -133,7 +134,8 @@ static int job_run(mk_session *s, void *arg)
     double t0 = app_ms();
     if (!r) { job_free(j); return 0; }
     r->doc = j->doc; r->op = j->op; r->seq = j->seq; r->page = j->page;
-    if (!s || j->doc != dt_job_doc()) { snprintf(r->code, sizeof r->code, "NO_DOCUMENT"); snprintf(r->msg, sizeof r->msg, "the document is not open"); goto post; }
+    if (!s || j->doc != dt_job_doc()) { snprintf(r->code, sizeof r->code, "NO_DOCUMENT"); snprintf(r->msg, sizeof r->msg, "the document is not open"); if (dt_was_cut()) dt_no_doc(r->code, sizeof r->code, r->msg, sizeof r->msg); goto post; }
+    if (j->op != TJ_REPLACE && !dt_job_reads()) { dt_no_doc(r->code, sizeof r->code, r->msg, sizeof r->msg); goto post; }      /* 1.0.3: the text of a page can take for ever */
     switch (j->op) {
     case TJ_HOVER: case TJ_OPEN: {
         mk_run cr;
@@ -189,7 +191,7 @@ static TJob *new_job(int op, int seq, int page)
     return j;
 }
 
-static void submit(TJob *j) { if (!j) return; j->doc = frame_doc(); dt_job(job_run, j); }
+static void submit(TJob *j) { if (!j) return; j->doc = frame_doc(); if (j->op == TJ_HOVER) dt_job_quiet(job_run, j); else dt_job(job_run, j); }
 
 /* ------------------------------------------------------------------ the indicator, the notices */
 
@@ -682,11 +684,12 @@ static void on_result(TRes *r)
     switch (r->op) {
     case TJ_HOVER:
         te.hv_busy = 0;
+        if (!strcmp(r->code, "CANCELLED")) { te.slow_doc = r->doc; te.slow_page = r->page; break; }      /* 1.0.3: the page takes too long to read: the pointer does not ask again */
         if (r->seq == te.gen && te.mode && !te.box && r->ok && r->page == te.ptr_page && te.ptr_ok && inside((float[4]){r->run.box.x0, r->run.box.y0, r->run.box.x1, r->run.box.y1}, te.ptr_x, te.ptr_y)) {
             te.hv_ok = 1; te.hv_page = r->page; te.hv_refused = r->run.invisible || r->run.vertical;
             te.hv_b[0] = r->run.box.x0; te.hv_b[1] = r->run.box.y0; te.hv_b[2] = r->run.box.x1; te.hv_b[3] = r->run.box.y1;
             canvas_invalidate();
-        } else if (te.mode && !te.box && te.ptr_ok && (fabsf(te.ptr_x - te.hv_sx) > 2 || fabsf(te.ptr_y - te.hv_sy) > 2)) {      /* the pointer has moved on: ask where it is now */
+        } else if (te.mode && !te.box && te.ptr_ok && !(te.slow_doc == r->doc && te.slow_page == te.ptr_page) && (fabsf(te.ptr_x - te.hv_sx) > 2 || fabsf(te.ptr_y - te.hv_sy) > 2)) {      /* the pointer has moved on: ask where it is now */
             TJob *j = new_job(TJ_HOVER, te.gen, te.ptr_page);
             if (j) { j->x = te.hv_sx = te.ptr_x; j->y = te.hv_sy = te.ptr_y; te.hv_busy = 1; te.hv_t = app_ms(); te.n_hover++; submit(j); }
         }
@@ -694,6 +697,7 @@ static void on_result(TRes *r)
     case TJ_OPEN:
         te.open_busy = 0;
         if (r->seq != te.open_seq || !te.mode) break;
+        if (!strcmp(r->code, "CANCELLED")) { frame_notice(ui_w(US_PAGE_SLOW)); break; }
         if (!r->ok) { if (strcmp(r->code, "NO_TEXT")) refusal(r, 0); break; }            /* a click on nothing is not a refusal */
         run_free(&te.run);
         te.run = r->run; memset(&r->run, 0, sizeof r->run);
@@ -823,7 +827,7 @@ int te_mouse(UINT msg, WPARAM wp, LPARAM lp)
         if (!in) { if (te.hv_ok) { te.hv_ok = 0; canvas_invalidate(); } return 1; }
         if (te.hv_ok && te.hv_page == pg && inside(te.hv_b, xp, yp)) return 1;
         if (te.hv_ok) { te.hv_ok = 0; canvas_invalidate(); }
-        if (!te.hv_busy && app_ms() - te.hv_t >= 60.0) {
+        if (!te.hv_busy && app_ms() - te.hv_t >= 60.0 && !(te.slow_doc == frame_doc() && te.slow_page == pg)) {
             TJob *j = new_job(TJ_HOVER, te.gen, pg);
             if (j) { j->x = te.hv_sx = xp; j->y = te.hv_sy = yp; te.hv_busy = 1; te.hv_t = app_ms(); te.n_hover++; submit(j); }
         }

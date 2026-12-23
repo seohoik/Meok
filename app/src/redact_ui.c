@@ -244,6 +244,7 @@ static int snap_job(mk_session *s, void *arg)
     int n = 0;
     if (!m) { free(a); return 0; }
     m->kind = RM_SNAP; m->doc = a->doc; m->id = a->id;
+    if (s && !dt_job_reads()) s = NULL;                               /* 1.0.3: a page that takes for ever: the mark stays as it was drawn */
     if (s && a->doc == dt_job_doc() && mk_redact_snap(s, a->page, a->r, out, 256, &n) == MK_OK && n > 1) {
         m->q = (mk_quad *)malloc((size_t)(n - 1) * sizeof(mk_quad));
         if (m->q) { memcpy(m->q, out + 1, (size_t)(n - 1) * sizeof(mk_quad)); m->nq = n - 1; }

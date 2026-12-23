@@ -18,6 +18,8 @@ import tempfile
 import zlib
 from pathlib import Path
 
+import t_hostile
+
 NUMBER = b"900101-1234568"                                                           # made up
 KILLED = 137
 
@@ -165,6 +167,12 @@ def chk_org_failed(d, st):
     return [] if e["open"] and e["dirty"] else ["the save failed, and the page changes went with the organiser"]
 
 
+def chk_handed_recover(d, st):
+    """The question about the recovery copy is answered while the engine is lost in a page: the Meok that takes over is told to open the copy."""
+    cl = st["end"]["home"]["spawn_command_lines"]
+    return [] if len(cl) == 1 and "--recover" in cl[0] and "stuck.pdf" in cl[0] else ["started: %r" % cl]
+
+
 def chk_dirty(d, st):
     return [] if st["end"]["annot"]["dirty"] else ["the window says that nothing is unsaved: the new title goes without a question"]
 
@@ -193,6 +201,7 @@ CASES = {
     "later_then_redact": ([CRASHED, LATER + MARK + "cmd CmdRedactApply\nsleep 300\nred-confirm-set overwrite 1\nred-confirm ok\nsleep 1500\nwait-idle 10000\nsleep 500\nquit\n"], chk_wiped),
     "dialog_closed_working": ([OPEN + TITLE + "dlg-click cancel\nsleep 1800\nwait-idle 10000\nsleep 300\n" + END], chk_dirty),
     "session_ends_dialog": ([OPEN + TITLE + "rec-session query\nassert-rec end_answer 1\n" + KILL, OFFER + "dlg-click ok\nsleep 500\nwait-idle 10000\nsleep 300\n" + END], chk_dirty),
+    "recover_handed_over": ([(OPEN + edit("CmdHighlight") + SNAP + KILL).replace("in.pdf", "stuck.pdf"), OPEN.replace("in.pdf", "stuck.pdf") + "rec-wait-offer 10000\ngoto 12\nsleep 1500\ndlg-click ok\nsleep 4500\n" + END], chk_handed_recover),
     "session_ends": ([OPEN + edit("CmdHighlight") + "cmd CmdNote\nclick-pt 1 200 200\nsleep 200\ntype \"typed just now\"\nrec-session query\nassert-rec end_answer 1\nrec-session end\n" + KILL,
                       RECOVER + "save-as rec.pdf\nwait-file rec.pdf 20000\nwait-idle 10000\n" + END], chk_session),
     "session_ends_updater": ([OPEN + edit("CmdHighlight") + "cmd CmdNote\nclick-pt 1 200 200\nsleep 200\ntype \"typed just now\"\nrec-session query\nrec-session end closeapp\n",
@@ -212,6 +221,8 @@ def run_case(name, exe, runner, work: Path):
     make_pdf(d / "in.pdf")
     make_pdf(d / "other.pdf", 1, b"no number")
     shutil.copyfile(d / "in.pdf", d / "in.before")
+    if any("stuck.pdf" in s for s in scripts):
+        (d / "stuck.pdf").write_bytes(t_hostile.huge_path(11))
     for i, script in enumerate(scripts):
         out = "out%d" % i
         (d / "script.txt").write_text(script, encoding="utf-8")

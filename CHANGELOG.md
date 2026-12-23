@@ -21,7 +21,7 @@ This version corrects four faults that left private data behind on the computer 
 ### Damaged and hostile files
 
 - A page that takes very long to draw no longer blocks the window. Other pages, commands and saving go on, the status bar says that the page is slow, and the window can be closed or another file opened after two seconds at most, or fifteen while a change is still being made.
-- The same holds for bookmarks, page labels, thumbnails, fonts and forms that are built to take for ever. A search says how many pages it could not read.
+- The same holds for bookmarks, page labels, thumbnails, fonts and forms that are built to take for ever. A search says how many pages it could not read, and the list of comments says when it could not read the text under a mark.
 - An error inside the PDF engine that used to end the program now ends only the step that met it.
 - Files with a very large shared list of resources are read much faster, and damaged bookmarks no longer make a file count as changed just by opening it.
 

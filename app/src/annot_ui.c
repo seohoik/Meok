@@ -43,6 +43,7 @@ typedef struct {
     int      list_page;                   /* -2 no list, -1 `items` is the whole list, else the items of that page (0-based) */
     int      n;
     AItem   *items;
+    int      known;                       /* 1.0.3: the job had a session: the next four and the list say what is in the document */
     int      dirty, can_undo, can_redo, expect;
     char     undo_title[48], done_title[48];
     int      sel_page, sel_id, sel_kind;  /* an annotation just made: select it (page 1-based) */
@@ -127,20 +128,23 @@ static void items_free(AItem *it, int n) { int i; for (i = 0; i < n; i++) item_f
 static const char *js(const mk_jv *o, const char *k) { const mk_jv *v = mk_jv_get(o, k); const char *s = v ? mk_jv_str(v) : NULL; return s ? s : ""; }
 static double jn(const mk_jv *o, const char *k) { const mk_jv *v = mk_jv_get(o, k); return v ? mk_jv_num(v) : 0; }
 
-/* The core's JSON (design 4.5, mk_annot_list) as an array of AItem; *n = -1 when the core could not list. */
-static AItem *list_items(mk_session *s, int page0, int *n)
+/* The core's JSON (design 4.5, mk_annot_list) of one page, added to an array of AItem; 0 when the core could not list. */
+static int list_page_items(mk_session *s, int page0, AItem **list, int *n)
 {
     mk_json_out j;
     mk_jv *root;
-    AItem *it = NULL;
+    AItem *it, *more;
     size_t i, cnt;
     char err[80];
-    *n = -1;
     mk_json_init(&j);
-    if (mk_annot_list(s, page0, &j) != MK_OK || !(root = mk_json_parse(mk_json_cstr(&j), strlen(mk_json_cstr(&j)), err, sizeof err))) { mk_json_free(&j); return NULL; }
+    if (mk_annot_list(s, page0, &j) != MK_OK || !(root = mk_json_parse(mk_json_cstr(&j), strlen(mk_json_cstr(&j)), err, sizeof err))) { mk_json_free(&j); return 0; }
     cnt = mk_jv_size(root);
-    it = (AItem *)calloc(cnt ? cnt : 1, sizeof *it);
-    if (!it) { mk_jv_free(root); mk_json_free(&j); return NULL; }
+    if (!cnt) { mk_jv_free(root); mk_json_free(&j); return 1; }
+    more = (AItem *)realloc(*list, ((size_t)*n + cnt) * sizeof *more);
+    if (!more) { mk_jv_free(root); mk_json_free(&j); return 0; }
+    *list = more;
+    it = more + *n;
+    memset(it, 0, cnt * sizeof *it);
     for (i = 0; i < cnt; i++) {
         const mk_jv *o = mk_jv_at(root, i), *rc = mk_jv_get(o, "rect"), *qs = mk_jv_get(o, "quads");
         AItem *a = &it[i];
@@ -162,12 +166,27 @@ static AItem *list_items(mk_session *s, int page0, int *n)
             const char *c = a->text && a->text[0] ? a->text : a->contents;
             snprintf(buf, sizeof buf, "%s", c ? c : "");
             for (k = 0; buf[k]; k++) if (buf[k] == '\n' || buf[k] == '\r' || buf[k] == '\t') buf[k] = ' ';
-            a->line = app_utf8_to_w(buf);
+            if (!buf[0] && mk_jv_get(o, "text_unread")) a->line = _wcsdup(ui_w(US_AN_TEXT_UNREAD)); else a->line = app_utf8_to_w(buf);
         }
     }
-    *n = (int)cnt;
+    *n += (int)cnt;
     mk_jv_free(root);
     mk_json_free(&j);
+    return 1;
+}
+
+/* The annotations of one page or (page0 = -1) of all; *n = -1 when they could not be listed or nobody wants the list any more. The text under a highlight means reading the page: a page that
+ * takes too long is given up (dt_job_reads) and its rows say so, and after the third such page no more text is read. */
+static AItem *list_items(mk_session *s, int page0, int *n)
+{
+    AItem *it = NULL;
+    int p = page0 < 0 ? 0 : page0, last = page0 < 0 ? mk_page_count(s) - 1 : page0, gave_up = 0, ok = 1;
+    *n = 0;
+    for (; ok && p <= last; p++) {
+        ok = (gave_up >= 3 || dt_job_reads()) && list_page_items(s, p, &it, n);
+        if (gave_up < 3 && mk_stopped()) gave_up++;
+    }
+    if (!ok) { items_free(it, *n); it = NULL; *n = -1; }
     return it;
 }
 
@@ -189,6 +208,7 @@ static int job_run(mk_session *s, void *arg)
     if (!s || j->doc != dt_job_doc()) {
         snprintf(r->code, sizeof r->code, "NO_DOCUMENT");
         snprintf(r->msg, sizeof r->msg, "the document is not open");
+        if (dt_was_cut()) dt_no_doc(r->code, sizeof r->code, r->msg, sizeof r->msg);
         goto post;
     }
     mk_annot_set_default_author(j->author);
@@ -216,15 +236,18 @@ static int job_run(mk_session *s, void *arg)
         o.keep_backup = j->backup && !o.verify;                     /* WP-4.8 (C152 / R16): never write an unredacted backup during a redaction save */
         mk_json_init(&vrep);
         dt_release_for_save(s);                                     /* WP-3.5 (C46): the display lists and MuPDF's store go before the save; the window keeps the bitmaps it shows */
+        dt_job_writes(2);
         wipe = rec_dt_before_save(s, j->path);
         st = mk_save(s, j->path, &o, &vrep, NULL);                  /* the session reloads from the saved bytes: ids are new */
         rec_dt_after_save(wipe, st == MK_OK, j->path);
         red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(s) : "");
         mk_json_free(&vrep);
+        rec_dt_after_job(s);                                        /* 1.0.3: before the list is read, which may take long */
+        dt_job_writes(0);
         whole = 1;
         break;
     }
-    case AJ_EXPORT: st = mk_annot_export(s, j->path, j->fmt); break;
+    case AJ_EXPORT: dt_job_writes(1); st = mk_annot_export(s, j->path, j->fmt); break;
     case AJ_SYNC: whole = 1; break;                                 /* WP-1.20: a job of dialogs.c changed the document: read the state and the list again */
     default: break;
     }
@@ -243,6 +266,7 @@ static int job_run(mk_session *s, void *arg)
     }
     if (j->op == AJ_EXPORT || j->op == AJ_SAVE) snprintf(r->path, sizeof r->path, "%s", j->path ? j->path : "");
     if (j->op != AJ_EXPORT) {
+        r->known = 1;
         r->dirty = mk_is_dirty(s); r->can_undo = mk_can_undo(s); r->can_redo = mk_can_redo(s);
         title = mk_undo_title(s);
         snprintf(r->undo_title, sizeof r->undo_title, "%s", title && r->can_undo ? title : "");
@@ -374,6 +398,12 @@ void annot_on_result(void *p)
     }
     ua.njob++; if (r->ms > ua.job_ms[r->op & 15]) ua.job_ms[r->op & 15] = r->ms;       /* the longest job of each kind (the doc thread never stalls the UI; the figure says what a render waits) */
     if (r->op == AJ_LIST) ua.list_ms_open = r->list_ms;
+    if (!r->known) {                                                /* 1.0.3: the job could not say: what was unsaved is unsaved. After an engine error the state and the list are read again */
+        if (r->op != AJ_LIST && r->op != AJ_SYNC) annot_sync(-1, -1, 0);
+        items_free(r->items, r->n);
+        free(r);
+        return;
+    }
     ua.dirty = r->dirty; ua.can_undo = r->can_undo; ua.can_redo = r->can_redo;
     /* WP-1.20: a dialog changed the document and the journal says nothing is unsaved: the journal of a session stops counting after an operation that was abandoned (finding in the
      * build note), so the change would not be saved and closing would not ask. The window then goes by what it did itself until the next save or open. */

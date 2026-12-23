@@ -72,6 +72,7 @@ static rec_state *rec_get(mk_session *s)
 }
 
 int mk_recovery_forced_dirty(mk_session *s) { return s && s->rec && ((rec_state *)s->rec)->forced; }
+void mk_recovery_force_dirty(mk_session *s) { rec_state *r = s ? rec_get(s) : NULL; if (r) r->forced = 1; }
 
 /* ---------------------------------------------------------------- small helpers */
 

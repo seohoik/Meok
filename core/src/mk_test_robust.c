@@ -152,6 +152,36 @@ static void t_guard(mk_test *t)
     drop(f, s);
 }
 
+static void op_box(fz_context *ctx, mk_session *s, void *arg)
+{
+    pdf_dict_put_rect(ctx, pdf_lookup_page_obj(ctx, s->pdf, 0), PDF_NAME(MediaBox), fz_make_rect(0, 0, 300, 300));
+    if (arg) fz_throw(ctx, FZ_ERROR_GENERIC, "test");
+}
+
+/* A change that nobody has saved stays unsaved, and can be undone, whatever happens to the work after it. */
+static void t_unsaved(mk_test *t)
+{
+    int how;
+    for (how = 0; how < 3; how++) {
+        file *f = plain();
+        mk_session *s = f ? finish(t, f) : NULL;
+        mk_rect r;
+        if (!s) { drop(f, s); return; }
+        MK_CHECK_INT(t, mk_is_dirty(s), 0);
+        MK_CHECK_INT(t, mk_run_op(s, "one", op_box, NULL), MK_OK);
+        MK_CHECK_INT(t, mk_is_dirty(s), 1);
+        if (how == 0) MK_CHECK(t, mk_run_op(s, "two", op_box, s) != MK_OK);                          /* a change that fails */
+        else { MK_CHECK_INT(t, mk_guarded(how == 1 ? half_change : throws, s), 1); mk_after_cutoff(s); }      /* one that is cut off; an error outside of any change */
+        MK_CHECK_INT(t, mk_is_dirty(s), 1);
+        MK_CHECK_INT(t, mk_can_undo(s), 1);
+        MK_CHECK_INT(t, mk_undo(s), MK_OK);
+        MK_CHECK_INT(t, mk_page_box(s, 0, &r), MK_OK);
+        MK_CHECK(t, r.x1 - r.x0 == 200 && r.y1 - r.y0 == 100);
+        MK_CHECK_INT(t, mk_is_dirty(s), 0);
+        drop(f, s);
+    }
+}
+
 /* ------------------------------------------------------------------ a read that is stopped */
 
 static void t_stop(mk_test *t)
@@ -338,6 +368,7 @@ static void t_reswalk(mk_test *t)
 
 const mk_test_case mk_tests_robust[] = {
     { "robust.guard", t_guard },
+    { "robust.unsaved", t_unsaved },
     { "robust.stop", t_stop },
     { "robust.labels", t_labels },
     { "robust.outline", t_outline },

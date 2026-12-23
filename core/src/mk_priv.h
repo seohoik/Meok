@@ -90,6 +90,7 @@ mk_status mk_open_owned_stamped(unsigned char *bytes, size_t len, const char *pa
 /* WP-2.8 (mk_recover.c): 1 when the session was opened from a recovery file and not saved since: it is unsaved although its journal is empty (MuPDF 1.28.7 cannot read a
  * journal back, decision 0012, so the undo history of a recovered document starts at the recovery). */
 int mk_recovery_forced_dirty(mk_session *s);
+void mk_recovery_force_dirty(mk_session *s);       /* 1.0.3: the journal cannot be trusted to say so any more */
 
 /* 1.0.1: the objects a walk has met, by number (mk_objset.c). A file can chain its bookmarks in a circle or hang one branch under several entries; a walk that asks here first
  * meets every object once, whatever the links say. mk_objset_new_obj: 1 the first time (and for a direct object, which cannot be part of a circle), 0 when it was met before.

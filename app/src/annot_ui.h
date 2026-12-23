@@ -82,6 +82,10 @@ void        st_resolve(const char *name, wchar_t *dst, size_t n);   /* selftest_
  * document changed (the display lists are dropped). The job checks dt_job_doc() against its own serial before it touches the session. */
 typedef int (*dt_job_fn)(mk_session *s, void *arg);
 void        dt_job(dt_job_fn fn, void *arg);
+void        dt_job_quiet(dt_job_fn fn, void *arg);            /* 1.0.3: a job that nobody waits for (the recovery copy, the text under the pointer) */
+int         dt_job_reads(void);                               /* in a dt_job: from here on it only reads and may be stopped; said again before each page. 0: the document goes */
+void        dt_job_writes(int what);                          /* in a dt_job: 2 it saves the document, 1 it writes another file, 0 it is done with that */
+int         dt_was_cut(void);                                 /* in a dt_job called without a session: an engine error cut it off */
 void        dt_job_read(dt_job_fn fn, void *arg);             /* 1.0.3: a job that changes nothing in the document: it is stopped when the document goes */
 void        dt_no_doc(char *code, size_t ncode, char *msg, size_t nmsg);      /* what a job says when it gets no session: the document changed, or an engine error cut it off */
 unsigned    dt_job_doc(void);

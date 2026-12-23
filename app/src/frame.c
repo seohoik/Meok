@@ -58,6 +58,7 @@ static struct {
     int      handed;                       /* 1.0.3: the file that was to be opened went to another Meok, and this one ends */
     int      private_doc, start_private, from_sumatra, is_reload, restore_wait, prev_count, hv_dirty, hv_page, hist_started;
     int      ending;                        /* 1.0.1: the session ends (WM_ENDSESSION): what the next start needs stays on the disk */
+    int      recovering, hand_tried;        /* 1.0.3: the document that is being opened comes from its recovery file; its hand-over to a new Meok was tried */
     int      recover_next, keep_rec_once;   /* WP-2.8: the next open is from the recovery file of the document; the next open keeps the recovery file */
     char     rec_fail_code[48], rec_fail_msg[260];   /* WP-2.8: a recovery that failed: told after the file has been opened as it is on disk */
     char     hv_zoom[16];
@@ -844,7 +845,8 @@ void frame_open_file_ex(const wchar_t *path, int page, int priv)
     _snwprintf(fr.path, 1040, L"%ls", path);
     _snwprintf(fr.left, 512, L"%ls", ui_w(US_OPENING));
     fr.repaired = 0;
-    fr.handed = 0;
+    fr.handed = fr.hand_tried = 0;
+    fr.recovering = fr.recover_next;
     fr.info_ok = fr.info_asked = fr.safety_told = fr.safety_off = 0;
     fr.denied = fr.owner = 0;
     memset(&fr.info, 0, sizeof fr.info);
@@ -1207,11 +1209,12 @@ static void hand_over(void)
 {
     char *u;
     int page = fr.page0 > 0 ? fr.page0 : 0;
-    if (fr.handed || !fr.path[0]) return;
-    fr.handed = 1;
+    if (fr.handed || fr.hand_tried || !fr.path[0]) return;
+    fr.hand_tried = 1;
     u = app_w_to_utf8(fr.path);
     inst_release();                                              /* the new window is the one that has the file open */
-    if (!u || !home_spawn(u, page, fr.private_doc)) { inst_acquire(fr.path, page); free(u); return; }      /* it could not be started: this window goes on waiting */
+    if (!u || !home_spawn(u, page, (fr.private_doc ? SPAWN_PRIVATE : 0) | (fr.recovering ? SPAWN_RECOVER : 0))) { inst_acquire(fr.path, page); free(u); return; }      /* it could not be started: this window goes on waiting */
+    fr.handed = 1;
     free(u);
     if (!st_active()) DestroyWindow(fr.hwnd);
 }
@@ -1656,6 +1659,7 @@ int mk_app_main_utf8(int argc, char **argv)
         else if (!strcmp(a, "--test-hist-debounce-ms") && i + 1 < argc) debounce = atoi(argv[++i]);
         else if (!strcmp(a, "--test-recovery-ms") && i + 1 < argc) rec_ms = atoi(argv[++i]);              /* WP-2.8: the snapshot interval (default 60 000 ms) */
         else if (!strcmp(a, "--test-recovery-crash") && i + 1 < argc) sscanf(argv[++i], "%d:%d", &rec_crash, &rec_skip);        /* WP-2.8: STAGE[:N] kill the process in the middle of a snapshot write (1 temp file part written, 2 not yet renamed), after N writes went through */
+        else if (!strcmp(a, "--recover")) fr.recover_next = 1;                    /* 1.0.3: from its recovery file: the person had said so in the window that hands the file over */
         else if (!strcmp(a, "--private")) fr.start_private = 1;                    /* open without history (the command-line form of Ctrl+Shift+O) */
         else if (!strcmp(a, "--from-sumatra")) fr.from_sumatra = 1;               /* started by SumatraPDF's external-viewer entry (design 10.3): `--page N` is where it was */
         else if (!strcmp(a, "--background")) fr.background = 1;                   /* never activate, never on the task bar (bench runs) */
@@ -1707,7 +1711,8 @@ int mk_app_main_utf8(int argc, char **argv)
         if (fwd) return 0;
     }
     frame_mark("instance_check");
-    if (file) {                                               /* WP-3.3 (B4): the file is read and parsed, and the list of its first page made, while the window is being made; the answers wait for it */
+    if (!file) fr.recover_next = 0;
+    if (file && !fr.recover_next) {                           /* WP-3.3 (B4): the file is read and parsed, and the list of its first page made, while the window is being made; the answers wait for it */
         fr.early_serial = fr.serial + 1;
         snprintf(fr.early_path, sizeof fr.early_path, "%s", file);
         dt_start(NULL);

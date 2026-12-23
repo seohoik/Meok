@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OWNER, NAME = "seohoik", "Meok"
 ID = OWNER + "." + NAME
 REPO = "https://github.com/%s/%s" % (OWNER, NAME)
-SCHEMA = "1.12.0"
+SCHEMA = "1.10.0"
 IN_USE = 3                                                                                  # EXIT_IN_USE of installer/meok.nsi
 
 TEXTS = {

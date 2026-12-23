@@ -223,7 +223,7 @@ static void submit(dt_job_fn fn, RJob *j)
 {
     if (!j) return;
     InterlockedIncrement(&g_jobs);
-    dt_job(fn, j);
+    if (fn == snap_job) dt_job_quiet(fn, j); else dt_job(fn, j);
 }
 
 /* ------------------------------------------------------------------ UI thread */

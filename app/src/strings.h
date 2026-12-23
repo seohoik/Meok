@@ -208,6 +208,7 @@ enum {
     US_REC_DISCARDED,
     US_DOC_BUSY,                  /* 1.0.1: a redaction or the organiser's save is under way */
     US_PAGE_SLOW,                 /* 1.0.3: the page that is on the screen has been in the making for some seconds */
+    US_AN_TEXT_UNREAD,            /* 1.0.3: a row of the annotation list: the text under the mark could not be read */
     US_FIND_UNREAD,               /* 1.0.3: %d pages could not be read */
     US_END_REASON,                /* 1.0.1: why Windows is asked to wait with the shutdown */
     /* WP-2.7: what the status bar says about the document */

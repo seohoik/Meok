@@ -125,7 +125,8 @@ void        home_import_default(void);                                     /* th
 void        home_import_file(const char *file_utf8);
 void        home_on_exist(void);
 int         home_button_point(int which, int *x, int *y);                  /* 0 open, 1 import, 2 clear: self-test */
-int         home_spawn(const char *path, int page, int priv);              /* another Meok with this file */
+enum { SPAWN_PRIVATE = 1, SPAWN_RECOVER = 2 };
+int         home_spawn(const char *path, int page, int how);               /* another Meok with this file */
 void        home_reopen_unclosed(void);
 
 /* ------------------------------------------------------------------ frame.c additions (WP-1.15) */

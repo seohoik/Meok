@@ -196,6 +196,7 @@
     [US_REC_DISCARDED] = L"The recovery copy was deleted.",
     [US_DOC_BUSY] = L"Not now. Try again when the redaction or the save has finished.",
     [US_PAGE_SLOW] = L"This page takes long to draw. You can wait, or open another file.",
+    [US_AN_TEXT_UNREAD] = L"(the marked text could not be read)",
     [US_FIND_UNREAD] = L"Pages that could not be read and were not searched: %d.",
     [US_END_REASON] = L"There is unsaved work.",
     [US_DOC_SIGNED] = L"This document is digitally signed. Editing or saving it will invalidate the signature.",

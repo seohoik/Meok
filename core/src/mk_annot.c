@@ -610,6 +610,7 @@ typedef struct {
     int page, id, nq, has_color, has_ap;
     char type[24], *name, *author, *date, *contents, *text, *font;
     fz_rect rect; fz_quad *q; float color[3], opacity;
+    int unread;                                              /* 1.0.3: the text of the page could not be read: `text` is not known */
 } arow;
 
 static void rows_free(arow *r, int n)
@@ -662,6 +663,7 @@ static mk_status collect_page(mk_session *s, int page, arow **rows, int *n, int 
     mk_textpage *tp = NULL;
     mk_status st = MK_OK;
     pdf_annot *an;
+    int unread = 0;
     fz_var(pg);
     fz_try(ctx) {
         pg = pdf_load_page(ctx, s->pdf, page);
@@ -689,8 +691,8 @@ static mk_status collect_page(mk_session *s, int page, arow **rows, int *n, int 
                 r->q = (fz_quad *)malloc((size_t)r->nq * sizeof *r->q);
                 if (!r->q) fz_throw(ctx, FZ_ERROR_SYSTEM, "out of memory");
                 for (i = 0; i < r->nq; i++) r->q[i] = pdf_annot_quad_point(ctx, an, i);
-                if (!tp && mk_text_page(s, page, MK_TEXT_DISPLAYED | MK_TEXT_NO_ALT, &tp) != MK_OK) tp = NULL;
-                if (tp) r->text = text_under(tp, r->q, r->nq);
+                if (!tp && !unread && mk_text_page(s, page, MK_TEXT_DISPLAYED | MK_TEXT_NO_ALT, &tp) != MK_OK) { tp = NULL; unread = 1; }
+                if (tp) r->text = text_under(tp, r->q, r->nq); else r->unread = 1;
             }
         }
     }
@@ -740,6 +742,7 @@ mk_status mk_annot_list(mk_session *s, int page_or_minus1, mk_json_out *j)
             }
             mk_json_end_array(j);
             mk_json_kstr(j, "text", r->text ? r->text : "");
+            if (r->unread) mk_json_kbool(j, "text_unread", 1);
         }
         if (r->has_color) { mk_json_key(j, "color"); mk_json_begin_array(j); mk_json_num(j, r->color[0]); mk_json_num(j, r->color[1]); mk_json_num(j, r->color[2]); mk_json_end_array(j); }
         mk_json_knum(j, "opacity", r->opacity);
