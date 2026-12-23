@@ -130,8 +130,7 @@ jobs:
         run: |
           gh release download --pattern 'Meok-Setup-*.exe' --pattern SHA256SUMS --repo "$GITHUB_REPOSITORY" --dir build/last
           (cd build/last && grep 'Meok-Setup-' SHA256SUMS | sha256sum --check)
-          mkdir build/programs
-          unzip -q "build/release/dist/Meok-portable-$VERSION.zip" Meok.exe meok-cli.exe -d build/programs
+          python -m zipfile -e "build/release/dist/Meok-portable-$VERSION.zip" build/programs
           python tests/update_check.py --setup "build/release/dist/Meok-Setup-$VERSION.exe" --old build/last/Meok-Setup-*.exe --programs build/programs
 
   # The only job that may write. It runs no file of the repository, and only for someone who pressed the button.
