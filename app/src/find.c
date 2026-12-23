@@ -240,6 +240,11 @@ void find_on_result(dt_find *f)
         fb.ms_first = app_ms() - fb.t_start;                          /* the first match is on the screen */
         show_current();
     }
+    if (f->done && f->unread > 0) {                                  /* 1.0.3: "no match" is not the whole truth then */
+        wchar_t t[200];
+        _snwprintf(t, 200, ui_w(US_FIND_UNREAD), f->unread);
+        frame_notice(t);
+    }
     if (f->done) {
         fb.scanning = 0; fb.done = 1; fb.capped = f->capped; fb.ms_doc = f->ms; fb.ms_ui = app_ms() - fb.t_start;
         if (fb.nrun < MAX_RUNS) {

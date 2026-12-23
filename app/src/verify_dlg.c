@@ -50,7 +50,7 @@ static struct {
 } vd;
 
 /* the doc thread's side: the plan of the redaction that waits to be saved. Only the doc thread touches these three (the apply job, the save job, red_plan_take). */
-static struct mk_verify_plan *g_plan;
+static struct mk_verify_plan *g_plan, *g_lent;
 static int g_pending;
 static unsigned g_pending_doc;
 
@@ -71,14 +71,18 @@ void red_plan_hold(struct mk_verify_plan *plan)
 {
     if (g_plan && g_plan != plan) mk_verify_plan_free(g_plan);
     g_plan = plan; g_pending = 1; g_pending_doc = dt_job_doc();
+    g_lent = NULL;
 }
 
 struct mk_verify_plan *red_plan_take(void)                                   /* a second apply on the same unsaved redaction extends the plan: the first marks' strings must still be proved */
 {
     struct mk_verify_plan *p = g_pending && g_pending_doc == dt_job_doc() ? g_plan : NULL;
     if (p) g_plan = NULL;
+    g_lent = p;
     return p;
 }
+
+void red_plan_back(void) { if (g_lent && !g_plan) g_plan = g_lent; g_lent = NULL; }
 
 const struct mk_verify_plan *red_save_plan(void) { return g_pending && g_pending_doc == dt_job_doc() ? g_plan : NULL; }
 

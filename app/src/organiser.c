@@ -632,7 +632,7 @@ static void begin_insert(wchar_t **paths, int n, int pos)
 {
     int i;
     if (busy() || n < 1) return;
-    if (n > MAX_BATCH) { wchar_t m[120]; _snwprintf(m, 120, TX(OT_E_LIMIT), MAX_BATCH); say(m, 1); n = MAX_BATCH; }
+    if (n > MAX_BATCH) { wchar_t m[120]; _snwprintf(m, 120, TX(OT_E_LIMIT), MAX_BATCH); say(m, 1); return; }      /* 1.0.3: none of them, and it says so; the first 16 went in and the others were dropped without a word */
     memset(&og.bt, 0, sizeof og.bt);
     og.bt.active = 1; og.bt.expect = n; og.bt.pos = pos; og.bt.serial = (int)(++og.n_inserts % 100000);
     for (i = 0; i < n; i++) {
@@ -749,10 +749,10 @@ static int pick_files(int pictures, wchar_t ***out, int *count)
     if (!GetOpenFileNameW(&ofn)) { free(buf); return 0; }
     {
         const wchar_t *p = buf + wcslen(buf) + 1;
-        wchar_t **list = (wchar_t **)calloc(MAX_BATCH + 1, sizeof *list);
+        wchar_t **list = (wchar_t **)calloc(MAX_BATCH + 1, sizeof *list);                 /* one more than the limit, so that begin_insert() sees that there are too many */
         if (!list) { free(buf); return 0; }
         if (!*p) { list[n = 0] = _wcsdup(buf); n = 1; }                           /* one file: the whole path */
-        else for (n = 0; *p && n < MAX_BATCH; n++) {
+        else for (n = 0; *p && n <= MAX_BATCH; n++) {
             size_t k = wcslen(buf) + 1 + wcslen(p) + 1;
             list[n] = (wchar_t *)malloc(k * sizeof(wchar_t));
             if (list[n]) _snwprintf(list[n], k, L"%ls\\%ls", buf, p);
@@ -1594,7 +1594,7 @@ static LRESULT CALLBACK view_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         int slot, r, c, k = 0;
         DragQueryPoint((HDROP)wp, &pt);
         slot = slot_at(pt.x, pt.y, &r, &c);
-        for (i = 0; l && i < n && k < MAX_BATCH; i++) {
+        for (i = 0; l && i < n && k <= MAX_BATCH; i++) {
             wchar_t f[1040];
             if (DragQueryFileW((HDROP)wp, i, f, 1040)) l[k++] = _wcsdup(f);
         }
@@ -2187,9 +2187,9 @@ int org_selftest(char **t, int n)
         begin_insert(l, 1, n >= 3 ? (atoi(t[2]) - 1 > og.plan.n ? og.plan.n : atoi(t[2]) - 1) : op_insert_pos(&og.plan));
     }
     else if (!strcmp(t[0], "org-drop") && n >= 3) {                          /* what WM_DROPFILES does after it has read the files and the point */
-        wchar_t *l[6];
+        wchar_t *l[MAX_BATCH + 1];
         int k, cnt = 0;
-        for (k = 2; k < n && cnt < 6; k++) { l[cnt] = (wchar_t *)malloc(1040 * sizeof(wchar_t)); st_resolve(t[k], l[cnt], 1040); cnt++; }
+        for (k = 2; k < n && cnt <= MAX_BATCH; k++) { l[cnt] = (wchar_t *)malloc(1040 * sizeof(wchar_t)); st_resolve(t[k], l[cnt], 1040); cnt++; }
         drop_files(l, cnt, atoi(t[1]) - 1 > og.plan.n ? og.plan.n : atoi(t[1]) - 1);
         for (k = 0; k < cnt; k++) free(l[k]);
     }

@@ -24,18 +24,21 @@
 
 typedef struct { int *v; int n, cap; } ints;
 
-static void ints_add(ints *a, int x)
+static int ints_add(ints *a, int x)                         /* 0: out of memory (1.0.3: the callers stop; a page was left out without a word) */
 {
     int i;
-    for (i = 0; i < a->n; i++) if (a->v[i] == x) return;
+    for (i = 0; i < a->n; i++) if (a->v[i] == x) return 1;
     if (a->n == a->cap) {
         int nc = a->cap ? a->cap * 2 : 8;
         int *nv = (int *)realloc(a->v, (size_t)nc * sizeof *nv);
-        if (!nv) return;
+        if (!nv) return 0;
         a->v = nv; a->cap = nc;
     }
     a->v[a->n++] = x;
+    return 1;
 }
+
+static void ints_put(fz_context *ctx, ints *a, int x) { if (!ints_add(a, x)) fz_throw(ctx, FZ_ERROR_SYSTEM, "out of memory"); }
 
 /* ------------------------------------------------------------------ geometry */
 
@@ -267,7 +270,7 @@ static mk_status prepare(mk_session *s, const mk_mark *marks, int n, rd_state *s
         if (m->n_quads < 0 || (m->n_quads > 0 && !m->quads) || (m->n_quads == 0 && !m->rasterise))
             return mk_fail(s, MK_E_ARG, "USAGE", "mark %d has no area", i + 1);
         d->page = m->page; d->raster = m->rasterise != 0; d->manual = m->source_hit < 0; d->hit = m->source_hit;
-        if (m->expect_gone) { d->expect = (char *)malloc(strlen(m->expect_gone) + 1); if (d->expect) strcpy(d->expect, m->expect_gone); }
+        if (m->expect_gone) { d->expect = (char *)malloc(strlen(m->expect_gone) + 1); if (!d->expect) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); strcpy(d->expect, m->expect_gone); }
         d->vec = m->vector_mode == MK_VEC_TOUCHED ? MK_VEC_TOUCHED : MK_VEC_COVERED;
         d->nq = m->n_quads;
         d->q = (mk_quad *)malloc((size_t)(m->n_quads > 0 ? m->n_quads : 1) * sizeof *d->q);
@@ -278,7 +281,7 @@ static mk_status prepare(mk_session *s, const mk_mark *marks, int n, rd_state *s
     qsort(st->m, (size_t)st->nm, sizeof *st->m, cmp_mark);
     for (i = 0; i < st->nm && ms == MK_OK; i++) {
         rd_mark *d = &st->m[i];
-        ints_add(&st->pages, d->page);
+        if (!ints_add(&st->pages, d->page)) { ms = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); break; }
         if (d->raster && d->nq == 0) continue;
         if (cur != d->page) {                                              /* marks are sorted: one text page at a time */
             if (t) mk_text_free(t);
@@ -684,7 +687,7 @@ static void rasterise_page(fz_context *ctx, mk_session *s, rd_state *st, int pag
         pdf_dict_put_drop(ctx, page->obj, PDF_NAME(CropBox), pdf_new_rect(ctx, s->pdf, fz_make_rect(0, 0, w, h)));
         pdf_dict_put_int(ctx, page->obj, PDF_NAME(Rotate), 0);
         for (i = 0; drop[i]; i++) pdf_dict_dels(ctx, page->obj, drop[i]);
-        ints_add(&st->raster, pageno);
+        ints_put(ctx, &st->raster, pageno);
     }
     fz_always(ctx) {
         fz_drop_buffer(ctx, buf);
@@ -700,17 +703,26 @@ static void rasterise_page(fz_context *ctx, mk_session *s, rd_state *st, int pag
 
 /* ------------------------------------------------------------------ shared images (the data behind V6, design 5.6) */
 
-static void walk_res(fz_context *ctx, pdf_obj *res, const rd_shared *sh, int nsh, unsigned char *found, int depth)
+static void walk_res(fz_context *ctx, pdf_obj *page, pdf_obj *page_res, const rd_shared *sh, int nsh, unsigned char *found)
 {
-    pdf_obj *xo = pdf_dict_get(ctx, res, PDF_NAME(XObject));
-    int i, k, n = pdf_dict_len(ctx, xo);
-    if (depth > 8) return;
-    for (i = 0; i < n; i++) {
-        pdf_obj *x = pdf_dict_get_val(ctx, xo, i);
-        int num = pdf_to_num(ctx, x);
-        for (k = 0; k < nsh; k++) if (sh[k].xref == num) found[k] = 1;
-        if (pdf_dict_get(ctx, x, PDF_NAME(Subtype)) == PDF_NAME(Form)) walk_res(ctx, pdf_dict_get(ctx, x, PDF_NAME(Resources)), sh, nsh, found, depth + 1);
+    mk_reswalk w;
+    pdf_obj *res;
+    memset(&w, 0, sizeof w);
+    fz_try(ctx) {
+        mk_reswalk_push(ctx, &w, page, page_res, 0);
+        while ((res = mk_reswalk_next(ctx, &w, NULL, NULL)) != NULL) {
+            pdf_obj *xo = pdf_dict_get(ctx, res, PDF_NAME(XObject));
+            int i, k, n = pdf_dict_len(ctx, xo);
+            for (i = 0; i < n; i++) {
+                pdf_obj *x = pdf_dict_get_val(ctx, xo, i);
+                int num = pdf_to_num(ctx, x);
+                for (k = 0; k < nsh; k++) if (sh[k].xref == num) found[k] = 1;
+                if (pdf_name_eq(ctx, pdf_dict_get(ctx, x, PDF_NAME(Subtype)), PDF_NAME(Form))) mk_reswalk_push(ctx, &w, x, pdf_dict_get(ctx, x, PDF_NAME(Resources)), 0);
+            }
+        }
     }
+    fz_always(ctx) mk_reswalk_drop(ctx, &w);
+    fz_catch(ctx) fz_rethrow(ctx);
 }
 
 /* For every image that sits under a mark: which other pages draw the same object. MuPDF blanks a private copy on the marked page; the
@@ -723,12 +735,12 @@ static void find_shared(fz_context *ctx, mk_session *s, rd_shared *sh, int nsh)
         for (p = 0; p < np; p++) {
             pdf_obj *po = pdf_lookup_page_obj(ctx, s->pdf, p);
             memset(found, 0, (size_t)nsh);
-            walk_res(ctx, pdf_dict_get_inheritable(ctx, po, PDF_NAME(Resources)), sh, nsh, found, 0);
+            walk_res(ctx, po, pdf_dict_get_inheritable(ctx, po, PDF_NAME(Resources)), sh, nsh, found);
             for (k = 0; k < nsh; k++) {
                 int b, isb = 0;
                 if (!found[k]) continue;
                 for (b = 0; b < sh[k].blanked.n; b++) if (sh[k].blanked.v[b] == p) isb = 1;
-                if (!isb) ints_add(&sh[k].other, p);
+                if (!isb) ints_put(ctx, &sh[k].other, p);
             }
         }
     }
@@ -822,12 +834,7 @@ static void reencode_non_flate_streams(fz_context *ctx, pdf_document *doc)
 
 static void form_shared(fz_context *ctx, void *arg, int page)
 {
-    ints *a = &((rd_state *)arg)->form_pages;
-    int n = a->n, i;
-    ints_add(a, page);
-    if (a->n > n) return;
-    for (i = 0; i < n; i++) if (a->v[i] == page) return;
-    fz_throw(ctx, FZ_ERROR_SYSTEM, "out of memory");
+    ints_put(ctx, &((rd_state *)arg)->form_pages, page);
 }
 
 static void rd_op(fz_context *ctx, mk_session *s, void *arg)
@@ -865,7 +872,7 @@ static void rd_op(fz_context *ctx, mk_session *s, void *arg)
                     memset(&st->sh[sidx], 0, sizeof st->sh[sidx]);
                     st->sh[sidx].xref = before->ip[k].xref;
                 }
-                ints_add(&st->sh[sidx].blanked, pageno);
+                ints_put(ctx, &st->sh[sidx].blanked, pageno);
             }
         }
         if (st->nsh > 0) find_shared(ctx, s, st->sh, st->nsh);

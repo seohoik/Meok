@@ -47,6 +47,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The files that the installer carries, and its compiler, which is a Windows program
+      - name: Files of the installer
+        run: |
+          python3 tools/mkdist.py --build-out build/out/release --mupdf-src ~/.cache/meok/src/mupdf-1.28.7 --mupdf-tarball ~/.cache/meok/dl/mupdf-1.28.7-source.tar.gz --out build/setup/dist --only none
+          cp -r ~/.local/share/meok-toolchain/nsis build/setup/nsis
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: setup
+          path: |
+            build/setup/dist.work/stage
+            build/setup/nsis
+          if-no-files-found: error
+          retention-days: 7
+
   windows:
     name: Test on Windows
     needs: build
@@ -93,6 +108,64 @@ jobs:
       - name: Privacy, window
         if: ${{ !cancelled() }}
         run: python tests/regress/t_privacy.py --exe build/out/release/Meok.exe
+
+      - name: Hostile files
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_hostile.py --exe build/out/release/Meok.exe
+
+      - name: Long lists, large pages
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_limits.py --exe build/out/release/Meok.exe
+
+  # The installer as an update: over the last published version, while Meok runs and after it was closed.
+  update:
+    name: Update on Windows
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: setup
+          path: build/setup
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory build/new | Out-Null
+          & build/setup/nsis/makensis.exe /V3 /INPUTCHARSET UTF8 /DVERSION=99.0.0 "/DSTAGE=$PWD\build\setup\dist.work\stage" "/DOUTFILE=$PWD\build\new\Meok-Setup-99.0.0.exe" installer\meok.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Last published version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --pattern 'Meok-Setup-*.exe' --pattern SHA256SUMS --repo "$GITHUB_REPOSITORY" --dir build/last
+          cd build/last && grep 'Meok-Setup-' SHA256SUMS | sha256sum --check
+
+      - name: Update from the last published version
+        shell: pwsh
+        run: python tests/update_check.py --setup build/new/Meok-Setup-99.0.0.exe --old (Get-Item build/last/Meok-Setup-*.exe).FullName --programs build/setup/dist.work/stage
+
+      - name: Update from this version
+        if: ${{ !cancelled() }}
+        run: python tests/update_check.py --setup build/new/Meok-Setup-99.0.0.exe --programs build/setup/dist.work/stage
+
+      - name: Files for winget
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $d = python tools/winget.py --dist build/last --out build/winget
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          winget --version
+          winget validate --manifest $d --disable-interactivity
+          exit $LASTEXITCODE
 
   # The tests of fonts read Gulim and Batang, which are an optional part of a Windows that is not Korean. Installing them takes minutes, so the other tests do not wait for it.
   korean-fonts:

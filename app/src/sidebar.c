@@ -204,7 +204,11 @@ void sidebar_on_thumb(dt_bitmap *b)
     t->bytes = (size_t)b->w * (size_t)b->h * 4; t->used = ++sb.tick;
     sb.tbytes += t->bytes;
     free(b);
-    th_evict(sb.cur);
+    {
+        int r0, r1;
+        visible_rows(&r0, &r1);
+        th_evict((r0 + r1) / 2);                          /* 1.0.3: it was the current page, and far from it the rows on the screen lost every picture as it came */
+    }
     if (sb.hwnd && sb.visible && sb.tab == 0) InvalidateRect(sb.hwnd, NULL, FALSE);
 }
 

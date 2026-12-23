@@ -65,6 +65,16 @@ struct mk_session {
 mk_status mk_fail(mk_session *s, mk_status st, const char *code, const char *fmt, ...);
 /* Same, with the caught MuPDF message appended: "CODE: message (mupdf: ...)". */
 mk_status mk_fail_fz(mk_session *s, fz_context *ctx, mk_status st, const char *code, const char *what);
+/* 1.0.3: a read that can be stopped (core.h, mk_stop_use). mk_ck: the cookie of the calling thread, NULL when it has none: hand it to every engine call that runs a page.
+ * The engine ends such a run early and says nothing, so the result is a part of the page: mk_run_done() closes the device after a whole run and throws after one that was
+ * stopped. mk_stop_check() is the same question inside our own loops. mk_new_page_list: fz_new_display_list_from_page() with the cookie. */
+fz_cookie *mk_ck(void);
+void mk_stop_check(fz_context *ctx);
+void mk_run_done(fz_context *ctx, fz_device *dev);
+fz_display_list *mk_new_page_list(fz_context *ctx, fz_page *page);
+/* 1.0.3: how many saves the calling thread is inside of (mk_save.c); mk_guarded() puts the count back when it cuts one off. */
+int  mk_saving_here(void);
+void mk_saving_add(int d);
 /* WP-2.4 stream mode (mk_stream.c): a stream over a file read in place (shares read, write and delete). mk_stream_from_handle takes ownership of the
  * OS handle, also when it throws. mk_stream_open_path throws a MuPDF error with the OS class in its text. */
 fz_stream *mk_stream_from_handle(fz_context *ctx, void *handle, unsigned long long size);
@@ -87,6 +97,18 @@ int mk_recovery_forced_dirty(mk_session *s);
 typedef struct { unsigned char *bits; int n; } mk_objset;
 int  mk_objset_new_obj(fz_context *ctx, mk_objset *set, pdf_obj *o);
 void mk_objset_drop(fz_context *ctx, mk_objset *set);
+
+/* 1.0.3: a walk over the resource dictionaries of a page and of the forms, patterns, fonts and soft masks below them (mk_objset.c). Producers let many forms share one dictionary
+ * that lists all of them, and a walk that follows every form into it again takes 40 * 40 * 40 ... steps. This one hands out each dictionary once per tag (0 or 1: what the caller
+ * must keep apart), the nearest first, without a recursion and so without a limit on the depth.
+ *   memset(&w, 0, sizeof w);  mk_reswalk_push(ctx, &w, page, resources, 0);
+ *   while ((res = mk_reswalk_next(ctx, &w, &tag, &owner)) != NULL) ... push(ctx, &w, form, its /Resources, tag) ...
+ *   mk_reswalk_drop(ctx, &w)      (in fz_always; the walk holds a reference to what it has handed out until then) */
+typedef struct { pdf_obj *owner, *res; int tag; } mk_resitem;
+typedef struct { mk_resitem *v; int n, cap, next; mk_objset met[2], owners[2]; } mk_reswalk;
+void     mk_reswalk_push(fz_context *ctx, mk_reswalk *w, pdf_obj *owner, pdf_obj *res, int tag);
+pdf_obj *mk_reswalk_next(fz_context *ctx, mk_reswalk *w, int *tag, pdf_obj **owner);
+void     mk_reswalk_drop(fz_context *ctx, mk_reswalk *w);
 
 /* 1.0.3: the document properties in the XMP packet (mk_xmp.c). key: Title, Author, Subject, Keywords, Creator or Producer. mk_xmp_get: "" when the packet does not have it. mk_xmp_set:
  * "" removes it; old: the value before (an author is replaced wherever the packet holds exactly that name). Both throw; mk_xmp_set belongs in a journal operation. */

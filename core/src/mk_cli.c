@@ -212,6 +212,11 @@ static void add_signed_warning(mk_cli *cli)
     mk_cli_warn_stderr(k_signed_en);
 }
 
+/* 1.0.3: a command runs under a guard: an engine error that nothing caught ends the command with a message and exit code 3, where it ended the program without one (a batch lost
+ * its remaining lines) */
+typedef struct { int (*fn)(mk_cli *cli, int argc, char **argv); mk_cli *cli; int argc; char **argv; int rc; } cmd_call;
+static void cmd_run(void *p) { cmd_call *c = (cmd_call *)p; c->rc = c->fn(c->cli, c->argc, c->argv); }
+
 int mk_cli_dispatch(mk_cli *cli, int argc, char **argv)
 {
     size_t i;
@@ -229,7 +234,14 @@ int mk_cli_dispatch(mk_cli *cli, int argc, char **argv)
         mk_fonts_test_no_loader(no_font_loader);                  /* contexts created by this command get no system fonts */
         mk_take_signed_notice();                                  /* WP-2.9 (C14): clear, so only this command's saves count */
         g_mk_test_hooks.perm_throw = perm_throw;
-        rc = k_commands[i].fn(cli, argc, argv);
+        {
+            cmd_call c = { k_commands[i].fn, cli, argc, argv, MK_EXIT_FAILED };
+            if (mk_guarded(cmd_run, &c)) {
+                mk_json_reset(&cli->out);
+                c.rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "the PDF engine stopped with an error that it could not handle; the command was not finished");
+            }
+            rc = c.rc;
+        }
         g_mk_test_hooks.perm_throw = 0;
         mk_fonts_test_no_loader(0);
         if ((rc == MK_EXIT_OK || rc == MK_EXIT_WARN) && mk_take_signed_notice() && mk_json_complete(&cli->out)) {

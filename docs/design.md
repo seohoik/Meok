@@ -1,0 +1,35 @@
+# Design notes
+
+What the source does not say in one place. Each file starts with a comment on its own part.
+
+## Processes and threads
+
+- Every window is a process of its own. A second document is opened by starting `Meok.exe` again, so a fault in one document cannot take another one with it.
+- The window thread never calls MuPDF on a document. One thread, the doc thread (`app/src/docthread.c`), owns the open document. Work reaches it through a queue, and results come back as window messages.
+- `meok-cli.exe` and the window use the same core (`core/`). The core knows nothing of windows.
+
+## Files that hold up or break the engine
+
+A PDF can ask for hours of drawing in a few hundred bytes, and MuPDF ends the program when nothing catches one of its errors. There are three layers against this (1.0.3):
+
+1. **Work can be stopped.** Everything that only reads a document runs with MuPDF's cookie. It is stopped when nobody wants the result any more (another page, another file, the window closes), when background work keeps
+   something waiting that the person looks at (it is done again later), and when background work goes on for too long (it is given up). The limits are at the top of `docthread.c`. Work that changes or saves a document is
+   never stopped halfway.
+2. **An error costs the job, not the program.** `mk_guarded()` (`core/src/mk_session.c`) catches an engine error that nothing else caught. The job reports a failure, and a change that was
+   half done is taken back (`mk_after_cutoff()`).
+3. **The window can leave.** One path, one shading or one text operator is a single step for MuPDF and does not look at the cookie. When the person opens another file while such a step runs, the window hands that file
+   to a new Meok and ends. The document that is given up has no unsaved work: with unsaved work the question about it comes first.
+
+The command line has layer 2 only. It has no time limit, because a script that starts it can set one.
+
+A separate process for the engine was the alternative. It was left out for the window, because the window is a process of its own already, and checking each file in a second process first would slow down every opening.
+Work on many files at once, such as a search in folders, is different: one bad file must not end the whole run, so that belongs in worker processes with a limit on time and memory.
+
+## Nothing is cut short without a word
+
+A limit is allowed. Reaching it is an error or a notice, and never a shorter result that looks complete. When memory runs out for one mark of a redaction, the whole redaction stops before it changes anything.
+
+## Updates
+
+Meok has no network code and does not look for updates (`tools/check_imports.sh` checks that no network library is linked). Updates come through the Windows Package Manager; `tools/winget.py` writes the files for it.
+The installer therefore has to work without a window: it changes nothing while Meok runs and ends with exit code 3, it never closes Meok, and it keeps the choices of the installation before it.

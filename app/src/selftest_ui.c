@@ -20,7 +20,8 @@
  *   cmd <CmdName>   assert-cmd <CmdName> <0|1>   (run a command of the table; whether it is enabled)
  *   click <x> <y> [clicks]   click-pt <page> <x> <y> [clicks]   drag-pt <page> <x0> <y0> <x1> <y1>   click-minibar <0..4>
  *     (the mouse as real messages to the canvas; -pt takes a point on a page in points from its top left)
- *   thumb-click <page>   thumb-rclick <page>   outline-click <row>        (sidebar)
+ *   thumb-click <page>   thumb-rclick <page>   outline-click <row>   sidebar-wheel <delta>        (sidebar)
+ *   dt-fault <kind>  (1.0.3: the next job of this kind on the doc thread, J_* in docthread.c, meets an engine error that nothing catches)
  *   clear            (empties the text box that has the keyboard)
  *   find <text>      (the text goes into the search box in one piece, as a paste)
  *   ime <text>   ime-end        (simulates the Korean IME's composition in the search box: the last character of text is still composing)
@@ -570,8 +571,8 @@ static int wh_pred(void) { return hist_stat(g_wh_name) >= g_wh_n; }
 
 static void run_command(char *line)
 {
-    char *t[8];
-    int n = tokenise(line, t, 8);
+    char *t[24];
+    int n = tokenise(line, t, 24);
     wchar_t path[1040];
     if (n == 0) return;
     st.ncmd++;
@@ -610,6 +611,7 @@ static void run_command(char *line)
     else if (!strcmp(t[0], "scrollrun") && n >= 3) do_scrollrun(atoi(t[1]) > 0 ? atoi(t[1]) : 1, atoi(t[2]), n >= 4 ? atof(t[3]) : 16.0);
     else if (!strcmp(t[0], "shot") && n >= 2) do_shot(t[1]);
     else if (!strcmp(t[0], "dump-state") && n >= 2) do_dump(t[1]);
+    else if (!strcmp(t[0], "dt-fault") && n >= 2) dt_test_fault(atoi(t[1]));                      /* 1.0.3: the next job of this kind (docthread.c, J_*) meets an engine error that nothing catches */
     else if (!strcmp(t[0], "quit")) finish();
     else if (!strcmp(t[0], "open-private") && n >= 2) { resolve(t[1], path, 1040); frame_open_file_ex(path, 0, 1); }
     else if (!strcmp(t[0], "hist-flush")) frame_view_flush();
@@ -697,6 +699,7 @@ static void run_command(char *line)
         if (!sel_bar_point(atoi(t[1]), &x, &y)) fail("the selection bar is not shown");
         else send_click(canvas_hwnd(), x, y, 1);
     }
+    else if (!strcmp(t[0], "sidebar-wheel") && n >= 2) SendMessageW(sidebar_hwnd(), WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)(short)atoi(t[1])), 0);
     else if (!strcmp(t[0], "thumb-click") && n >= 2) {
         int x, y;
         if (!sidebar_point_of(atoi(t[1]) - 1, &x, &y)) fail("no thumbnail row %s", t[1]);

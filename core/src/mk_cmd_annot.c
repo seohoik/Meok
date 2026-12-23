@@ -191,7 +191,7 @@ static int run_op(mk_cli *cli, mk_session *s, const kvs *a, const char *op, mk_j
 {
     int page = 0, id = 0, r;
     mk_status st = MK_OK;
-    char names[64][24];
+    char one[1][24], (*names)[24] = one, (*many)[24] = NULL;
     int nn = 0;
     const char *type = kv_get(a, "type"), *color = kv_get(a, "color");
     float rgb[3], opacity = 0, rect[4], at[2], quads[8 * 64];
@@ -237,7 +237,12 @@ static int run_op(mk_cli *cli, mk_session *s, const kvs *a, const char *op, mk_j
                 mk_text_hits_free(hits, nh); free(hits);
                 return mk_cli_fail(cli, MK_EXIT_FAILED, "TEXT_NOT_FOUND", "the text was not found on page %d (%d match%s)", page + 1, nh, nh == 1 ? "" : "es");
             }
-            for (k = all ? 0 : want - 1; k < (all ? nh : want) && nn < 64 && st == MK_OK; k++) {
+            if (all) {                                       /* 1.0.3: every one; it stopped after 64 without a word */
+                many = calloc((size_t)nh, sizeof *many);
+                if (!many) { mk_text_hits_free(hits, nh); free(hits); return mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); }
+                names = many;
+            }
+            for (k = all ? 0 : want - 1; k < (all ? nh : want) && st == MK_OK; k++) {
                 st = mk_annot_add_markup(s, page, kind, hits[k].quads, hits[k].n_quads, has_rgb ? rgb : NULL, opacity, note, &id);
                 if (st == MK_OK) mk_annot_name(s, page, id, names[nn++], sizeof names[0]);
             }
@@ -251,6 +256,7 @@ static int run_op(mk_cli *cli, mk_session *s, const kvs *a, const char *op, mk_j
                     for (m = 0; m < 8; m++) { quads[nq * 8 + m] = (float)strtod(q, &end); if (end == q) return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--quads is 8 numbers per quad, quads separated by ;"); q = *end ? end + 1 : end; }
                     nq++;
                 }
+                if (*q) return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--quads takes at most 64 quads; use one operation for each 64");
             } else if (kv_get(a, "rect")) {
                 float *f = quads; nq = 1;
                 f[0] = rect[0]; f[1] = rect[1]; f[2] = rect[2]; f[3] = rect[1]; f[4] = rect[0]; f[5] = rect[3]; f[6] = rect[2]; f[7] = rect[3];
@@ -278,20 +284,22 @@ static int run_op(mk_cli *cli, mk_session *s, const kvs *a, const char *op, mk_j
         }
         if (st == MK_OK) mk_annot_name(s, page, id, names[nn++], sizeof names[0]);
     } else return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "unknown --type '%s' (highlight, underline, strike, note, text, rect, image)", type);
-    if (st != MK_OK) return fail_session(cli, s, st);
+    if (st != MK_OK) { free(many); return fail_session(cli, s, st); }
     jstr_names(j, names, nn);
+    free(many);
     mk_json_end_object(j);
     return 0;
 }
 
 /* A plan entry (a JSON object) as --key value pairs: strings as they are, numbers and booleans as text, arrays of numbers comma-joined, arrays of arrays
  * also ;-joined (a list of quads). */
-static void flat_value(const mk_jv *v, char *buf, size_t cap)
+static int flat_value(const mk_jv *v, char *buf, size_t cap)            /* 0: it did not fit (1.0.3: the caller says so; the end was cut off) */
 {
     size_t i, n;
+    int fits = 1;
     buf[0] = '\0';
     switch (mk_jv_type(v)) {
-    case MK_JV_STR: snprintf(buf, cap, "%s", mk_jv_str(v)); break;
+    case MK_JV_STR: fits = strlen(mk_jv_str(v)) < cap; snprintf(buf, cap, "%s", mk_jv_str(v)); break;
     case MK_JV_NUM: snprintf(buf, cap, "%.9g", mk_jv_num(v)); break;
     case MK_JV_BOOL: snprintf(buf, cap, "%d", mk_jv_bool(v)); break;
     case MK_JV_ARR:
@@ -299,13 +307,14 @@ static void flat_value(const mk_jv *v, char *buf, size_t cap)
         for (i = 0; i < n; i++) {
             const mk_jv *e = mk_jv_at(v, i);
             size_t len = strlen(buf);
-            if (len + 40 >= cap) break;
+            if (len + 40 >= cap) return 0;
             if (i) buf[len++] = mk_jv_type(e) == MK_JV_ARR ? ';' : ',';
-            flat_value(e, buf + len, cap - len);
+            if (!flat_value(e, buf + len, cap - len)) return 0;
         }
         break;
     default: break;
     }
+    return fits;
 }
 
 /* The keys of an operation, the same as the options of the single-operation forms. */
@@ -314,7 +323,7 @@ static const char *const k_plan_keys[] = { "op", "type", "page", "find", "occurr
 
 static int run_plan(mk_cli *cli, mk_session *s, const char *file, mk_json_out *j)
 {
-    char *data = NULL, err[160], tmp[2048];
+    char *data = NULL, err[160], tmp[8192];
     size_t len = 0, i, m, n;
     mk_jv *root;
     const mk_jv *arr;
@@ -338,8 +347,7 @@ static int run_plan(mk_cli *cli, mk_session *s, const char *file, mk_json_out *j
             const mk_jv *v = mk_jv_get(e, k_plan_keys[m]);
             const char *key = k_plan_keys[m];
             if (!v) continue;
-            flat_value(v, tmp, sizeof tmp);
-            if (a.pool_n + strlen(tmp) + 2 > sizeof a.pool) { rc = mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "plan entry %d is too long", (int)i + 1); break; }
+            if (!flat_value(v, tmp, sizeof tmp) || a.pool_n + strlen(tmp) + 2 > sizeof a.pool) { rc = mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "plan entry %d is too long", (int)i + 1); break; }
             a.k[a.n] = key;
             a.v[a.n] = a.pool + a.pool_n; memcpy(a.pool + a.pool_n, tmp, strlen(tmp) + 1); a.pool_n += strlen(tmp) + 1;
             a.n++;

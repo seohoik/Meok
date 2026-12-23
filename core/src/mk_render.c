@@ -9,6 +9,36 @@
 
 #include "mk_priv.h"
 
+struct mk_render_cookie { fz_cookie ck; };
+
+static _Thread_local mk_render_cookie *t_stop;
+
+void mk_stop_use(mk_render_cookie *c) { t_stop = c; }
+int mk_stopped(void) { return t_stop && *(volatile int *)&t_stop->ck.abort; }
+fz_cookie *mk_ck(void) { return t_stop ? &t_stop->ck : NULL; }
+void mk_stop_check(fz_context *ctx) { if (mk_stopped()) fz_throw(ctx, FZ_ERROR_ABORT, "stopped"); }
+
+void mk_run_done(fz_context *ctx, fz_device *dev)
+{
+    if (mk_stopped()) { dev->close_device = NULL; fz_throw(ctx, FZ_ERROR_ABORT, "stopped"); }      /* fz_drop_device() warns about a device that was not closed */
+    fz_close_device(ctx, dev);
+}
+
+fz_display_list *mk_new_page_list(fz_context *ctx, fz_page *page)
+{
+    fz_display_list *dl = fz_new_display_list(ctx, fz_bound_page(ctx, page));
+    fz_device *dev = NULL;
+    fz_var(dev);
+    fz_try(ctx) {
+        dev = fz_new_list_device(ctx, dl);
+        fz_run_page(ctx, page, dev, fz_identity, mk_ck());
+        mk_run_done(ctx, dev);
+    }
+    fz_always(ctx) fz_drop_device(ctx, dev);
+    fz_catch(ctx) { fz_drop_display_list(ctx, dl); fz_rethrow(ctx); }
+    return dl;
+}
+
 mk_status mk_page_display_list(mk_session *s, int page, void **out)
 {
     fz_page *pg = NULL;
@@ -23,7 +53,7 @@ mk_status mk_page_display_list(mk_session *s, int page, void **out)
     fz_var(dl);
     fz_try(s->ctx) {
         pg = fz_load_page(s->ctx, s->doc, page);
-        dl = fz_new_display_list_from_page(s->ctx, pg);
+        dl = mk_new_page_list(s->ctx, pg);
     }
     fz_always(s->ctx) fz_drop_page(s->ctx, pg);
     fz_catch(s->ctx) {
@@ -39,8 +69,6 @@ void mk_display_list_free(mk_session *s, void *display_list)
 {
     if (s && display_list) fz_drop_display_list(s->ctx, (fz_display_list *)display_list);
 }
-
-struct mk_render_cookie { fz_cookie ck; };
 
 mk_render_cookie *mk_render_cookie_new(void) { return (mk_render_cookie *)calloc(1, sizeof(mk_render_cookie)); }
 void mk_render_cookie_reset(mk_render_cookie *c) { if (c) memset(&c->ck, 0, sizeof c->ck); }

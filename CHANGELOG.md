@@ -2,7 +2,7 @@
 
 ## 1.0.3 (not released yet)
 
-This version corrects four faults that left private data behind on the computer or in the file.
+This version corrects four faults that left private data behind on the computer or in the file. A damaged or hostile PDF no longer blocks the window, and nothing is left out any more without a message.
 
 ### If you used "Open without history" or cleared an author with an earlier version
 
@@ -10,13 +10,33 @@ This version corrects four faults that left private data behind on the computer 
 - Such files can also be in the list of recent documents, if they had a password, or if you saved them from the page organiser. Remove them there with Delete.
 - **An author, title, subject or keywords that you cleared or changed in the properties can still be in the file.** Open the file again with this version. A field that you had cleared is shown again if the file still holds it: clear it and save. A field that you had changed has to be changed once more.
 
-### What was corrected
+### Private data
 
 - A file that is opened without history no longer leaves a copy in the backup folder when it is saved. The first-save notice and the status bar say so: there is then no earlier version to go back to.
 - It stays private when it is read again, opened with its password, or saved from the page organiser. Until now it could then appear among the recent documents, and a recovery copy of unsaved changes was kept.
 - Windows is asked not to list such a file among its own recent files when it is chosen or saved in a file dialog.
 - After a redaction, Meok says when the backup folder still holds earlier copies of the file, which contain what was removed, and offers to delete them. It never deletes them by itself: they may be the last copies of the original.
 - Changing or clearing the title, author, subject or keywords in the properties now also changes the second place where a PDF states them (its XMP metadata). An author that stands only there is shown and can be cleared. The rest of that data stays, the statement that a file is PDF/A included; data that cannot be read is removed.
+
+### Damaged and hostile files
+
+- A page that takes very long to draw no longer blocks the window. Other pages, commands and saving go on, the status bar says that the page is slow, and the window can be closed or another file opened after two seconds at most, or fifteen while a change is still being made.
+- The same holds for bookmarks, page labels, thumbnails, fonts and forms that are built to take for ever. A search says how many pages it could not read.
+- An error inside the PDF engine that used to end the program now ends only the step that met it.
+- Files with a very large shared list of resources are read much faster, and damaged bookmarks no longer make a file count as changed just by opening it.
+
+### Nothing left out without a message
+
+- When memory ran out while a redaction was prepared, a mark could be left out silently. The redaction now stops with a message, before anything is changed.
+- `meok-cli text --pages` and `pages --rotate` cut long lists short: of 51 page numbers 23 were read, of 100 rotations 44 were made. `annots --occurrence all` stopped after 64 places. They now do all of it, or refuse a list that is too long.
+- The page organiser takes up to 16 files at once. Of a larger number it took the first ones; now it takes none and says so.
+- Very large pages, such as plans, are drawn at every zoom. Above 1 GB for one picture they stayed white.
+- Thumbnails far from the current page stay visible.
+
+### Installing an update
+
+- **The installer now notices that Meok is running.** It asks you to close it; a silent installation (`/S`) changes nothing and ends with exit code 3. Until now a silent installation left the old program in place and reported success, and an uninstallation left the program behind.
+- An installation over an earlier one keeps your choices for the right-click entry and the desktop icon.
 
 ### Known limits
 
@@ -30,6 +50,9 @@ This version corrects four faults that left private data behind on the computer 
 - 기록 없이 연 파일이 다시 읽기, 암호 입력, 쪽 정리의 저장 뒤에 최근 문서와 복구본에 남던 문제를 고쳤습니다. 최근 문서에 남은 항목은 Delete로 빼세요.
 - 가리기 전에 저장해 둔 이전 백업이 남아 있으면 검증 결과 창에서 알리고, 지울지 고를 수 있습니다. 저절로 지우지는 않습니다. 원본의 마지막 사본일 수 있기 때문입니다.
 - **문서 정보에서 지운 작성자 이름이 파일 안의 다른 자리(XMP)에 남던 문제를 고쳤습니다.** 이전 판에서 지운 파일을 이 판으로 다시 열면 남아 있는 이름이 보입니다. 한 번 더 지우고 저장하세요.
+- **손상되었거나 일부러 무겁게 만든 PDF가 창을 멈추지 못합니다.** 그리는 데 오래 걸리는 쪽이 있어도 다른 쪽을 보고, 저장하고, 닫을 수 있습니다. 엔진 오류가 나도 프로그램이 꺼지지 않습니다.
+- 말없이 빠지던 것을 고쳤습니다. 명령줄의 긴 쪽 목록, 64곳이 넘는 표시, 쪽 정리에서 한 번에 16개가 넘는 파일은 이제 모두 처리하거나 거절하고 알립니다.
+- 설치 프로그램이 실행 중인 Meok을 알아봅니다. 닫아 달라고 묻고, 저절로 닫지는 않습니다. 덮어 설치해도 오른쪽 클릭 메뉴와 바탕 화면 아이콘 선택은 그대로입니다.
 - 백업은 파일 이름으로 찾습니다. 다른 폴더에 있던 같은 이름의 파일도 함께 세고 함께 지웁니다.
 
 ## 1.0.2 (2026-12-22)

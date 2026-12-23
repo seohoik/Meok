@@ -637,7 +637,7 @@ static int scan_job(mk_session *s, void *arg)
     RMsg *m = (RMsg *)calloc(1, sizeof *m);
     if (!m) { free(a); return 0; }
     m->kind = RM_SCAN; m->doc = a->doc; m->serial = a->serial; m->prog = a->prog;
-    if (!s || a->doc != dt_job_doc()) { snprintf(m->code, sizeof m->code, "STALE"); snprintf(m->msg, sizeof m->msg, "the document changed"); }
+    if (!s || a->doc != dt_job_doc()) dt_no_doc(m->code, sizeof m->code, m->msg, sizeof m->msg);
     else {
         mk_pii_opts po;
         mk_pii_run run;
@@ -739,7 +739,7 @@ void pii_scan_start(void)
     pii_show(1);
     snprintf(pp.status, sizeof pp.status, "scanning");
     frame_notice(rs(R_N_SCANNING_SHORT));
-    dt_job(scan_job, a);
+    dt_job_read(scan_job, a);
     refresh();
 }
 
@@ -794,7 +794,7 @@ static void keep_ticks(const RHit *old, int nold, RHit *now, int nnow, int same_
 static int ocr_job(mk_session *s, void *arg)
 {
     OcrMsg *a = (OcrMsg *)arg;
-    if (!s || a->doc != dt_job_doc()) { snprintf(a->code, sizeof a->code, "STALE"); snprintf(a->msg, sizeof a->msg, "the document changed"); }
+    if (!s || a->doc != dt_job_doc()) dt_no_doc(a->code, sizeof a->code, a->msg, sizeof a->msg);
     else {
         mk_ocr_stats st;
         mk_status ms = mk_ocr_page(s, a->page, NULL, &st);
@@ -826,7 +826,7 @@ void pii_ocr_start(void)
     pii_show(1);
     _snwprintf(t, 160, rs(R_N_OCR_BUSY), a->page + 1);
     frame_notice(t);
-    dt_job(ocr_job, a);
+    dt_job_read(ocr_job, a);
     refresh();
 }
 

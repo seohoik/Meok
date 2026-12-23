@@ -8,6 +8,7 @@ for 64-bit Windows with llvm-mingw. Nothing is installed with administrator righ
 
 - `app/`, `core/`, `cli/`: the program (C11). `core/data/`: the word lists that `tools/gen_tables.py` compiles into `core/src/mk_pii_name_tables.c`.
 - `tools/`: `bootstrap.sh` (toolchain), `build_mupdf.sh` (MuPDF), `configure.py` and `build.sh` (Meok), `check_imports.sh`, `package.sh` and `mkdist.py` (release), `toolchain.lock` (every download and its SHA-256).
+- `docs/design.md`: threads, hostile files, limits and updates in short.
 - `installer/`: the NSIS script `meok.nsi` and `licenses.json`, the list of licence texts that go into the release.
 - `LICENSES/`: the licence texts and notices of the release (the same files as in the installer and the portable zip), with `NOTICE.txt` and `MuPDF-modifications.txt`.
 - `third_party/patches/`: the patches to MuPDF.
@@ -56,8 +57,18 @@ GitHub runs all of them on Windows for every push (`.github/workflows/test.yml`)
 | `tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` | A save under another name leaves the original file as it was |
 | `tests/regress/t_data_safety.py --exe build/out/release/Meok.exe` | Opening, closing, marking and saving while a redaction, a dialog or the page organiser is still at work, a recovery copy that is put off, and the end of the Windows session: no unsaved work is lost and no original is overwritten |
 | `tests/regress/t_privacy.py --exe build/out/release/Meok.exe` | What stays behind: a file that was opened without history leaves nothing in the profile folder, copies from before a redaction are named and deleted only on request, and a cleared author is gone from the whole file |
+| `tests/regress/t_hostile.py --exe build/out/release/Meok.exe` | Damaged and hostile files: a page, a list of bookmarks or a form that would take hours does not hold up the window, unsaved work is not lost, and the command line answers |
+| `tests/regress/t_limits.py --exe build/out/release/Meok.exe` | Long lists, a page of 3 m by 3 m, thumbnails far from the current page and many files at once are done whole or refused, never cut short without a word |
 
 On Linux, add `--runner wine`. The tests of fonts need the Windows fonts, Gulim and Batang included (on a Windows that is not Korean: the optional feature "Korean Supplemental Fonts").
 
+`tests/update_check.py --setup NEW.exe --old OLD.exe --programs FOLDER` checks the installer as an update: while Meok runs it changes nothing and ends with exit code 3, afterwards it replaces the programs and
+keeps the user's choices. It is for a test machine too.
+
 `tests/install_check.py --dir FOLDER` checks the files of a release: checksums, install, install over itself, uninstall, and that the user's files stay. It is for a test machine: it refuses to start where Meok is
 installed. `.github/workflows/release.yml` runs it when a release is published.
+
+## The Windows Package Manager (winget)
+
+`python3 tools/winget.py` writes the files that offer a published release to winget, into `build/winget`. Meok itself stays offline; with these files in Microsoft's list, `winget upgrade` finds a new version when the
+user asks for updates. Each version needs its own pull request to `microsoft/winget-pkgs`, made after the release is published. The test workflow checks the files with `winget validate`.

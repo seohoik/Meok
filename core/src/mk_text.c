@@ -653,8 +653,8 @@ static fz_display_list *build_unclipped_list(fz_context *ctx, pdf_page *ppg)
         udev->super.begin_tile = uc_begin_tile;
         udev->super.end_tile = uc_end_tile;
         /* usage = NULL disables ALL OCG/OCMD hiding (pdf-layer.c:668), revealing /OCMD /P /AllOff and /VE text. */
-        pdf_run_page_with_usage(ctx, ppg, &udev->super, fz_identity, NULL, NULL);
-        fz_close_device(ctx, &udev->super);
+        pdf_run_page_with_usage(ctx, ppg, &udev->super, fz_identity, NULL, mk_ck());
+        mk_run_done(ctx, &udev->super);
         fz_close_device(ctx, ldev);
     }
     fz_always(ctx) {
@@ -667,12 +667,10 @@ static fz_display_list *build_unclipped_list(fz_context *ctx, pdf_page *ppg)
 
 /* WP-4.7 (C149 / R7): flag fonts that pair a standard simple encoding (/WinAnsiEncoding, /MacRomanEncoding, /StandardEncoding) with a /ToUnicode CMap that remaps
  * ASCII digits or letters to different code points (tampered /ToUnicode -> TEXT_UNRELIABLE). Zero false positives on normal fonts. */
-static int page_has_tampered_tounicode(fz_context *ctx, pdf_document *doc, pdf_obj *res, int depth)
+static int has_tampered_tounicode(fz_context *ctx, pdf_document *doc, pdf_obj *res)
 {
-    pdf_obj *fonts, *xo;
+    pdf_obj *fonts = pdf_dict_get(ctx, res, PDF_NAME(Font));
     int i, n;
-    if (!res || depth > 4 || !pdf_is_dict(ctx, res)) return 0;
-    fonts = pdf_dict_get(ctx, res, PDF_NAME(Font));
     n = pdf_dict_len(ctx, fonts);
     for (i = 0; i < n; i++) {
         pdf_obj *f = pdf_dict_get_val(ctx, fonts, i), *st, *enc, *tu;
@@ -709,14 +707,46 @@ static int page_has_tampered_tounicode(fz_context *ctx, pdf_document *doc, pdf_o
         fz_catch(ctx) { bad = 0; }
         if (bad) return 1;
     }
-    xo = pdf_dict_get(ctx, res, PDF_NAME(XObject));
-    n = pdf_dict_len(ctx, xo);
-    for (i = 0; i < n; i++) {
-        pdf_obj *x = pdf_dict_get_val(ctx, xo, i);
-        if (pdf_name_eq(ctx, pdf_dict_get(ctx, x, PDF_NAME(Subtype)), PDF_NAME(Form)))
-            if (page_has_tampered_tounicode(ctx, doc, pdf_dict_get(ctx, x, PDF_NAME(Resources)), depth + 1)) return 1;
-    }
     return 0;
+}
+
+static int page_has_tampered_tounicode(fz_context *ctx, pdf_document *doc, pdf_obj *page, pdf_obj *page_res)
+{
+    mk_reswalk w;
+    pdf_obj *res;
+    int bad = 0;
+    memset(&w, 0, sizeof w);
+    fz_try(ctx) {
+        mk_reswalk_push(ctx, &w, page, page_res, 0);
+        while (!bad && (res = mk_reswalk_next(ctx, &w, NULL, NULL)) != NULL) {
+            pdf_obj *xo = pdf_dict_get(ctx, res, PDF_NAME(XObject));
+            int i, n = pdf_dict_len(ctx, xo);
+            bad = has_tampered_tounicode(ctx, doc, res);
+            for (i = 0; i < n && !bad; i++) {
+                pdf_obj *x = pdf_dict_get_val(ctx, xo, i);
+                if (pdf_name_eq(ctx, pdf_dict_get(ctx, x, PDF_NAME(Subtype)), PDF_NAME(Form))) mk_reswalk_push(ctx, &w, x, pdf_dict_get(ctx, x, PDF_NAME(Resources)), 0);
+            }
+        }
+    }
+    fz_always(ctx) mk_reswalk_drop(ctx, &w);
+    fz_catch(ctx) fz_rethrow(ctx);
+    return bad;
+}
+
+/* 1.0.3: fz_new_stext_page_from_display_list(), which takes no cookie, with one */
+static fz_stext_page *stext_from_list(fz_context *ctx, fz_display_list *dl, const fz_stext_options *opts)
+{
+    fz_stext_page *st = fz_new_stext_page(ctx, fz_bound_display_list(ctx, dl));
+    fz_device *dev = NULL;
+    fz_var(dev);
+    fz_try(ctx) {
+        dev = fz_new_stext_device(ctx, st, opts);
+        fz_run_display_list(ctx, dl, dev, fz_identity, fz_infinite_rect, mk_ck());
+        mk_run_done(ctx, dev);
+    }
+    fz_always(ctx) fz_drop_device(ctx, dev);
+    fz_catch(ctx) { fz_drop_stext_page(ctx, st); fz_rethrow(ctx); }
+    return st;
 }
 
 /* Runs one extraction pass from the page, or from a display list of it when both passes are wanted (the content stream is then
@@ -731,9 +761,11 @@ static void raw_extract(fz_context *ctx, fz_page *page, fz_display_list *dl, int
     fz_try(ctx) {
         fz_init_stext_options(ctx, &opts);
         opts.flags = flags;
-        st = dl ? fz_new_stext_page_from_display_list(ctx, dl, &opts) : fz_new_stext_page_from_page(ctx, page, &opts);
+        st = dl ? stext_from_list(ctx, dl, &opts) : fz_new_stext_page_from_page_with_cookie(ctx, page, &opts, mk_ck());
+        mk_stop_check(ctx);                                     /* a run that was stopped returns the part that it had read */
         raw_collect(ctx, st, r);
         raw_dedupe(r);
+        mk_stop_check(ctx);
     }
     fz_always(ctx) fz_drop_stext_page(ctx, st);
     fz_catch(ctx) fz_rethrow(ctx);
@@ -871,6 +903,7 @@ static mk_textpage *index_build(raw_t *r, int pageno)
      * OR horizontally disjoint segments within a Ts baseline shift (|dy| <= 0.65 * size, total row span <= 1.8 * size: WP-4.7, R7). */
     for (i = 0; i < r->nseg;) {
         const seg_t *anchor = &r->seg[ord[i].idx];
+        if (mk_stopped()) goto done;
         float rb0 = anchor->b0, rb1 = anchor->b1, last_mid = (anchor->b0 + anchor->b1) * 0.5f;
         int j = i + 1, e;
         for (; j < r->nseg; j++) {                                  /* vertical writing: the glyphs of one column are one row */
@@ -944,6 +977,7 @@ static mk_textpage *index_build(raw_t *r, int pageno)
      * any other text. A row with no visible text is one run of everything, as before. The hidden run's quads are those of the hidden glyphs themselves. */
     for (i = 0; i < t->n_rows; i++) {
         const struct mk_row *rw = &t->rows[i];
+        if (mk_stopped()) goto done;
         int row_vis = 0, row_hid = 0, pass, npass;
         for (k = rw->first; k < rw->first + rw->n; k++) {
             const mk_char *c = &t->ch[k];
@@ -1258,7 +1292,7 @@ static int list_has_actualtext(fz_context *ctx, fz_display_list *dl)
         at_dev *d = (at_dev *)fz_new_derived_device(ctx, at_dev);
         dev = &d->super;
         d->super.begin_metatext = at_begin_metatext;
-        fz_run_display_list(ctx, dl, dev, fz_identity, fz_infinite_rect, NULL);
+        fz_run_display_list(ctx, dl, dev, fz_identity, fz_infinite_rect, mk_ck());
         fz_close_device(ctx, dev);
         found = d->found;
     }
@@ -1314,7 +1348,7 @@ static int page_is_drawn(fz_context *ctx, fz_page *pg, const raw_t *r)       /* 
         dr_dev *d = (dr_dev *)fz_new_derived_device(ctx, dr_dev);
         dev = &d->super;
         d->super.fill_path = dr_fill; d->super.stroke_path = dr_stroke;
-        fz_run_page(ctx, pg, dev, fz_identity, NULL);
+        fz_run_page(ctx, pg, dev, fz_identity, mk_ck());
         fz_close_device(ctx, dev);
         drawn = d->total >= DRAWN_SEGMENTS;
     }
@@ -1355,7 +1389,7 @@ mk_status mk_text_page(mk_session *s, int page, int flags, mk_textpage **out)
         }
         pg = fz_load_page(ctx, s->doc, page);
         if (s->pdf && !(flags & MK_TEXT_DISPLAYED)) {
-            tampered_tu = page_has_tampered_tounicode(ctx, s->pdf, pdf_page_resources(ctx, (pdf_page *)pg), 0);
+            tampered_tu = page_has_tampered_tounicode(ctx, s->pdf, ((pdf_page *)pg)->obj, pdf_page_resources(ctx, (pdf_page *)pg));
             dl = build_unclipped_list(ctx, (pdf_page *)pg);
             raw_extract(ctx, pg, dl, STEXT_FLAGS_PASS | FZ_STEXT_PRESERVE_IMAGES, &r1);
             if (!(flags & MK_TEXT_NO_ALT) && ((flags & MK_TEXT_FORCE_ALT) || list_has_actualtext(ctx, dl))) {
@@ -1365,11 +1399,12 @@ mk_status mk_text_page(mk_session *s, int page, int flags, mk_textpage **out)
         } else if (flags & MK_TEXT_NO_ALT) {
             raw_extract(ctx, pg, NULL, STEXT_FLAGS_PASS | FZ_STEXT_PRESERVE_IMAGES, &r1);
         } else {
-            dl = fz_new_display_list_from_page(ctx, pg);
+            dl = mk_new_page_list(ctx, pg);
             raw_extract(ctx, pg, dl, STEXT_FLAGS_PASS | FZ_STEXT_PRESERVE_IMAGES, &r1);
             if ((flags & MK_TEXT_FORCE_ALT) || list_has_actualtext(ctx, dl)) { alt_ran = 1; raw_extract(ctx, pg, dl, STEXT_FLAGS_PASS | FZ_STEXT_IGNORE_ACTUALTEXT, &r2); }
         }
         r1.drawn = page_is_drawn(ctx, pg, &r1);
+        mk_stop_check(ctx);
     }
     fz_always(ctx) {
         fz_drop_display_list(ctx, dl);
@@ -1391,6 +1426,7 @@ mk_status mk_text_page(mk_session *s, int page, int flags, mk_textpage **out)
     }
     t2 = mk_os_now_ms();
     raw_free(&r1); raw_free(&r2);
+    if (mk_stopped()) { mk_text_free(t); return mk_fail(s, MK_E_CANCELLED, "CANCELLED", "stopped"); }
     if (!t) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory while indexing page %d", page + 1);
     t->extract_ms = t1 - t0; t->index_ms = t2 - t1;
     t->alt_ran = alt_ran;

@@ -176,6 +176,7 @@ void        red_save_done(unsigned doc, int status, const char *report_json, con
 void        red_plan_hold(struct mk_verify_plan *plan);     // the apply job keeps the plan until the save
 void        red_report_request(int on, const char *in_path_utf8);   // the record of 5.6 beside the next save of this redaction (the confirmation's box)
 void        red_report_sanitise(const char *json);          // the apply job: the sanitise report that the record lists
+void red_plan_back(void);                                  // 1.0.3: the job that took it was cut off by an error: it is held as before
 struct mk_verify_plan *red_plan_take(void);                 // the held plan, for a second apply to extend; the caller holds it again
 
 /* helpers */

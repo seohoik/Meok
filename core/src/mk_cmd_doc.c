@@ -347,7 +347,8 @@ int mk_cmd_bench_render(mk_cli *cli, int argc, char **argv)
     mk_session *s = NULL;
     void *cctx = NULL;
     mk_json_out *j = &cli->out;
-    char spec[64];
+    char all[32];
+    const char *spec = all;
     char zs[128];
     char *tok, *save = NULL;
 
@@ -366,8 +367,8 @@ int mk_cmd_bench_render(mk_cli *cli, int argc, char **argv)
     t_open0 = mk_os_now_ms();
     if ((rc = open_input(cli, pos[0], OPT_VAL(opts, no, "--password"), OPT_SEEN(opts, no, "--no-repair"), &s)) != 0) return rc;
     t_open1 = mk_os_now_ms();
-    if (OPT_SEEN(opts, no, "--pages")) snprintf(spec, sizeof spec, "%s", OPT_VAL(opts, no, "--pages"));
-    else snprintf(spec, sizeof spec, "1-%d", mk_page_count(s));
+    snprintf(all, sizeof all, "1-%d", mk_page_count(s));
+    if (OPT_SEEN(opts, no, "--pages")) spec = OPT_VAL(opts, no, "--pages");
     np = parse_pages(spec, mk_page_count(s), &pages);
     if (np <= 0) {
         if (np == -2) rc = mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--pages starts beyond the last page (%d pages)", mk_page_count(s));

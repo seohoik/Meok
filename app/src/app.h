@@ -92,7 +92,11 @@ int         frame_info(dt_docinfo *out);                                 /* the 
 void        dt_docinfo_start(unsigned doc);                             /* one job on the doc thread: mk_doc_info and the font report; answers WM_MK_DOCINFO */
 
 void        dt_start(HWND notify);
-void        dt_stop(void);
+int         dt_stop(int wait_ms);                                       /* 1: the engine is still at work after wait_ms: end the process, tear nothing down */
+#define T_DTW 79                                                        /* 1.0.3: the timer of the window that looks after the doc thread while it has work */
+enum { DT_STUCK = 1, DT_SLOW = 2 };
+int         dt_watch(void);                                             /* WM_TIMER T_DTW: stops what takes too long; what the window has to do about it */
+void        dt_test_fault(int kind);                                    /* the self-test: the next job of this kind meets an engine error that nothing catches */
 void        dt_open(const char *path_utf8, unsigned doc);
 void        dt_open_recovered(const char *path_utf8, unsigned doc, const char *recovery_dir_utf8);   /* WP-2.8: open the same file from its recovery file (mk_recovery_open) */
 void        dt_set_wanted(const dt_item *items, int n, unsigned doc);   /* replaces the whole wanted list; aborts a stale in-flight render */
@@ -109,7 +113,7 @@ typedef struct { unsigned doc; int page; mk_textpage *t; } dt_text;             
 typedef struct {
     unsigned doc, find;
     int      scanned, pages;       /* pages searched so far, pages in the document */
-    int      done, font_fail, capped;
+    int      done, font_fail, capped, unread;      /* unread: done: pages that could not be read (1.0.3) */
     int      nh;                   /* hits in this batch */
     int     *page, *nq;            /* per hit: 0-based page, number of quads */
     mk_quad *q;                    /* all quads of the batch, hit after hit */

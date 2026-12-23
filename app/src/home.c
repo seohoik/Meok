@@ -438,7 +438,7 @@ void home_locate_done(const wchar_t *np)
     frame_open_file(np);
 }
 
-static int spawn_child(const char *path, int page)
+int home_spawn(const char *path, int page, int priv)              /* another Meok with this file; 1: it was started (in the self-test: written down) */
 {
     wchar_t exe[520], cmd[2200], *wp = app_utf8_to_w(path);
     wchar_t flags[600] = L"";
@@ -450,6 +450,7 @@ static int spawn_child(const char *path, int page)
     if (GetModuleHandleW(L"meokdev.dll")) wcscat(flags, L" --ui");               /* started through the development host */
     if (rf & 2) wcscat(flags, L" --ghost"); else if (rf & 1) wcscat(flags, L" --background");
     if (hist_test_profile()) { wchar_t *pd = app_utf8_to_w(hist_profile()); _snwprintf(flags + wcslen(flags), 300, L" --test-profile-dir \"%ls\"", pd); free(pd); }
+    if (priv) wcscat(flags, L" --private");
     _snwprintf(cmd, 2200, L"\"%ls\"%ls --page %d \"%ls\"", exe, flags, page, wp);
     WideCharToMultiByte(CP_UTF8, 0, cmd, -1, shown, (int)sizeof shown, NULL, NULL);
     if (hm.nspawn < MAX_SPAWN) snprintf(hm.spawn[hm.nspawn++], sizeof hm.spawn[0], "%s", shown);
@@ -458,7 +459,7 @@ static int spawn_child(const char *path, int page)
         si.cb = sizeof si;
         ok = CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
         if (ok) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-    }
+    } else ok = 1;
     free(wp);
     return ok;
 }
@@ -476,7 +477,7 @@ void home_reopen_unclosed(void)
     hist_session_drop_dead();                                                    /* they are being reopened: the old lines go */
     for (i = 0; i < np; i++) {
         if (i == 0) { wchar_t *w = app_utf8_to_w(paths[0]); frame_open_file_page(w, pages[0]); free(w); first = paths[0]; }
-        else { spawn_child(paths[i], pages[i]); }
+        else { home_spawn(paths[i], pages[i], 0); }
     }
     for (i = 0; i < np; i++) free(paths[i]);
     (void)first;

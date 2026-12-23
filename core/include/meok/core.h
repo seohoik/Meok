@@ -368,6 +368,20 @@ void        mk_render_cookie_abort(mk_render_cookie *c);       /* safe from any 
 void        mk_render_cookie_free(mk_render_cookie *c);
 mk_status   mk_render_list_ex(void *fz_ctx_clone, void *display_list, float zoom, int rotate, mk_rect clip,
                               int *w, int *h, unsigned char **bgra_out, mk_render_cookie *c);
+/* 1.0.3: reads that another thread can stop, and errors that nothing caught.
+ * mk_stop_use: from now on the reads of the calling thread (a page's display list, its text, the bookmarks, the labels, the font report) look at this cookie;
+ * after mk_render_cookie_abort() they end at the next step and return MK_E_CANCELLED, never a part of an answer. NULL: no read of this thread is stopped (as it was
+ * before, and as every edit, save, redaction and verification needs it). mk_stopped: 1 when the calling thread's cookie was aborted.
+ * mk_guarded: runs fn(arg); 0 when it ran to its end, 1 when an engine error that nothing caught cut it off. Without a guard MuPDF ends the program there. What fn had
+ * allocated is lost; the caller reports the failure and, when fn was working on a session, calls mk_after_cutoff() before it uses the session again (an unfinished change
+ * is taken back). Guards nest. */
+void        mk_stop_use(mk_render_cookie *c);
+int         mk_stopped(void);
+int         mk_guarded(void (*fn)(void *arg), void *arg);
+void        mk_after_cutoff(mk_session *s);
+void        mk_test_uncaught(mk_session *s);                   /* the tests: an engine error outside every fz_try; does not return */
+/* 1 while a file is being written by this process (any thread may ask): the program must not be ended then. */
+int         mk_saving(void);
 /* 1 when MuPDF had to repair the file (design 6.9 "Damaged file"): the shell shows the notice. Cheap; mk_doc_info() is not. */
 int         mk_was_repaired(mk_session *s);
 int         mk_reload_count(mk_session *s);          /* 1.0.1: how often a save has replaced the document by the saved file, which numbers its objects anew: object numbers kept from an earlier count are void */
@@ -585,6 +599,8 @@ mk_status   mk_outline(mk_session *s, mk_outline_item **items, int *n);
 void        mk_outline_free(mk_outline_item *items, int n);
 int         mk_has_page_labels(mk_session *s);
 mk_status   mk_page_label(mk_session *s, int page, char *buf, int cap);
+/* 1.0.3: the labels of the pages 0 .. n - 1 at once, each in its own `stride` bytes of buf: the tree is read one time, not once per page. */
+mk_status   mk_page_labels(mk_session *s, char *buf, int n, int stride);
 
 /* ===== WP-1.6 additions: redaction (mk_redact.c, mk_redact_scan.c, design 5.4); the 4.5 block above is unchanged =====
  * mk_mark (4.5): page is 0-based; quads are in page space (points, top left, after /Rotate and the crop box) and are the exact union of the

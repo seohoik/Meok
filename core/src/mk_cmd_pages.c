@@ -269,7 +269,8 @@ int mk_cmd_pages(mk_cli *cli, int argc, char **argv)
 
     /* --rotate "1-3:90;7:-90" */
     if (SEEN(o, no, "--rotate")) {
-        char buf[256], *group, *save = NULL;
+        char buf[8192], *group, *save = NULL;
+        if (strlen(VAL(o, no, "--rotate")) >= sizeof buf) { rc = mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "the --rotate list is too long"); goto done; }
         snprintf(buf, sizeof buf, "%s", VAL(o, no, "--rotate"));
         for (group = strtok_s(buf, ";", &save); group; group = strtok_s(NULL, ";", &save)) {
             char *colon = strrchr(group, ':');
@@ -292,6 +293,7 @@ int mk_cmd_pages(mk_cli *cli, int argc, char **argv)
         char spec[2200], file[2200], *at, *q;
         const char *range;
         int at_pos = p.n + 1, src = 0, count = 0;
+        if (strlen(opt(o, no, "--insert")->val[j]) >= sizeof spec) { rc = mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "the --insert item is too long"); goto done; }
         snprintf(spec, sizeof spec, "%s", opt(o, no, "--insert")->val[j]);
         at = strrchr(spec, '@');
         if (at) {

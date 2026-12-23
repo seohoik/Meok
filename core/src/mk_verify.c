@@ -900,13 +900,93 @@ static int pats_init(vctx *v, char *const *expect, int n)
     return 0;
 }
 
+/* Every check. 1.0.3: an engine error that no check caught comes out of here (mk_verify_image): the file is then reported as not checked, and is not saved. */
+static void run_checks(vctx *v, mk_session *s, const mk_verify_plan *plan, int np, mk_progress *p)
+{
+    double t0;
+    int pg;
+    if (s) {
+        /* V1 and V2: one text index per page that is marked or (when there are targets) every page */
+        int want1 = plan->n_area > 0, want2 = plan->n_expect > 0, second = v->loose != NULL;
+        if (want1) vk_ran(v, V1);
+        if (want2) vk_ran(v, V2);
+        if (second) vk_ran(v, V11);
+        if (p) { p->progress = 0; p->progress_max = np + 4; }
+        t0 = mk_os_now_ms();
+        for (pg = 0; pg < np && (want1 || want2 || second); pg++) {
+            mk_textpage *t = NULL;
+            int marked = page_has_area(plan, pg);
+            if (!marked && !want2 && !second) continue;
+            if (p && p->abort) break;
+            if (mk_text_page(s, pg, 0, &t) != MK_OK) {
+                char en[160];
+                snprintf(en, sizeof en, "the text of page %d could not be read", pg + 1);
+                vk_add(v, marked ? V1 : V2, SEV_FAIL, pg, 0, -1, 0, "page text", en, "글자를 읽을 수 없어 확인하지 못했습니다.");
+                continue;
+            }
+            v->pages_checked++;
+            if (t->unreliable) {                                                          /* WP-4.G (RR-3): the text layer may differ from what is drawn: "0 remaining" is then no proof for this page */
+                char en[200], ko[220];
+                snprintf(en, sizeof en, "the text of page %d cannot be trusted (it may not read as it is drawn): this page was not verified by its text, check it by eye", pg + 1);
+                snprintf(ko, sizeof ko, "%d쪽의 글자 정보를 믿을 수 없어 이 쪽은 글자로 확인하지 못했습니다. 눈으로 직접 확인하세요.", pg + 1);
+                vk_add(v, marked ? V1 : V2, SEV_WARN, pg, 0, -1, 0, "text layer", en, ko);
+                if (v->n_unrel < 64) v->unrel[v->n_unrel++] = pg;
+            }
+            if (marked) { v1_page(v, pg, t, 0); if (t->alt) v1_page(v, pg, t->alt, 1); v1_ink(v, pg); }
+            if (want2) { v2_page(v, pg, t, 0); if (t->alt) v2_page(v, pg, t->alt, 1); }
+            if (second) { vk_loose_page(v, v->loose, pg, t, 0); if (t->alt) vk_loose_page(v, v->loose, pg, t->alt, 1); }
+            mk_text_free(t);
+            if (p) p->progress = pg + 1;
+        }
+        if (want2) vk_undrawn(v);
+        if (mk_fonts_require(s) != MK_OK) {
+            if (want1) vk_cannot(v, V1, "the system fonts could not be loaded, so text cannot be read reliably");
+            if (want2) vk_cannot(v, V2, "the system fonts could not be loaded, so text cannot be read reliably");
+        }
+        ms_of(v, want1 ? V1 : V2, t0);
+
+        /* V3 and V4/V5/V6 */
+        t0 = mk_os_now_ms();
+        vk_nonpage(v);
+        ms_of(v, V3, t0);
+        if (plan->n_area > 0) {
+            vk_ran(v, V4); vk_ran(v, V5);
+            t0 = mk_os_now_ms();
+            for (pg = 0; pg < np; pg++) {
+                if (!page_has_area(plan, pg)) continue;
+                if (p && p->abort) break;
+                vk_replay_page(v, pg);
+                if (p) p->progress = np + 1;
+            }
+            ms_of(v, V4, t0);
+            if (plan->n_shared > 0) { vk_ran(v, V6); t0 = mk_os_now_ms(); vk_shared(v); ms_of(v, V6, t0); }
+        }
+    }
+
+    /* V7 and V8: the bytes of the file, whether or not it opened */
+    t0 = mk_os_now_ms();
+    vk_ran(v, V7);
+    vk_revisions(v);
+    if (s && plan->cleanup) vk_cleanup(v);
+    ms_of(v, V7, t0);
+    t0 = mk_os_now_ms();
+    if (plan->n_expect > 0) {
+        vk_ran(v, V8);
+        if (s) mk_verify_raw_entry(v);        /* vk_raw, or in meokdev.dll the entry of mk_test_v8.c (WP-3.2, C119) */
+        else vk_cannot(v, V8, "the file could not be opened: encrypted or damaged streams cannot be searched");      /* bytes that cannot be read prove nothing */
+    }
+    ms_of(v, V8, t0);
+    if (plan->ocr && s) { t0 = mk_os_now_ms(); v10_run(v, s, np); ms_of(v, V10, t0); }
+    else vk_note(v, V10, "not asked for: image text recognition was not used on this document");
+}
+
 mk_status mk_verify_image(const unsigned char *img, size_t n, const char *password, const mk_verify_plan *plan, const mk_vopts *vo,
                           mk_json_out *report, mk_progress *p, int *passed)
 {
     vctx v;
     mk_session *s = NULL;
     mk_status st;
-    int np = 0, pg, i, any_fail = 0;
+    int np = 0, i, any_fail = 0;
     double t0, tt0 = mk_os_now_ms();
     mk_vopts none;
     if (!img || !plan || !passed) return MK_E_ARG;
@@ -941,81 +1021,15 @@ mk_status mk_verify_image(const unsigned char *img, size_t n, const char *passwo
     }
     ms_of(&v, V9, t0);
 
+    if (s && plan->second && !(v.loose = vk_loose_new())) { mk_close(s); free_ctx(&v); return MK_E_INTERNAL; }
     if (s) {
-        /* V1 and V2: one text index per page that is marked or (when there are targets) every page */
-        int want1 = plan->n_area > 0, want2 = plan->n_expect > 0, second;
-        if (plan->second && !(v.loose = vk_loose_new())) { mk_close(s); free_ctx(&v); return MK_E_INTERNAL; }
-        second = v.loose != NULL;
-        if (want1) vk_ran(&v, V1);
-        if (want2) vk_ran(&v, V2);
-        if (second) vk_ran(&v, V11);
-        if (p) { p->progress = 0; p->progress_max = np + 4; }
-        t0 = mk_os_now_ms();
-        for (pg = 0; pg < np && (want1 || want2 || second); pg++) {
-            mk_textpage *t = NULL;
-            int marked = page_has_area(plan, pg);
-            if (!marked && !want2 && !second) continue;
-            if (p && p->abort) break;
-            if (mk_text_page(s, pg, 0, &t) != MK_OK) {
-                char en[160];
-                snprintf(en, sizeof en, "the text of page %d could not be read", pg + 1);
-                vk_add(&v, marked ? V1 : V2, SEV_FAIL, pg, 0, -1, 0, "page text", en, "글자를 읽을 수 없어 확인하지 못했습니다.");
-                continue;
-            }
-            v.pages_checked++;
-            if (t->unreliable) {                                                          /* WP-4.G (RR-3): the text layer may differ from what is drawn: "0 remaining" is then no proof for this page */
-                char en[200], ko[220];
-                snprintf(en, sizeof en, "the text of page %d cannot be trusted (it may not read as it is drawn): this page was not verified by its text, check it by eye", pg + 1);
-                snprintf(ko, sizeof ko, "%d쪽의 글자 정보를 믿을 수 없어 이 쪽은 글자로 확인하지 못했습니다. 눈으로 직접 확인하세요.", pg + 1);
-                vk_add(&v, marked ? V1 : V2, SEV_WARN, pg, 0, -1, 0, "text layer", en, ko);
-                if (v.n_unrel < 64) v.unrel[v.n_unrel++] = pg;
-            }
-            if (marked) { v1_page(&v, pg, t, 0); if (t->alt) v1_page(&v, pg, t->alt, 1); v1_ink(&v, pg); }
-            if (want2) { v2_page(&v, pg, t, 0); if (t->alt) v2_page(&v, pg, t->alt, 1); }
-            if (second) { vk_loose_page(&v, v.loose, pg, t, 0); if (t->alt) vk_loose_page(&v, v.loose, pg, t->alt, 1); }
-            mk_text_free(t);
-            if (p) p->progress = pg + 1;
+        fz_try(s->ctx) run_checks(&v, s, plan, np, p);
+        fz_catch(s->ctx) {
+            char en[300];
+            snprintf(en, sizeof en, "a check stopped with an error, so the file was not checked completely (%s)", fz_caught_message(s->ctx));
+            vk_add(&v, V9, SEV_FAIL, -1, 0, -1, 0, "file", en, "검증을 끝까지 하지 못했습니다.");
         }
-        if (want2) vk_undrawn(&v);
-        if (mk_fonts_require(s) != MK_OK) {
-            if (want1) vk_cannot(&v, V1, "the system fonts could not be loaded, so text cannot be read reliably");
-            if (want2) vk_cannot(&v, V2, "the system fonts could not be loaded, so text cannot be read reliably");
-        }
-        ms_of(&v, want1 ? V1 : V2, t0);
-
-        /* V3 and V4/V5/V6 */
-        t0 = mk_os_now_ms();
-        vk_nonpage(&v);
-        ms_of(&v, V3, t0);
-        if (plan->n_area > 0) {
-            vk_ran(&v, V4); vk_ran(&v, V5);
-            t0 = mk_os_now_ms();
-            for (pg = 0; pg < np; pg++) {
-                if (!page_has_area(plan, pg)) continue;
-                if (p && p->abort) break;
-                vk_replay_page(&v, pg);
-                if (p) p->progress = np + 1;
-            }
-            ms_of(&v, V4, t0);
-            if (plan->n_shared > 0) { vk_ran(&v, V6); t0 = mk_os_now_ms(); vk_shared(&v); ms_of(&v, V6, t0); }
-        }
-    }
-
-    /* V7 and V8: the bytes of the file, whether or not it opened */
-    t0 = mk_os_now_ms();
-    vk_ran(&v, V7);
-    vk_revisions(&v);
-    if (s && plan->cleanup) vk_cleanup(&v);
-    ms_of(&v, V7, t0);
-    t0 = mk_os_now_ms();
-    if (plan->n_expect > 0) {
-        vk_ran(&v, V8);
-        if (s) mk_verify_raw_entry(&v);        /* vk_raw, or in meokdev.dll the entry of mk_test_v8.c (WP-3.2, C119) */
-        else vk_cannot(&v, V8, "the file could not be opened: encrypted or damaged streams cannot be searched");      /* bytes that cannot be read prove nothing */
-    }
-    ms_of(&v, V8, t0);
-    if (plan->ocr && s) { t0 = mk_os_now_ms(); v10_run(&v, s, np); ms_of(&v, V10, t0); }
-    else vk_note(&v, V10, "not asked for: image text recognition was not used on this document");
+    } else run_checks(&v, NULL, plan, np, p);
     if (v.loose) {
         char note[200];
         snprintf(note, sizeof note, "%d possible number(s) that the search did not list; read: the text of %d page(s) and every string outside them; %d page(s) are pictures, which this check cannot read",

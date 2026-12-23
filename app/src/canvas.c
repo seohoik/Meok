@@ -201,6 +201,9 @@ static dt_item make_item(int p, int tiled, int tx, int ty, int prio)
     return it;
 }
 
+/* A page is drawn in tiles above 200 %, and (1.0.3) when its bitmap alone is too much for the cache: a large plan took 500 MB for one picture and stayed white above 1 GB. */
+static int page_tiled(int p) { return cv.pct > 200.5f || (size_t)cv.wpx[p] * (size_t)cv.hpx[p] * 4 > cache_budget() * 8 / 10; }
+
 static int g_centre;
 static int cmp_dist(const void *a, const void *b)
 {
@@ -215,14 +218,14 @@ static int cmp_dist(const void *a, const void *b)
 static void request(void)
 {
     dt_item items[MAX_ITEMS];
-    int n = 0, p, p0, p1, tiled = cv.pct > 200.5f;
+    int n = 0, p, p0, p1;
     size_t set_bytes = 0;
     if (cv.state != 2 || cv.npages < 1 || cv.cw < 1 || cv.ch < 1) return;
     visible_range(&p0, &p1);
     for (p = imax(0, p0 - PREFETCH); p <= imin(cv.npages - 1, p1 + PREFETCH) && n < MAX_ITEMS; p++) {
         int py = cv.ytop[p] - cv.sy, px = page_x(p);
         int vis = p >= p0 && p <= p1;
-        if (!tiled) {
+        if (!page_tiled(p)) {
             dt_item it = make_item(p, 0, 0, 0, vis ? 0 : 1);
             size_t bytes = (size_t)cv.wpx[p] * (size_t)cv.hpx[p] * 4;
             int have = cache_get(&it) != NULL;
@@ -254,14 +257,14 @@ static void request(void)
 /* WP-3.5 (C46): a bitmap stays through a save when the window shows it: the page is on the screen and, above 200 %, the tile meets the view. Every other bitmap is freed before the save
  * (a save of a large scan peaked at 252 MiB with 91 MiB of them in the cache). Nothing is asked of the doc thread: the pictures that the window needs after the save are asked for
  * by the next request() as for any scroll, and the visible page, which stays, is on the screen all along (the save reloads the session and marks nothing dirty by itself). */
-typedef struct { int p0, p1, tiled; } keep_view;
+typedef struct { int p0, p1; } keep_view;
 
 static int keep_for_save(const cache_entry *e, void *user)
 {
     const keep_view *k = (const keep_view *)user;
     int p = e->key.page;
     if (p < k->p0 || p > k->p1) return 0;
-    if (k->tiled && !e->key.whole) {
+    if (!e->key.whole) {
         int px = page_x(p), py = cv.ytop[p] - cv.sy;
         if (px + e->key.px1 <= 0 || px + e->key.px0 >= cv.cw || py + e->key.py1 <= 0 || py + e->key.py0 >= cv.ch) return 0;
     }
@@ -279,7 +282,6 @@ void canvas_release_for_save(void)
     if (cv.state != 2 || cv.npages < 1) cache_clear();
     else {
         visible_range(&k.p0, &k.p1);
-        k.tiled = cv.pct > 200.5f;
         cache_retain(keep_for_save, &k);
     }
     g_rel.kept_n = cache_count();
@@ -288,12 +290,12 @@ void canvas_release_for_save(void)
 
 int canvas_missing_visible(void)
 {
-    int p, p0, p1, missing = 0, tiled = cv.pct > 200.5f;
+    int p, p0, p1, missing = 0;
     if (cv.state != 2 || cv.npages < 1) return 0;
     visible_range(&p0, &p1);
     for (p = p0; p <= p1; p++) {
         int py = cv.ytop[p] - cv.sy, px = page_x(p), tx, ty;
-        if (!tiled) { dt_item it = make_item(p, 0, 0, 0, 0); if (!cache_get(&it)) missing++; continue; }
+        if (!page_tiled(p)) { dt_item it = make_item(p, 0, 0, 0, 0); if (!cache_get(&it)) missing++; continue; }
         for (ty = imax(0, -py) / TILE; ty <= (imin(cv.hpx[p], cv.ch - py) - 1) / TILE; ty++)
             for (tx = imax(0, -px) / TILE; tx <= (imin(cv.wpx[p], cv.cw - px) - 1) / TILE; tx++) {
                 dt_item it = make_item(p, 1, tx, ty, 0);
@@ -662,7 +664,7 @@ static void draw_message(HDC dc)
 static int paint_pages(HDC dc)                               /* returns the number of visible tiles without a current bitmap */
 {
     RECT all = {0, 0, cv.cw, cv.ch};
-    int p, p0, p1, missing = 0, tiled = cv.pct > 200.5f, i;
+    int p, p0, p1, missing = 0, i;
     FillRect(dc, &all, cv.bg);
     visible_range(&p0, &p1);
     for (p = p0; p <= p1; p++) {
@@ -673,7 +675,7 @@ static int paint_pages(HDC dc)                               /* returns the numb
             const cache_entry *e = cache_at(i);
             if (e->key.doc == cv.doc && e->key.page == p && (e->key.scale != cv.scale || e->dirty)) { stretch_stale(dc, e, px, py); if (e->dirty) edited = 1; }
         }
-        if (!tiled) {
+        if (!page_tiled(p)) {
             dt_item it = make_item(p, 0, 0, 0, 0);
             const cache_entry *e = cache_get(&it);
             if (e) { blit(dc, e, px, py, cv.cw, cv.ch); if (p == 0) cv.first_blit_page0 = 1; }
@@ -1019,7 +1021,7 @@ void canvas_dump(mk_json_out *j)
     mk_json_kint(j, "content_h", cv.total_h);
     mk_json_kint(j, "content_w", cv.max_w + 2 * cv.pad);
     mk_json_kint(j, "pad", cv.pad);
-    mk_json_kbool(j, "tiled", cv.pct > 200.5f);
+    mk_json_kbool(j, "tiled", cv.state == 2 && cv.npages > 0 ? page_tiled(cv.cur_page) : cv.pct > 200.5f);
     mk_json_kbool(j, "hbar", cv.hbar);
     mk_json_kint(j, "missing_visible", canvas_missing_visible());
     if (cv.state == 2 && cv.npages > 0) {

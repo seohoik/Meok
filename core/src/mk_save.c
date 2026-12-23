@@ -294,7 +294,25 @@ void mk_backup_name(const char *target, char *out, size_t cap)
 
 /* ---------------------------------------------------------------- mk_save */
 
+static mk_status save_run(mk_session *s, const char *target_utf8, const mk_save_opts *o_in, mk_json_out *report, mk_progress *p);
+
+/* 1.0.3: a window that leaves an engine behind (docthread.c) asks here first: a program that is writing a file is never ended */
+static _Atomic int g_saving;
+static _Thread_local int t_saving;
+int  mk_saving(void) { return g_saving > 0; }
+int  mk_saving_here(void) { return t_saving; }
+void mk_saving_add(int d) { t_saving += d; g_saving += d; }
+
 mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_in, mk_json_out *report, mk_progress *p)
+{
+    mk_status st;
+    mk_saving_add(1);
+    st = save_run(s, target_utf8, o_in, report, p);
+    mk_saving_add(-1);
+    return st;
+}
+
+static mk_status save_run(mk_session *s, const char *target_utf8, const mk_save_opts *o_in, mk_json_out *report, mk_progress *p)
 {
     mk_save_opts defaults;
     const mk_save_opts *o = o_in;

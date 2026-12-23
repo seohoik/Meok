@@ -17,7 +17,7 @@
 
 #include "mk_internal.h"
 
-#define MK_TEST_SUITES(X) X(json) X(cli) X(engine) X(session) X(save) X(fonts) X(text) X(pages) X(pii) X(name) X(stamp) X(annot) X(redact) X(edit) X(sanitize) X(prop) X(verify) X(v8) X(actual) X(ocr) X(recover) X(bridge) X(xmp)
+#define MK_TEST_SUITES(X) X(json) X(cli) X(engine) X(session) X(save) X(fonts) X(text) X(pages) X(pii) X(name) X(stamp) X(annot) X(redact) X(edit) X(sanitize) X(prop) X(verify) X(v8) X(actual) X(ocr) X(recover) X(bridge) X(xmp) X(robust)
 
 #define X(s) extern const mk_test_case mk_tests_##s[];
 MK_TEST_SUITES(X)

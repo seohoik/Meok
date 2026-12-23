@@ -55,6 +55,7 @@ static struct {
     int      testmode;                      /* --selftest-ui was asked for: from the first line of start-up the shell never takes the keyboard */
     int      restore_page;
     int      zoom_only;                     /* an explicit page (--page, SumatraPDF) was given: only the zoom comes from history; the value is that page */
+    int      handed;                       /* 1.0.3: the file that was to be opened went to another Meok, and this one ends */
     int      private_doc, start_private, from_sumatra, is_reload, restore_wait, prev_count, hv_dirty, hv_page, hist_started;
     int      ending;                        /* 1.0.1: the session ends (WM_ENDSESSION): what the next start needs stays on the disk */
     int      recover_next, keep_rec_once;   /* WP-2.8: the next open is from the recovery file of the document; the next open keeps the recovery file */
@@ -843,6 +844,7 @@ void frame_open_file_ex(const wchar_t *path, int page, int priv)
     _snwprintf(fr.path, 1040, L"%ls", path);
     _snwprintf(fr.left, 512, L"%ls", ui_w(US_OPENING));
     fr.repaired = 0;
+    fr.handed = 0;
     fr.info_ok = fr.info_asked = fr.safety_told = fr.safety_off = 0;
     fr.denied = fr.owner = 0;
     memset(&fr.info, 0, sizeof fr.info);
@@ -1198,6 +1200,22 @@ static void session_end(HWND h, int ends, LPARAM why)
     if (why & ENDSESSION_CLOSEAPP) DestroyWindow(h);               /* an installer needs the files of the program: it waits for the exit */
 }
 
+/* 1.0.3: a file is waiting to be opened and the engine is still inside the old one (a path with millions of points, a mesh: one step that nothing can stop). The file goes to a new Meok
+ * and this one ends; dt_stop() then ends the process without touching what the engine is working on. Nothing is lost by it: what had to be asked about the old document was
+ * asked before the new one was asked for. The self-test writes the command line down and stays. */
+static void hand_over(void)
+{
+    char *u;
+    int page = fr.page0 > 0 ? fr.page0 : 0;
+    if (fr.handed || !fr.path[0]) return;
+    fr.handed = 1;
+    u = app_w_to_utf8(fr.path);
+    inst_release();                                              /* the new window is the one that has the file open */
+    if (!u || !home_spawn(u, page, fr.private_doc)) { inst_acquire(fr.path, page); free(u); return; }      /* it could not be started: this window goes on waiting */
+    free(u);
+    if (!st_active()) DestroyWindow(fr.hwnd);
+}
+
 static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     switch (m) {
@@ -1327,7 +1345,11 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_MK_HISTORY: hist_on_snap((hist_snap *)lp); home_on_history(); snapshot_arrived(); return 0;
     case WM_MK_EXIST: hist_on_exist((hist_exist *)lp); home_on_exist(); return 0;
     case WM_MK_SETTLED: on_settled(); return 0;
-    case WM_TIMER: if (wp == T_HIST) frame_view_flush(); else if (wp == T_REC) rec_tick(); return 0;
+    case WM_TIMER:
+        if (wp == T_HIST) frame_view_flush();
+        else if (wp == T_REC) rec_tick();
+        else if (wp == T_DTW) { int w = dt_watch(); if (w == DT_STUCK) hand_over(); else if (w == DT_SLOW) frame_notice(ui_w(US_PAGE_SLOW)); }
+        return 0;
     case WM_COPYDATA: {                                        /* another Meok was asked to open the file this window shows (design 4.1) */
         int page = 0;
         if (!inst_on_copydata((const COPYDATASTRUCT *)lp, &page)) return FALSE;
@@ -1345,7 +1367,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_ENDSESSION: session_end(h, wp != 0, lp); return 0;
     case WM_DESTROY:
         red_stop();                                                     /* 1.0.1: the doc thread is waited for */
-        if (!fr.ending) rec_doc_gone();                                 /* WP-2.8: every ordinary exit is a clean close; only a kill leaves a recovery file (1.0.1: and the end of the session) */
+        if (!fr.ending && !fr.handed) rec_doc_gone();                                 /* WP-2.8: every ordinary exit is a clean close; only a kill leaves a recovery file (1.0.1: and the end of the session) */
         frame_view_flush();
         if (!fr.ending && fr.hpath[0] && !fr.private_doc) hist_session_clear();      /* a normal exit leaves no "unclosed" line behind */
         ov_free();
@@ -1422,6 +1444,7 @@ void frame_dump(mk_json_out *j)
     u = app_w_to_utf8(right); mk_json_kstr(j, "status_right", u); free(u);
     u = app_w_to_utf8(fr.path); mk_json_kstr(j, "path", u); free(u);
     mk_json_kbool(j, "repaired", fr.repaired);
+    mk_json_kbool(j, "handed_over", fr.handed);
     mk_json_kbool(j, "perm_restricted", fr.denied != 0);
     mk_json_kint(j, "perm_denied", fr.denied);                                    /* WP-2.9 */
     mk_json_kbool(j, "perm_owner", fr.owner);
@@ -1706,7 +1729,7 @@ int mk_app_main_utf8(int argc, char **argv)
             snprintf(msg, sizeof msg, "meok --selftest-ui: %s\n", st_error());
             { DWORD done; HANDLE h = GetStdHandle(STD_ERROR_HANDLE); if (h && h != INVALID_HANDLE_VALUE) WriteFile(h, msg, (DWORD)strlen(msg), &done, NULL); }
             DestroyWindow(fr.hwnd);
-            dt_stop();
+            dt_stop(5000);
             return 2;
         }
     }
@@ -1727,7 +1750,7 @@ int mk_app_main_utf8(int argc, char **argv)
     rec_shutdown();                                           /* WP-2.8: a recovery file that a clean exit deletes is deleted before the doc thread stops */
     hist_stop();                                              /* the writer finishes what is queued (at most 1.5 s) */
     settings_async_wait(1500);                                /* WP-1.20: and the settings that were queued */
-    dt_stop();
     if (st_active()) rc = st_exit_code();
+    if (dt_stop(fr.handed ? 0 : 5000)) TerminateProcess(GetCurrentProcess(), (UINT)rc);      /* 1.0.3: the engine is still at work: its memory is not touched, and neither is any teardown */
     return rc;
 }

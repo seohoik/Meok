@@ -214,7 +214,7 @@ int mk_cmd_text(mk_cli *cli, int argc, char **argv)
     mk_hit *hits = NULL;
     mk_session *s = NULL;
     mk_json_out *j = &cli->out, warn;
-    char spec[64] = "1-1000000";
+    const char *spec = "1-1000000";
     int failed = 0;
     unsigned long long pmem[50], pmem0 = 0;
     mk_memcounters mc;
@@ -243,7 +243,7 @@ int mk_cmd_text(mk_cli *cli, int argc, char **argv)
         mk_close(s);
         return mk_cli_fail(cli, MK_EXIT_OPEN, "DAMAGED", "The file is damaged (it needed repair) and --no-repair was given.");
     }
-    if (SEEN("--pages")) snprintf(spec, sizeof spec, "%s", VAL("--pages"));
+    if (SEEN("--pages")) spec = VAL("--pages");
     np = parse_pages(spec, mk_page_count(s), &pages);
     if (np < 0 || np == 0) {
         rc = np == -2 ? mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--pages starts beyond the last page (%d pages)", mk_page_count(s))

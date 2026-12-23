@@ -77,6 +77,7 @@ mk_status mk_fail(mk_session *s, mk_status st, const char *code, const char *fmt
 mk_status mk_fail_fz(mk_session *s, fz_context *ctx, mk_status st, const char *code, const char *what)
 {
     const char *m = ctx ? fz_caught_message(ctx) : "";
+    if (mk_stopped()) return mk_fail(s, MK_E_CANCELLED, "CANCELLED", "stopped");       /* 1.0.3: another thread stopped this read: the file has no fault */
     if (m && strstr(m, "brotli compression not enabled")) {                 /* WP-2.7 (C48): a valid PDF 2.0 file with a compression this build cannot read is not a damaged file */
         code = "COMPRESSION_UNSUPPORTED";
         what = "The file uses Brotli compression (PDF 2.0), which this version cannot read. The file is not damaged";
@@ -119,9 +120,32 @@ const char *mk_error_text_ko(const char *code)
 
 /* ---------------------------------------------------------------- contexts */
 
+/* 1.0.3: an engine error outside every fz_try. fz_throw() then prints one last message and ends the program with exit(1): in the window that takes unsaved work with it, without
+ * a word. A guard is the place to go back to instead. The message is the only hook that MuPDF gives (source/fitz/error.c, throw()); no engine lock is held there, and the error
+ * stack of the context is at its base, so the context can be used again. */
+typedef struct guard { fz_jmp_buf buf; struct guard *outer; int saving; } guard;
+static _Thread_local guard *t_guard;
+
+int mk_guarded(void (*fn)(void *arg), void *arg)
+{
+    guard g;
+    g.outer = t_guard;
+    g.saving = mk_saving_here();
+    t_guard = &g;
+    if (fz_setjmp(g.buf)) { mk_saving_add(g.saving - mk_saving_here()); return 1; }     /* on_mupdf_message() put t_guard back */
+    fn(arg);
+    t_guard = g.outer;
+    return 0;
+}
+
 static void on_mupdf_message(void *user, const char *message)
 {
     mk_diag *d = (mk_diag *)user;
+    if (t_guard && strcmp(message, "aborting process from uncaught error!") == 0) {
+        guard *g = t_guard;
+        t_guard = g->outer;
+        fz_longjmp(g->buf, 1);
+    }
     if (!d) return;
     d->total++;
     if (d->n < (int)(sizeof d->msg / sizeof d->msg[0])) snprintf(d->msg[d->n++], sizeof d->msg[0], "%s", message);
@@ -520,6 +544,21 @@ mk_status mk_run_op(mk_session *s, const char *title, mk_op_fn fn, void *arg)
     return st;
 }
 
+void mk_test_uncaught(mk_session *s) { fz_throw(s->ctx, FZ_ERROR_GENERIC, "test"); }
+
+/* 1.0.3: after mk_guarded() said that work on this session was cut off: what was half changed is taken back, as mk_run_op() does for an error that it caught */
+void mk_after_cutoff(mk_session *s)
+{
+    int k, more = 1;
+    if (!s || !s->pdf) return;
+    for (k = 0; k < 64 && more; k++) {                               /* an operation inside an operation: the engine throws when there is none left */
+        fz_try(s->ctx) pdf_abandon_operation(s->ctx, s->pdf);
+        fz_catch(s->ctx) { fz_ignore_error(s->ctx); more = 0; }
+    }
+    mk_forget_resources(s);
+    s->generation++;
+}
+
 int mk_can_undo(mk_session *s)
 {
     int v = 0;
@@ -617,7 +656,7 @@ static void fonts_summary(fz_context *ctx, pdf_document *pdf, int pages, mk_json
     fz_var(embedded);
     fz_var(type3);
     fz_var(nn);
-    for (p = 0; p < pages; p++) {
+    for (p = 0; p < pages && !mk_stopped(); p++) {
         int i, nf;
         fz_try(ctx) {
             pdf_obj *pg = pdf_lookup_page_obj(ctx, pdf, p);

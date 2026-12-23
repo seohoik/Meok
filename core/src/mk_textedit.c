@@ -294,11 +294,10 @@ static int has_tag(const char *n)
 
 /* Is a font of this name, in the resources of the page or of the forms it draws, embedded (a font file in its descriptor)? 2: as TrueType. MuPDF's own flags cannot say: the base 14
  * fonts are not substitutes in its sense, yet there is nothing of them in the file. */
-static int pdf_embedded(fz_context *ctx, pdf_obj *res, const char *name, int depth, int *seen, int *nseen)
+static int embedded_here(fz_context *ctx, pdf_obj *res, const char *name)
 {
-    pdf_obj *fd = pdf_dict_get(ctx, res, PDF_NAME(Font)), *xo = pdf_dict_get(ctx, res, PDF_NAME(XObject));
+    pdf_obj *fd = pdf_dict_get(ctx, res, PDF_NAME(Font));
     int i, n = pdf_dict_len(ctx, fd);
-    if (depth > 4) return 0;
     for (i = 0; i < n; i++) {
         pdf_obj *f = pdf_dict_get_val(ctx, fd, i), *d = f;
         if (pdf_name_eq(ctx, pdf_dict_get(ctx, f, PDF_NAME(Subtype)), PDF_NAME(Type0))) d = pdf_array_get(ctx, pdf_dict_get(ctx, f, PDF_NAME(DescendantFonts)), 0);
@@ -310,17 +309,30 @@ static int pdf_embedded(fz_context *ctx, pdf_obj *res, const char *name, int dep
         if (pdf_dict_get(ctx, d, PDF_NAME(FontFile2))) return 2;
         if (pdf_dict_get(ctx, d, PDF_NAME(FontFile)) || pdf_dict_get(ctx, d, PDF_NAME(FontFile3))) return 1;
     }
-    n = pdf_dict_len(ctx, xo);
-    for (i = 0; i < n; i++) {
-        pdf_obj *x = pdf_dict_get_val(ctx, xo, i);
-        int num = pdf_to_num(ctx, x), k;
-        if (!pdf_name_eq(ctx, pdf_dict_get(ctx, x, PDF_NAME(Subtype)), PDF_NAME(Form))) continue;
-        for (k = 0; k < *nseen && seen[k] != num; k++) { }
-        if (k < *nseen) continue;
-        if (*nseen < 64) seen[(*nseen)++] = num;
-        if ((k = pdf_embedded(ctx, pdf_dict_get(ctx, x, PDF_NAME(Resources)), name, depth + 1, seen, nseen)) != 0) return k;
-    }
     return 0;
+}
+
+static int pdf_embedded(fz_context *ctx, pdf_obj *page, pdf_obj *page_res, const char *name)
+{
+    mk_reswalk w;
+    pdf_obj *res;
+    int kind = 0;
+    memset(&w, 0, sizeof w);
+    fz_try(ctx) {
+        mk_reswalk_push(ctx, &w, page, page_res, 0);
+        while (!kind && (res = mk_reswalk_next(ctx, &w, NULL, NULL)) != NULL) {
+            pdf_obj *xo = pdf_dict_get(ctx, res, PDF_NAME(XObject));
+            int i, n = pdf_dict_len(ctx, xo);
+            kind = embedded_here(ctx, res, name);
+            for (i = 0; i < n && !kind; i++) {
+                pdf_obj *x = pdf_dict_get_val(ctx, xo, i);
+                if (pdf_name_eq(ctx, pdf_dict_get(ctx, x, PDF_NAME(Subtype)), PDF_NAME(Form))) mk_reswalk_push(ctx, &w, x, pdf_dict_get(ctx, x, PDF_NAME(Resources)), 0);
+            }
+        }
+    }
+    fz_always(ctx) mk_reswalk_drop(ctx, &w);
+    fz_catch(ctx) fz_rethrow(ctx);
+    return kind;
 }
 
 /* Can the character map of an embedded font be asked for a character? Many subsets have a map of their own codes: LibreOffice numbers the glyphs 1, 2, 3 and so on,
@@ -404,10 +416,11 @@ static mk_status ed_load(mk_session *s, int page, mk_textpage *t, int at, ed_run
         fz_context *ctx = s->ctx;
         ed_face *fc = &r->face[k];
         fz_font_flags_t *fl;
-        int seen[64], nseen = 0, emb = 0;
+        pdf_obj *po;
+        int emb = 0;
         if (!fc->font) continue;
         fl = fz_font_flags(fc->font);
-        fz_try(ctx) emb = pdf_embedded(ctx, pdf_dict_get_inheritable(ctx, pdf_lookup_page_obj(ctx, s->pdf, page), PDF_NAME(Resources)), fc->fname, 0, seen, &nseen);
+        fz_try(ctx) { po = pdf_lookup_page_obj(ctx, s->pdf, page); emb = pdf_embedded(ctx, po, pdf_dict_get_inheritable(ctx, po, PDF_NAME(Resources)), fc->fname); }
         fz_catch(ctx) emb = 0;
         fz_try(ctx) fc->map = face_map(ctx, fc);
         fz_catch(ctx) { fz_rethrow_if(ctx, FZ_ERROR_SYSTEM); fc->map = 0; }
@@ -1030,20 +1043,27 @@ static void ed_at_removed(fz_context *ctx, void *opaque, pdf_document *doc, pdf_
 }
 
 /* The object whose own content stream was written with the resource dictionary `res`: the page (holder) or the Form XObject instance. A kept reference, or NULL. */
-static pdf_obj *ed_owner(fz_context *ctx, pdf_obj *holder, pdf_obj *res, int depth)
+static pdf_obj *ed_owner(fz_context *ctx, pdf_obj *page, pdf_obj *res)
 {
-    pdf_obj *r = pdf_dict_get(ctx, holder, PDF_NAME(Resources)), *xo;
-    int i, n;
-    if (r == res) return pdf_keep_obj(ctx, holder);
-    if (depth > 6) return NULL;
-    xo = pdf_dict_get(ctx, r, PDF_NAME(XObject));
-    n = pdf_dict_len(ctx, xo);
-    for (i = 0; i < n; i++) {
-        pdf_obj *x = pdf_dict_get_val(ctx, xo, i), *found;
-        if (!pdf_name_eq(ctx, pdf_dict_get(ctx, x, PDF_NAME(Subtype)), PDF_NAME(Form))) continue;
-        if ((found = ed_owner(ctx, x, res, depth + 1)) != NULL) return found;
+    mk_reswalk w;
+    pdf_obj *r, *owner, *found = NULL;
+    memset(&w, 0, sizeof w);
+    fz_var(found);
+    fz_try(ctx) {
+        mk_reswalk_push(ctx, &w, page, pdf_dict_get(ctx, page, PDF_NAME(Resources)), 0);
+        while (!found && (r = mk_reswalk_next(ctx, &w, NULL, &owner)) != NULL) {
+            pdf_obj *xo = pdf_dict_get(ctx, r, PDF_NAME(XObject));
+            int i, n = pdf_dict_len(ctx, xo);
+            if (r == res || (pdf_is_indirect(ctx, r) && pdf_to_num(ctx, r) == pdf_to_num(ctx, res))) { found = pdf_keep_obj(ctx, owner); break; }
+            for (i = 0; i < n; i++) {
+                pdf_obj *x = pdf_dict_get_val(ctx, xo, i);
+                if (pdf_name_eq(ctx, pdf_dict_get(ctx, x, PDF_NAME(Subtype)), PDF_NAME(Form))) mk_reswalk_push(ctx, &w, x, pdf_dict_get(ctx, x, PDF_NAME(Resources)), 0);
+            }
+        }
     }
-    return NULL;
+    fz_always(ctx) mk_reswalk_drop(ctx, &w);
+    fz_catch(ctx) fz_rethrow(ctx);
+    return found;
 }
 
 /* A name "<prefix><n>" that is not yet a key of dict (created under `key` of res when it is missing); the dictionary is returned. */
@@ -1098,7 +1118,7 @@ static void ed_splice(fz_context *ctx, pdf_document *doc, ed_op *a, pdf_obj *pag
     fz_var(own); fz_var(old); fz_var(nb); fz_var(add);
     fz_try(ctx) {
         if (!a->res) OFAIL(ctx, a, "EDIT_FAILED", "The new text could not be placed: no place was marked.");
-        own = ed_owner(ctx, pageobj, a->res, 0);
+        own = ed_owner(ctx, pageobj, a->res);
         if (!own) OFAIL(ctx, a, "EDIT_FAILED", "The new text could not be placed: the content stream of the removed text was not found.");
         stm = own == pageobj ? pdf_dict_get(ctx, pageobj, PDF_NAME(Contents)) : own;
         if (!pdf_is_stream(ctx, stm)) OFAIL(ctx, a, "EDIT_FAILED", "The new text could not be placed: the page contents are not one stream.");

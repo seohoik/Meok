@@ -222,7 +222,7 @@ mk_status mk_fonts_report(mk_session *s, mk_json_out *j)
     memset(&t, 0, sizeof t);
     rc.ctx = ctx;
     pages = mk_page_count(s);
-    for (p = 0; p < pages; p++) {
+    for (p = 0; p < pages && !mk_stopped(); p++) {
         rc.page = p + 1;
         rc.nseen = 0;
         fz_try(ctx) {
@@ -243,7 +243,7 @@ mk_status mk_fonts_report(mk_session *s, mk_json_out *j)
     mk_json_begin_object(j);
     mk_json_key(j, "fonts");
     mk_json_begin_array(j);
-    for (i = 0; i < rc.n; i++) {
+    for (i = 0; i < rc.n && !mk_stopped(); i++) {
         fz_try(ctx) write_font(s, &rc.f[i], j, &t, 64, names, &nnames);
         fz_catch(ctx) { st = mk_fail_fz(s, ctx, MK_E_INTERNAL, "INTERNAL", "font report"); break; }
     }
@@ -268,5 +268,6 @@ mk_status mk_fonts_report(mk_session *s, mk_json_out *j)
     mk_json_end_object(j);
     for (i = 0; i < rc.n; i++) free(rc.f[i].pages);
     free(rc.f);
+    if (st == MK_OK && mk_stopped()) st = mk_fail(s, MK_E_CANCELLED, "CANCELLED", "stopped");      /* 1.0.3: the lists above are not complete */
     return st;
 }

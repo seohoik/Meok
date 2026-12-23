@@ -301,7 +301,7 @@ static void drag_request(void)
     a->doc = frame_doc(); a->id = -1; a->page = rd.drag_page; a->r.x0 = x0; a->r.y0 = y0; a->r.x1 = x1; a->r.y1 = y1;
     rd.dr[0] = x0; rd.dr[1] = y0; rd.dr[2] = x1; rd.dr[3] = y1;
     rd.drag_busy = 1; rd.drag_requests++;
-    dt_job(snap_job, a);
+    dt_job_read(snap_job, a);
 }
 
 static void add_area(int page0, float x0, float y0, float x1, float y1)
@@ -317,7 +317,7 @@ static void add_area(int page0, float x0, float y0, float x1, float y1)
     if (!m) return;
     m->rect[0] = x0; m->rect[1] = y0; m->rect[2] = x1; m->rect[3] = y1;
     a = (SnapArg *)calloc(1, sizeof *a);
-    if (a) { a->doc = frame_doc(); a->id = m->id; a->page = page0; a->r.x0 = x0; a->r.y0 = y0; a->r.x1 = x1; a->r.y1 = y1; dt_job(snap_job, a); }
+    if (a) { a->doc = frame_doc(); a->id = m->id; a->page = page0; a->r.x0 = x0; a->r.y0 = y0; a->r.x1 = x1; a->r.y1 = y1; dt_job_read(snap_job, a); }
     rd.sel = rd.n - 1;
     pii_show(1);
     pii_changed();
@@ -486,14 +486,24 @@ int red_redacted_unsaved(void) { return rd.redacted_unsaved && canvas_state() ==
 
 /* ------------------------------------------------------------------ apply */
 
+static void apply_free(ApplyArg *a)
+{
+    int i;
+    for (i = 0; i < a->n; i++) { free((void *)a->m[i].quads); free(a->expect[i]); }
+    for (i = 0; i < a->nt; i++) { free((void *)a->t[i].where); free((void *)a->t[i].text); free((void *)a->t[i].normalized); }
+    for (i = 0; i < a->nk; i++) { free(a->kept[i].q); free(a->kept[i].where); free(a->kept[i].norm); }
+    free(a->kept);
+    free(a->m); free(a->expect); free(a->t);
+    free(a);
+}
+
 static int apply_job(mk_session *s, void *arg)
 {
     ApplyArg *a = (ApplyArg *)arg;
     RMsg *m = (RMsg *)calloc(1, sizeof *m);
-    int i;
     if (!m) { free(a); return 0; }
     m->kind = RM_APPLY; m->doc = a->doc; m->prog = a->prog;
-    if (!s || a->doc != dt_job_doc()) { snprintf(m->code, sizeof m->code, "STALE"); snprintf(m->msg, sizeof m->msg, "the document changed"); }
+    if (!s || a->doc != dt_job_doc()) dt_no_doc(m->code, sizeof m->code, m->msg, sizeof m->msg);
     else {
         mk_sanitize_opts san;
         mk_redact_opts ro;
@@ -540,12 +550,7 @@ static int apply_job(mk_session *s, void *arg)
         m->ms = app_ms() - t0;
         mk_json_free(&red); mk_json_free(&rep); mk_json_free(&all);
     }
-    for (i = 0; i < a->n; i++) { free((void *)a->m[i].quads); free(a->expect[i]); }
-    for (i = 0; i < a->nt; i++) { free((void *)a->t[i].where); free((void *)a->t[i].text); free((void *)a->t[i].normalized); }
-    for (i = 0; i < a->nk; i++) { free(a->kept[i].q); free(a->kept[i].where); free(a->kept[i].norm); }
-    free(a->kept);
-    free(a->m); free(a->expect); free(a->t);
-    free(a);
+    apply_free(a);
     if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { free(m->json); if (m->prog) free(m->prog); free(m); }
     return 0;
 }
@@ -567,9 +572,11 @@ static void keep_free(void)
     rd.expect = NULL; rd.kpage = NULL; rd.kq = NULL; rd.nexpect = rd.nkq = 0;
 }
 
-static int build_and_submit(void)
+static char *need_dup(const char *t, int *oom) { char *d = t ? rd_dup(t) : NULL; if (t && !d) *oom = 1; return d; }
+
+static int build_and_submit(void)                                   // 0: nothing is marked; -1: memory ran out and nothing was started (1.0.3: a mark was left out without a word)
 {
-    int nh, i, nm = 0, nt = 0, nu = 0, n = 0, rrn_mask, rep, first = !rd.redacted_unsaved;
+    int nh, i, nm = 0, nt = 0, nu = 0, n = 0, rrn_mask, rep, first = !rd.redacted_unsaved, oom = 0;
     const RHit *h = pii_hits(&nh);
     ApplyArg *a = (ApplyArg *)calloc(1, sizeof *a);
     pii_options(&rrn_mask, &rep);
@@ -614,10 +621,10 @@ static int build_and_submit(void)
             const mk_quad *src = h[i].nm > 0 ? h[i].m : h[i].q;
             mk_quad *q = (mk_quad *)malloc((size_t)cnt * sizeof *q);
             char ex[64];
-            if (!q) continue;
+            if (!q) { oom = 1; break; }
             memcpy(q, src, (size_t)cnt * sizeof *q);
             expect_of(&h[i], rrn_mask, ex, sizeof ex);
-            a->expect[n] = rd_dup(ex);
+            a->expect[n] = need_dup(ex, &oom);
             a->m[n].page = h[i].page; a->m[n].n_quads = cnt; a->m[n].quads = q; a->m[n].source_hit = h[i].id; a->m[n].vector_mode = MK_VEC_COVERED;
             a->m[n].expect_gone = a->expect[n];
             if (first && ex[0]) {
@@ -628,22 +635,22 @@ static int build_and_submit(void)
             n++;
         } else {
             mk_np_target *t = &a->t[a->nt++];
-            t->location = h[i].loc; t->page = h[i].page; t->where = rd_dup(h[i].where); t->text = rd_dup(h[i].text); t->normalized = rd_dup(h[i].norm); t->object = h[i].object;
+            t->location = h[i].loc; t->page = h[i].page; t->where = need_dup(h[i].where, &oom); t->text = need_dup(h[i].text, &oom); t->normalized = need_dup(h[i].norm, &oom); t->object = h[i].object;
         }
     }
-    for (i = 0; i < rd.n && !rd.san_only; i++) {
+    for (i = 0; i < rd.n && !rd.san_only && !oom; i++) {
         const RMark *m = &rd.m[i];
         if (!m->checked) continue;
         a->m[n].page = m->page; a->m[n].source_hit = -1; a->m[n].vector_mode = MK_VEC_COVERED;
         if (m->raster) a->m[n].rasterise = 1;
         else if (m->from_sel && m->nq > 0) {
             mk_quad *q = (mk_quad *)malloc((size_t)m->nq * sizeof *q);
-            if (!q) continue;
+            if (!q) { oom = 1; break; }
             memcpy(q, m->q, (size_t)m->nq * sizeof *q);
             a->m[n].n_quads = m->nq; a->m[n].quads = q;
         } else {
             mk_quad *q = (mk_quad *)malloc(sizeof *q);
-            if (!q) continue;
+            if (!q) { oom = 1; break; }
             quad_of_rect(m->rect, q);
             a->m[n].n_quads = 1; a->m[n].quads = q;
         }
@@ -655,7 +662,7 @@ static int build_and_submit(void)
     a->second = pii_searched(&a->numbering);
     a->dpi = settings_num("RasterDpi");
     a->prog = (mk_progress *)calloc(1, sizeof *a->prog);
-    if (!a->prog) return 0;
+    if (oom || !a->prog) { free(a->prog); apply_free(a); frame_notice(err_text("INTERNAL")); return -1; }
     a->delay = rd.test_delay;
     rd.prog = a->prog;
     rd.applying = 1;
@@ -1187,7 +1194,7 @@ int red_selftest(char **t, int n, char *err, size_t cap)
         LeakArg *a = (LeakArg *)calloc(1, sizeof *a);
         if (!a) return 1;
         a->doc = frame_doc(); a->page = atoi(t[1]); snprintf(a->text, sizeof a->text, "%s", t[2]);
-        dt_job(leak_job, a);
+        dt_job_read(leak_job, a);
         annot_sync(-1, -1, 1);
         return 1;
     }

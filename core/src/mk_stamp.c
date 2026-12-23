@@ -405,14 +405,21 @@ static mk_status load_font(mk_session *s, const char *family, int bold, fz_font 
 {
     fz_context *ctx = s->ctx;
     const char *name = family[0] ? family : MK_DEFAULT_FONT;
-    fz_font *f = fz_load_system_font(ctx, name, bold, 0, 0);
+    fz_font *f = NULL;
+    int writable = 0;
     *out = NULL;
-    if (!f && !family[0]) f = fz_load_system_cjk_font(ctx, "", FZ_ADOBE_KOREA, 0);
+    fz_var(f); fz_var(writable);
+    fz_try(ctx) {                                            /* 1.0.3: a font file that cannot be read throws, and nothing caught it here: the program ended */
+        f = fz_load_system_font(ctx, name, bold, 0, 0);
+        if (!f && !family[0]) f = fz_load_system_cjk_font(ctx, "", FZ_ADOBE_KOREA, 0);
+        writable = f && pdf_font_writing_supported(ctx, f);
+    }
+    fz_catch(ctx) { fz_ignore_error(ctx); fz_drop_font(ctx, f); f = NULL; }
     if (!f) {
         if (mk_fonts_unavailable(s) > 0 && mk_fonts_require(s) != MK_OK) return MK_E_UNSUPPORTED;
         return mk_fail(s, MK_E_ARG, "FONT_NOT_FOUND", "The font '%s' is not installed. Choose another font, or leave the font empty for Malgun Gothic.", name);
     }
-    if (!pdf_font_writing_supported(ctx, f)) {
+    if (!writable) {
         fz_drop_font(ctx, f);
         return mk_fail(s, MK_E_ARG, "FONT_NOT_EMBEDDABLE", "The font '%s' does not allow embedding in a document. Choose another font.", name);
     }

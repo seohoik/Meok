@@ -75,7 +75,7 @@ static int may_have_images(mk_session *s)
  * then holds 3-component data under a 1-component label and renders as garbage, and nothing in the save validation notices. Before the rewrite, every
  * JPEG picture tagged ICCBased is relabelled with the device space of its component count, so that data and label agree (the profile is dropped,
  * as PDF optimisers do). Lossless pictures are not affected: their writer does not convert. */
-static void devicise_icc_jpegs(fz_context *ctx, pdf_obj *res, int depth)
+static void devicise_icc_jpegs(fz_context *ctx, mk_reswalk *w, pdf_obj *res)
 {
     pdf_obj *xo = pdf_dict_get(ctx, res, PDF_NAME(XObject));
     int i, n = pdf_dict_len(ctx, xo);
@@ -88,8 +88,8 @@ static void devicise_icc_jpegs(fz_context *ctx, pdf_obj *res, int depth)
                 int nc = pdf_dict_get_int(ctx, pdf_array_get(ctx, cs, 1), PDF_NAME(N));
                 pdf_dict_put(ctx, x, PDF_NAME(ColorSpace), nc == 1 ? PDF_NAME(DeviceGray) : nc == 4 ? PDF_NAME(DeviceCMYK) : PDF_NAME(DeviceRGB));
             }
-        } else if (depth < 4 && pdf_name_eq(ctx, st, PDF_NAME(Form)))
-            devicise_icc_jpegs(ctx, pdf_dict_get(ctx, x, PDF_NAME(Resources)), depth + 1);
+        } else if (pdf_name_eq(ctx, st, PDF_NAME(Form)))
+            mk_reswalk_push(ctx, w, x, pdf_dict_get(ctx, x, PDF_NAME(Resources)), 0);
     }
 }
 
@@ -98,6 +98,7 @@ static void op_compress(fz_context *ctx, mk_session *s, void *p)
     int preset = *(int *)p, dpi = preset == MK_COMPRESS_PRINT ? 300 : 150;
     char quality[8];
     int i;
+    mk_reswalk w;
     pdf_image_rewriter_options o;
     memset(&o, 0, sizeof o);
     snprintf(quality, sizeof quality, "%d", preset == MK_COMPRESS_PRINT ? 80 : 60);
@@ -111,12 +112,18 @@ static void op_compress(fz_context *ctx, mk_session *s, void *p)
     o.color_lossy_image_recompress_method = o.gray_lossy_image_recompress_method = FZ_RECOMPRESS_JPEG;
     o.color_lossy_image_recompress_quality = o.gray_lossy_image_recompress_quality = quality;
     o.recompress_when = FZ_RECOMPRESS_WHEN_SMALLER;
-    for (i = 0; i < pdf_count_pages(ctx, s->pdf); i++) {
-        pdf_obj *pg = pdf_lookup_page_obj(ctx, s->pdf, i), *an = pdf_dict_get(ctx, pg, PDF_NAME(Annots));
-        int k;
-        devicise_icc_jpegs(ctx, pdf_dict_get_inheritable(ctx, pg, PDF_NAME(Resources)), 0);
-        for (k = 0; k < pdf_array_len(ctx, an); k++) devicise_icc_jpegs(ctx, pdf_dict_getp(ctx, pdf_array_get(ctx, an, k), "AP/N/Resources"), 0);
+    memset(&w, 0, sizeof w);
+    fz_try(ctx) {
+        for (i = 0; i < pdf_count_pages(ctx, s->pdf); i++) {
+            pdf_obj *pg = pdf_lookup_page_obj(ctx, s->pdf, i), *an = pdf_dict_get(ctx, pg, PDF_NAME(Annots)), *res;
+            int k;
+            mk_reswalk_push(ctx, &w, pg, pdf_dict_get_inheritable(ctx, pg, PDF_NAME(Resources)), 0);
+            for (k = 0; k < pdf_array_len(ctx, an); k++) { pdf_obj *a = pdf_array_get(ctx, an, k); mk_reswalk_push(ctx, &w, a, pdf_dict_getp(ctx, a, "AP/N/Resources"), 0); }
+            while ((res = mk_reswalk_next(ctx, &w, NULL, NULL)) != NULL) devicise_icc_jpegs(ctx, &w, res);
+        }
     }
+    fz_always(ctx) mk_reswalk_drop(ctx, &w);
+    fz_catch(ctx) fz_rethrow(ctx);
     pdf_rewrite_images(ctx, s->pdf, &o);
     mk_mark_all_changed(s);
 }

@@ -354,22 +354,31 @@ static void fw_do_form(fz_context *ctx, pdf_processor *proc, const char *name, p
     fz_catch(ctx) fz_report_error(ctx);
 }
 
-static int forms_fallback(fz_context *ctx, pdf_document *doc, pdf_obj *res, int depth, int *vis, int nvis)
+/* Every form that the resources reach, each once: a stream that has been stripped has nothing left to strip. */
+static int forms_fallback(fz_context *ctx, pdf_document *doc, pdf_obj *page, pdf_obj *page_res)
 {
-    pdf_obj *xo = pdf_dict_get(ctx, res, PDF_NAME(XObject));
-    int i, n = pdf_dict_len(ctx, xo), c = 0;
-    if (!xo || depth > 12) return 0;
-    for (i = 0; i < n; i++) {
-        pdf_obj *x = pdf_dict_get_val(ctx, xo, i);
-        int num = pdf_to_num(ctx, x);
-        if (pdf_dict_get(ctx, x, PDF_NAME(Subtype)) != PDF_NAME(Form) || !pdf_is_stream(ctx, x)) continue;
-        if (num > 0 && visited_has(vis, nvis, num)) continue;
-        c += process_stream(ctx, doc, x, NULL, NULL);
-        if (nvis < 64) {
-            vis[nvis] = num;
-            c += forms_fallback(ctx, doc, pdf_dict_get(ctx, x, PDF_NAME(Resources)), depth + 1, vis, nvis + (num > 0 ? 1 : 0));
+    mk_reswalk w;
+    mk_objset done;
+    pdf_obj *res;
+    int c = 0;
+    memset(&w, 0, sizeof w);
+    memset(&done, 0, sizeof done);
+    fz_try(ctx) {
+        mk_reswalk_push(ctx, &w, page, page_res, 0);
+        while ((res = mk_reswalk_next(ctx, &w, NULL, NULL)) != NULL) {
+            pdf_obj *xo = pdf_dict_get(ctx, res, PDF_NAME(XObject));
+            int i, n = pdf_dict_len(ctx, xo);
+            for (i = 0; i < n; i++) {
+                pdf_obj *x = pdf_dict_get_val(ctx, xo, i);
+                if (!pdf_name_eq(ctx, pdf_dict_get(ctx, x, PDF_NAME(Subtype)), PDF_NAME(Form)) || !pdf_is_stream(ctx, x)) continue;
+                if (!mk_objset_new_obj(ctx, &done, x)) continue;
+                c += process_stream(ctx, doc, x, NULL, NULL);
+                mk_reswalk_push(ctx, &w, x, pdf_dict_get(ctx, x, PDF_NAME(Resources)), 0);
+            }
         }
     }
+    fz_always(ctx) { mk_reswalk_drop(ctx, &w); mk_objset_drop(ctx, &done); }
+    fz_catch(ctx) fz_rethrow(ctx);
     return c;
 }
 
@@ -407,7 +416,7 @@ void rd_spans_free(fz_context *ctx, rd_spans *sp)
 int rd_strip_actualtext(fz_context *ctx, pdf_document *doc, pdf_page *page, const rd_spans *pre)
 {
     pdf_obj *c = pdf_dict_get(ctx, page->obj, PDF_NAME(Contents));
-    int n = 0, vis[64];
+    int n = 0;
     form_walk *w = NULL;
     if (pdf_is_array(ctx, c)) {
         int i, len = pdf_array_len(ctx, c);
@@ -455,6 +464,6 @@ int rd_strip_actualtext(fz_context *ctx, pdf_document *doc, pdf_page *page, cons
         fz_always(ctx) pdf_drop_processor(ctx, w ? &w->super : NULL);
         fz_catch(ctx) fz_report_error(ctx);
     }
-    n += forms_fallback(ctx, doc, pdf_dict_get_inheritable(ctx, page->obj, PDF_NAME(Resources)), 0, vis, 0);
+    n += forms_fallback(ctx, doc, page->obj, pdf_dict_get_inheritable(ctx, page->obj, PDF_NAME(Resources)));
     return n;
 }

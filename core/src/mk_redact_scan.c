@@ -257,16 +257,15 @@ static void prot_add(fz_context *ctx, rd_scan *sc, int num)
     sc->prot[sc->nprot++] = num;
 }
 
-static void prot_res(fz_context *ctx, rd_scan *sc, pdf_obj *res, int unwalked, int depth)
+static void prot_one(fz_context *ctx, rd_scan *sc, mk_reswalk *w, pdf_obj *res, int unwalked)
 {
     pdf_obj *d;
     int i, n;
-    if (!res || depth > 8) return;
     d = pdf_dict_get(ctx, res, PDF_NAME(Font));
     for (i = 0, n = pdf_dict_len(ctx, d); i < n; i++) {
         pdf_obj *f = pdf_dict_get_val(ctx, d, i), *tu = pdf_dict_get(ctx, f, PDF_NAME(ToUnicode));
         if (unwalked && tu && pdf_is_indirect(ctx, tu)) prot_add(ctx, sc, pdf_to_num(ctx, tu));
-        if (pdf_dict_get(ctx, f, PDF_NAME(Subtype)) == PDF_NAME(Type3)) prot_res(ctx, sc, pdf_dict_get(ctx, f, PDF_NAME(Resources)), 1, depth + 1);
+        if (pdf_dict_get(ctx, f, PDF_NAME(Subtype)) == PDF_NAME(Type3)) mk_reswalk_push(ctx, w, f, pdf_dict_get(ctx, f, PDF_NAME(Resources)), 1);
     }
     d = pdf_dict_get(ctx, res, PDF_NAME(XObject));
     for (i = 0, n = pdf_dict_len(ctx, d); i < n; i++) {
@@ -274,33 +273,49 @@ static void prot_res(fz_context *ctx, rd_scan *sc, pdf_obj *res, int unwalked, i
         if (pdf_dict_get(ctx, x, PDF_NAME(Subtype)) == PDF_NAME(Form)) {
             int k, walked = 0;
             for (k = 0; k < sc->ninv && !walked; k++) walked = sc->inv[k] == pdf_to_num(ctx, x);
-            prot_res(ctx, sc, pdf_dict_get(ctx, x, PDF_NAME(Resources)), unwalked || !walked, depth + 1);      /* a form no `Do` invoked: its text was never counted */
+            mk_reswalk_push(ctx, w, x, pdf_dict_get(ctx, x, PDF_NAME(Resources)), unwalked || !walked);      /* a form no `Do` invoked: its text was never counted */
         }
     }
     d = pdf_dict_get(ctx, res, PDF_NAME(Pattern));
-    for (i = 0, n = pdf_dict_len(ctx, d); i < n; i++) prot_res(ctx, sc, pdf_dict_get(ctx, pdf_dict_get_val(ctx, d, i), PDF_NAME(Resources)), 1, depth + 1);
+    for (i = 0, n = pdf_dict_len(ctx, d); i < n; i++) { pdf_obj *x = pdf_dict_get_val(ctx, d, i); mk_reswalk_push(ctx, w, x, pdf_dict_get(ctx, x, PDF_NAME(Resources)), 1); }
     d = pdf_dict_get(ctx, res, PDF_NAME(ExtGState));
     for (i = 0, n = pdf_dict_len(ctx, d); i < n; i++) {
         pdf_obj *sm = pdf_dict_get(ctx, pdf_dict_get_val(ctx, d, i), PDF_NAME(SMask));
-        if (pdf_is_dict(ctx, sm)) prot_res(ctx, sc, pdf_dict_get(ctx, pdf_dict_get(ctx, sm, PDF_NAME(G)), PDF_NAME(Resources)), 1, depth + 1);
+        if (pdf_is_dict(ctx, sm)) { pdf_obj *g = pdf_dict_get(ctx, sm, PDF_NAME(G)); mk_reswalk_push(ctx, w, g, pdf_dict_get(ctx, g, PDF_NAME(Resources)), 1); }
     }
+}
+
+/* What the walk has not handed out yet: one walk serves the whole document, so what the pages share is read once. */
+static void prot_run(fz_context *ctx, rd_scan *sc, mk_reswalk *w)
+{
+    pdf_obj *res;
+    int unwalked;
+    while ((res = mk_reswalk_next(ctx, w, &unwalked, NULL)) != NULL) prot_one(ctx, sc, w, res, unwalked);
 }
 
 void rd_scan_protect(fz_context *ctx, rd_scan *sc)
 {
     pdf_document *doc = sc->doc;
     int i, n = pdf_count_pages(ctx, doc);
-    pdf_obj *root = pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root));
-    for (i = 0; i < n; i++) {
+    pdf_obj *form = pdf_dict_get(ctx, pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root)), PDF_NAME(AcroForm));
+    mk_reswalk w;
+    memset(&w, 0, sizeof w);
+    fz_try(ctx) {
+      for (i = 0; i < n; i++) {
         pdf_obj *po = pdf_lookup_page_obj(ctx, doc, i), *an = pdf_dict_get(ctx, po, PDF_NAME(Annots));
         int k;
-        prot_res(ctx, sc, pdf_dict_get_inheritable(ctx, po, PDF_NAME(Resources)), 0, 0);
+        mk_reswalk_push(ctx, &w, po, pdf_dict_get_inheritable(ctx, po, PDF_NAME(Resources)), 0);
         for (k = 0; k < pdf_array_len(ctx, an); k++) {                                    /* the appearance of a hidden annotation is never painted, so never walked */
             pdf_obj *a = pdf_array_get(ctx, an, k);
-            if (pdf_dict_get_int(ctx, a, PDF_NAME(F)) & (2 | 32)) prot_res(ctx, sc, pdf_dict_getl(ctx, a, PDF_NAME(AP), PDF_NAME(N), PDF_NAME(Resources), NULL), 1, 0);
+            if (pdf_dict_get_int(ctx, a, PDF_NAME(F)) & (2 | 32)) mk_reswalk_push(ctx, &w, a, pdf_dict_getl(ctx, a, PDF_NAME(AP), PDF_NAME(N), PDF_NAME(Resources), NULL), 1);
         }
+        prot_run(ctx, sc, &w);
+      }
+      mk_reswalk_push(ctx, &w, form, pdf_dict_get(ctx, form, PDF_NAME(DR)), 1);
+      prot_run(ctx, sc, &w);
     }
-    prot_res(ctx, sc, pdf_dict_get(ctx, pdf_dict_get(ctx, root, PDF_NAME(AcroForm)), PDF_NAME(DR)), 1, 0);
+    fz_always(ctx) mk_reswalk_drop(ctx, &w);
+    fz_catch(ctx) fz_rethrow(ctx);
 }
 
 /* ------------------------------------------------------------------ ToUnicode trimming */

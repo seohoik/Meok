@@ -1320,7 +1320,7 @@ mk_status mk_pages_source_display_list(mk_session *s, int src, int page, void **
     fz_var(dl);
     fz_try(s->ctx) {
         pg = fz_load_page(s->ctx, s->sources[src]->doc, page);
-        dl = fz_new_display_list_from_page(s->ctx, pg);
+        dl = mk_new_page_list(s->ctx, pg);
     }
     fz_always(s->ctx) fz_drop_page(s->ctx, pg);
     fz_catch(s->ctx) {
