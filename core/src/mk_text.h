@@ -56,6 +56,7 @@ struct mk_textpage {
                                                   * that the person had read by OCR, see picture). 1.0.1: it took 85 % of the page before, so a scan with margins passed as an empty page */
     int       picture;                           /* WP-2.7 (C50): 20 or more visible characters and pictures too, image_cover >= 0.05 (0.85 before 1.0.1, 0.50 before 1.1): a scan with a stamped number, but also a typed letter with a
                                                   * copy of an identity card in it: PICTURE_PAGE. 1.1: 0 once the pictures of a typed page were read and hold no text (mk_ocr_no_text) */
+    int       read;                              /* 1.1: made from the words that a reader of pictures found (mk_text_from_ocr) */
     int       drawn;                             /* 1.0.1: few characters and many path segments that no rule, box or table has: letters may be drawn as shapes */
     int       loader_failed;                     /* CJK font requests failed while this page was read (mk_fonts_require has the details) */
     int       layers_forced;                     /* optional-content layers that were off in the document and were switched on for this index */

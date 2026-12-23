@@ -1275,6 +1275,7 @@ static int address_word(const mk_pii_stream *st, int ws, int we, const uint32_t 
         return AT(b) >= '0' && AT(b) <= '9';
     }
     if (n != 3 || !place_word(w, 3, 0) || (w[2] == 0xAD6Cu && !is_gu(w))) return 0;
+    if (w[2] == 0xC2DCu || (w[2] == 0xB3C4u && ((w[0] == 0xACBDu && w[1] == 0xAE30u) || (w[0] == 0xAC15u && w[1] == 0xC6D0u)))) return 1;      /* 성남시, 경기도, 강원도: also in a cell of its own */
     if (b < ws && place_word(st->cp + a, b - a, 1)) return 1;
     for (a = we; AT(a) == ' '; a++) ;
     for (b = a; b < st->n && HS(st->cp[b]); b++) ;
@@ -1510,7 +1511,7 @@ int mk_pii_name_scan(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *o
         cp2[k] = st->cp[i]; lc2[k] = st->lc[i]; back[k++] = i;
     }
     sp.o = st; sp.back = back; sp.n = n2;
-    s2.cp = cp2; s2.lc = lc2; s2.n = n2; s2.xpos = st->xpos ? split_xpos : NULL; s2.user = &sp; s2.brk = NULL; s2.anc = NULL; s2.nanc = 0;
+    s2.cp = cp2; s2.lc = lc2; s2.n = n2; s2.xpos = st->xpos ? split_xpos : NULL; s2.user = &sp; s2.brk = NULL; s2.anc = NULL; s2.nanc = 0; s2.read = 0;
     if (st->anc && st->nanc > 0 && (anc2 = (mk_pii_anchor *)malloc((size_t)st->nanc * sizeof *anc2)) != NULL) {        /* the numbers of persons, at their places in the copy */
         for (i = 0; i < st->nanc; i++) {
             int b = st->anc[i].begin, e = st->anc[i].end;

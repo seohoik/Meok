@@ -311,6 +311,9 @@ static void t_rules(mk_test *t)
     want(t, cc, "주소: 경기도 성남시 분당구 판교로 12", "");
     want(t, cc, "서울 마포구 월드컵로 101", "");
     want(t, cc, "마포구 월드컵로 101, 서울특별시 강동구", "");
+    want(t, cc, "거주지\t성남시\t비고", "");                                      /* a city in a cell of its own */
+    want(t, cc, "경기도\n시리얼 SN452907", "");
+    want(t, cc, "담당 강동구 , 마포구", "강동구|L|c|sweep");
     want(t, cc, "강진구 이천구", "강진구|L|c|sweep;이천구|L|c|sweep");                     /* 강진 and 이천 have no 구: people */
     want(t, b, "서울 강진구 부장이", "강진구|M|b|title");
     want(t, cc, "오늘 강동구 모임에", "강동구|L|c|sweep");                                /* no address around it: still shown */

@@ -413,7 +413,8 @@ enum { MK_RRN_BACK6 = 0, MK_RRN_BACK7 = 1, MK_RRN_FULL = 2 };                   
 enum { MK_RRN_SUB_RRN = 1, MK_RRN_SUB_FRN = 2, MK_RRN_SUB_MASKED = 3 };
 enum { MK_PHONE_MOBILE = 1, MK_PHONE_LANDLINE, MK_PHONE_VOIP, MK_PHONE_SAFE, MK_PHONE_REPRESENTATIVE, MK_PHONE_FAX };
 enum { MK_TAG_LONG_CHAIN = 1, MK_TAG_ACCOUNT_MAYBE = 2, MK_TAG_ALLOWLIST = 4, MK_TAG_LANDLINE = 8, MK_TAG_VOIP = 16,
-       MK_TAG_INSIDE_WORD = 32, MK_TAG_REFERENCE = 64 };                          /* mk_pii_info.tags; INSIDE_WORD is WP-1.5, REFERENCE (a number with a reference label, "참고번호 가능") WP-2.3b */
+       MK_TAG_INSIDE_WORD = 32, MK_TAG_REFERENCE = 64, MK_TAG_MISREAD = 128 };                          /* mk_pii_info.tags; INSIDE_WORD is WP-1.5, REFERENCE (a number with a reference label, "참고번호 가능") WP-2.3b;
+                                                                                  * MISREAD (1.1): in a picture, nearly a number: its place counts, not its digits */
 
 typedef struct mk_pii_info {
     const char *type, *subtype;     /* "rrn", "frn"-style names: static strings */

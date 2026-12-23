@@ -34,8 +34,8 @@ static const char *k_usage = "redact <in> -o <out> [--text STR]... [--rect PAGE:
 
 #define MAX_TEXT_HITS 20000
 
-typedef struct { mk_mark *m; mk_quad **own; char **exp; int *src; int n, cap; int by[7]; struct mk_verify_plan *pl; mk_sweep_list conf, typed, nomatch; } mlist;   /* WP-2.2: conf = typed strings for the sweep, typed = names typed to pii-scan, nomatch = typed strings that no page held */   /* pl: the verify plan under construction (WP-1.8) */   /* by: text, rect, scan, auto, plan, rasterise, skipped */
-enum { SRC_TEXT, SRC_RECT, SRC_SCAN, SRC_AUTO, SRC_PLAN, SRC_RASTER, SRC_SKIP };
+typedef struct { mk_mark *m; mk_quad **own; char **exp; int *src; int n, cap; int by[8]; struct mk_verify_plan *pl; mk_sweep_list conf, typed, nomatch; } mlist;   /* WP-2.2: conf = typed strings for the sweep, typed = names typed to pii-scan, nomatch = typed strings that no page held */   /* pl: the verify plan under construction (WP-1.8) */   /* by: text, rect, scan, auto, plan, rasterise, skipped */
+enum { SRC_TEXT, SRC_RECT, SRC_SCAN, SRC_AUTO, SRC_PLAN, SRC_RASTER, SRC_SKIP, SRC_AGAIN };
 
 static int ml_add(mlist *l, int page, mk_quad *q, int nq, int hit, int vec, int raster, const char *expect, int src, const char *kind)
 {
@@ -350,6 +350,52 @@ static int redact_verify_failed(mk_cli *cli, mk_session *s, const char *save_jso
     return MK_EXIT_VERIFY;
 }
 
+/* 1.1: a number that the first reading of a picture got wrong was not found and not marked; V10 reads the redacted picture again and may get it right. When V10 is all that failed, the marks it asks
+ * for are added to l from the same reading: every string that must be gone is looked for on the pages it named, by its own rule, and what the person kept is left alone. Returns how many were
+ * added (every named page got one), 0 when something else failed or a page gives nothing to mark, -1 when out of memory. */
+static int marks_from_v10(mk_session *s, const char *save_json, const struct mk_verify_plan *pl, mlist *l, int vec)
+{
+    char *vj = mk_json_extract(save_json, "verify");
+    mk_jv *v = vj ? mk_json_parse(vj, strlen(vj), NULL, 0) : NULL;
+    const mk_jv *f = v ? mk_jv_get(v, "findings") : NULL;
+    int n = f ? (int)mk_jv_size(f) : 0, np = 0, i, k, h, rc = 0, added = 0, *pg = (int *)malloc((size_t)(n > 0 ? n : 1) * sizeof *pg);
+    if (!pg || (vj && !v)) rc = -1;
+    for (i = 0; i < n && !rc; i++) {
+        const mk_jv *e = mk_jv_at(f, (size_t)i), *p = mk_jv_get(e, "page");
+        const char *sev = mk_jv_str(mk_jv_get(e, "severity")), *ck = mk_jv_str(mk_jv_get(e, "check"));
+        if (!sev || strcmp(sev, "fail") != 0) continue;
+        if (!ck || strcmp(ck, "V10") != 0 || !p || mk_jv_num(p) < 1) { np = 0; break; }
+        for (k = 0; k < np && pg[k] != (int)mk_jv_num(p) - 1; k++) { }
+        if (k == np) pg[np++] = (int)mk_jv_num(p) - 1;
+    }
+    mk_jv_free(v);
+    free(vj);
+    if (!rc && np > 0 && mk_ocr_read_pages(s, pg, np, NULL, NULL, NULL) != 0) rc = -1;
+    for (i = 0; i < np && !rc; i++) {
+        int here = 0;
+        for (k = 0; k < pl->n_expect && !rc; k++) {
+            mk_hit *hits = NULL;
+            int nh = 0;
+            if (mk_text_find_page(s, pg[i], pl->expect[k], MK_FIND_NO_ALT | MK_FIND_LOOSE, &hits, &nh) != MK_OK) rc = -1;
+            for (h = 0; h < nh && !rc; h++) {
+                const mk_quad *q = hits[h].quads;
+                mk_quad *own;
+                if (hits[h].n_quads < 1) continue;
+                if (!pl->eglobal[k] && mk_vp_in_kept(pl, pg[i], (q->ulx + q->urx + q->llx + q->lrx) / 4, (q->uly + q->ury + q->lly + q->lry) / 4)) continue;
+                own = (mk_quad *)malloc((size_t)hits[h].n_quads * sizeof *own);
+                if (own) memcpy(own, q, (size_t)hits[h].n_quads * sizeof *own);
+                if (!own || ml_add(l, pg[i], own, hits[h].n_quads, -1, vec, 0, pl->expect[k], SRC_AGAIN, pl->etype[k]) != 0) { free(own); rc = -1; break; }
+                here++; added++;
+            }
+            mk_text_hits_free(hits, nh);
+            free(hits);
+        }
+        if (!here) { added = 0; break; }
+    }
+    free(pg);
+    return rc ? -1 : added;
+}
+
 int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
 {
     const char *in = NULL, *out = NULL, *password = NULL, *from_scan = NULL, *plan = NULL, *only_s = NULL, *accept_s = "high,medium", *rr_s = NULL, *raster_s = NULL;
@@ -361,7 +407,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     unsigned only = 0, accept = 0, types = 0;
     mlist ml;
     mk_session *s = NULL;
-    mk_json_out *j = &cli->out, rep, red, scanw, sanrep, ocrj, ocrw;
+    mk_json_out *j = &cli->out, rep, red, red2, scanw, sanrep, ocrj, ocrw;
     int use_ocr = 0, ocr_dpi = 0, n_ocr = 0;
     const char *ocr_lang = NULL;
     mk_redact_opts ro;
@@ -369,12 +415,12 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     mk_np_list np;
     int profile = MK_SAN_NONE, np_unapplied = 0;
     mk_status ms;
-    int skipped_nonpage = 0, can_undo_apply = -1, undone = 0, warned = 0, rrn_mask = MK_RRN_BACK6;
+    int again = 0, skipped_nonpage = 0, can_undo_apply = -1, undone = 0, warned = 0, rrn_mask = MK_RRN_BACK6;
     double t0, t1;
 
     memset(&ml, 0, sizeof ml);
     memset(&np, 0, sizeof np);
-    mk_json_init(&rep); mk_json_init(&red); mk_json_init(&scanw); mk_json_init(&sanrep); mk_json_init(&ocrj); mk_json_init(&ocrw);
+    mk_json_init(&rep); mk_json_init(&red); mk_json_init(&red2); mk_json_init(&scanw); mk_json_init(&sanrep); mk_json_init(&ocrj); mk_json_init(&ocrw);
     texts = (const char **)calloc((size_t)argc + 1, sizeof *texts);
     rects = (const char **)calloc((size_t)argc + 1, sizeof *rects);
     if (!texts || !rects) { rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); goto done; }
@@ -575,7 +621,17 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
         so.allow_overwrite = overwrite;
         so.verify = no_verify || test_undo ? NULL : vplan;           /* design 4.6 step 4: the verifier runs on the temp file before anything is replaced */
         g_mk_test_hooks.crash_at = crash_at;
-        ms = mk_save(s, out, &so, &rep, NULL);
+        for (;;) {
+            ms = mk_save(s, out, &so, &rep, NULL);
+            if (ms != MK_E_VERIFY_FAILED || strncmp(mk_last_error(s), "VERIFY_FAILED", 13) != 0 || !so.verify || again == 3) break;
+            i = ml.n;                                                /* 1.1: only what a second reading of the pictures found: marked as well, and saved again */
+            if (marks_from_v10(s, mk_json_cstr(&rep), vplan, &ml, vec) <= 0) break;
+            ro.san = NULL; ro.san_report = NULL;                    /* done by the first pass */
+            mk_json_reset(&red2);
+            if ((ms = mk_redact_apply_ex(s, ml.m + i, ml.n - i, &ro, &red2, NULL)) != MK_OK) break;
+            mk_json_reset(&rep);
+            again++;
+        }
         g_mk_test_hooks.crash_at = 0;
         if (ms == MK_E_VERIFY_FAILED && strncmp(mk_last_error(s), "VERIFY_FAILED", 13) == 0) {
             rc = redact_verify_failed(cli, s, mk_json_cstr(&rep), report_f, in);
@@ -594,6 +650,7 @@ int mk_cmd_redact(mk_cli *cli, int argc, char **argv)
     mk_json_kint(j, "total", ml.n);
     mk_json_kint(j, "text", ml.by[SRC_TEXT]); mk_json_kint(j, "rect", ml.by[SRC_RECT]); mk_json_kint(j, "scan", ml.by[SRC_SCAN]);
     mk_json_kint(j, "auto", ml.by[SRC_AUTO]); mk_json_kint(j, "plan", ml.by[SRC_PLAN]); mk_json_kint(j, "rasterise", ml.by[SRC_RASTER]);
+    mk_json_kint(j, "second_reading", ml.by[SRC_AGAIN]);                  /* 1.1: marks added because the check read a picture better than the search did */
     mk_json_kint(j, "skipped_nonpage", skipped_nonpage);
     mk_json_kint(j, "not_accepted", left);                               /* 1.0.1: found by --auto or --pii, below --accept: still in the file */
     mk_json_end_object(j);
@@ -677,7 +734,7 @@ done:
     ml_free(&ml);
     mk_np_list_free(&np);
     free(texts); free(rects);
-    mk_json_free(&rep); mk_json_free(&red); mk_json_free(&scanw); mk_json_free(&sanrep); mk_json_free(&ocrj); mk_json_free(&ocrw);
+    mk_json_free(&rep); mk_json_free(&red); mk_json_free(&red2); mk_json_free(&scanw); mk_json_free(&sanrep); mk_json_free(&ocrj); mk_json_free(&ocrw);
     if (s) mk_close(s);
     return rc;
 }

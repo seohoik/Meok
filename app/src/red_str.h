@@ -66,7 +66,7 @@
     X(R_C_LAYERWARN, L"스캔 쪽의 보이지 않는 글자 층은 가림 영역에 닿은 낱말 전체가 지워집니다. 영역보다 넓게 지워질 수 있습니다.", L"On a scanned page the hidden text layer loses every word that a marked area touches, so more than the area itself may go.") \
     X(R_C_PICNOTE, L"가림 영역에 닿은 보이지 않는 글자 층의 낱말 %d개를 통째로 지웠습니다.", L"%d words of the hidden text layer that a marked area touched were removed whole.") \
     X(R_C_PICNOTE_W, L"보이지 않는 글자 층: 낱말 %d개를 통째로 지움", L"Hidden text layer: %d words removed whole") \
-    X(R_B_REFNO, L"참고번호 가능", L"Ref. no.?") \
+    X(R_B_REFNO, L"참고번호 가능", L"Ref. no.?") X(R_B_MISREAD, L"글자 불확실", L"Unclear digits") \
     X(R_N_PICTURE, L"%ls쪽은 대부분 그림입니다. 그림 속 글자는 찾지 못했을 수 있으니 [글자 인식]을 누르세요.", L"Page %ls is mostly a picture. Text inside it may be missed: press Read text.") \
     X(R_C_PICWARN2, L"%ls쪽에는 그림이 있습니다. 그림 속 글자는 아직 찾지 못했습니다. [글자 인식]을 누르면 함께 읽어서 찾습니다.", L"There is a picture on page %ls. Text inside it has not been searched yet. Press Read text to read and search it too.") \
     X(R_N_STOPNAME, L"앞으로 찾지 않을 이름에 넣었습니다: %ls (설정 ▸ 가림 ▸ 항상 제외할 이름에서 뺄 수 있습니다)", L"This name is skipped from now on: %ls (undo in Settings, Redaction, Names to always skip)") \

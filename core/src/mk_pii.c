@@ -249,7 +249,7 @@ int mk_pii_string_stream(mk_norm *m, const char *s)
     return m->oom ? -1 : 0;
 }
 
-void mk_pii_stream_of(const mk_norm *m, mk_pii_stream *st) { st->cp = m->cp; st->lc = m->lc; st->n = m->n; st->xpos = NULL; st->user = NULL; st->brk = NULL; st->anc = NULL; st->nanc = 0; }
+void mk_pii_stream_of(const mk_norm *m, mk_pii_stream *st) { st->cp = m->cp; st->lc = m->lc; st->n = m->n; st->xpos = NULL; st->user = NULL; st->brk = NULL; st->anc = NULL; st->nanc = 0; st->read = 0; }
 
 static void fill_today(mk_pii_cfg *c)
 {
@@ -286,6 +286,7 @@ int mk_pii_run_matchers(const mk_pii_stream *st, const mk_pii_cfg *cfg, unsigned
     fill_today(&c);
     if (types & (1u << MK_PII_RRN)) n += mk_pii_rrn_scan(st, &c, out);
     if (types & (1u << MK_PII_PHONE)) n += mk_pii_phone_scan(st, &c, out);
+    if (st->read) n += mk_pii_read_scan(st, &c, types, base, out);
     mid = out->n;
     if ((types & (1u << MK_PII_NAME)) && c.names) {
         mk_pii_stream s2 = *st;
@@ -531,6 +532,43 @@ static float page_xpos(const void *user, int i)
 /* a word space that the page implies by position (WP-2.3b, C38): read by the name matcher only */
 static int page_brk(const void *user, int i) { return mk_text_word_gap((const mk_textpage *)user, i); }
 
+/* 1.1: a number of which the reader missed the last characters: its last quad reaches as much further as they would take, but not off the page. */
+static void reach(mk_quad *q, int nq, int chars, int more, const mk_textpage *t)
+{
+    float dx, dy, k;
+    if (nq < 1 || chars < 1 || more < 1) return;
+    q += nq - 1;
+    k = (float)more * (float)nq / (float)chars;
+    dx = (q->urx - q->ulx) * k; dy = (q->ury - q->uly) * k;
+    if (q->urx + dx < 0 || q->urx + dx > t->width || q->ury + dy < 0 || q->ury + dy > t->height) return;
+    q->urx += dx; q->ury += dy; q->lrx += dx; q->lry += dy;
+}
+
+/* 1.1: a number that is nearly right (MK_TAG_MISREAD) says nothing new where another reading has a number: the whole one stays, of two such ones the first. Items [b0, n) are one page. */
+static int drop_misread(mk_pii_list *L, int b0)
+{
+    int i, j, w = b0;
+    unsigned char *dead = L->n > b0 ? (unsigned char *)calloc((size_t)(L->n - b0), 1) : NULL;
+    if (!dead) return L->n > b0 ? -1 : 0;
+    for (i = b0; i < L->n; i++) {
+        mk_pii_item *u = &L->a[i];
+        for (j = b0; j < L->n && !dead[i - b0] && (u->x.tags & MK_TAG_MISREAD); j++) {
+            const mk_pii_item *c = &L->a[j];
+            if (j == i || (c->h.type != MK_PII_RRN && c->h.type != MK_PII_PHONE && c->h.type != MK_PII_CORPNO)) continue;
+            if ((c->x.tags & MK_TAG_MISREAD) && (j > i || c->h.conf < u->h.conf)) continue;
+            dead[i - b0] = (unsigned char)overlap_more_than(c, u, 0.30f, 0.0f);
+        }
+    }
+    for (i = b0; i < L->n; i++) {
+        if (dead[i - b0]) { mk_text_hits_free(&L->a[i].h, 1); continue; }
+        if (w != i) L->a[w] = L->a[i];
+        w++;
+    }
+    L->n = w;
+    free(dead);
+    return 0;
+}
+
 static int page_items(const mk_textpage *t, const mk_pii_cfg *cfg, unsigned types, mk_pii_list *L)
 {
     int base = L->n, pass, i, rc = 0;
@@ -541,6 +579,7 @@ static int page_items(const mk_textpage *t, const mk_pii_cfg *cfg, unsigned type
         if (!p) continue;
         memset(&ml, 0, sizeof ml);
         st.cp = p->norm; st.lc = p->norm_lc; st.n = p->n_norm; st.xpos = page_xpos; st.user = p; st.brk = page_brk; st.anc = NULL; st.nanc = 0;
+        st.read = t->read || t->scanned;                                              /* a scan's own text layer was read from the picture too, by the scanner */
         mk_pii_run_matchers(&st, cfg, types, &ml);
         for (i = 0; i < ml.n && !rc; i++) {
             const mk_pii_m *m = &ml.a[i];
@@ -555,6 +594,7 @@ static int page_items(const mk_textpage *t, const mk_pii_cfg *cfg, unsigned type
                 if (nm < 0) { mk_text_hits_free(&h, 1); rc = -1; break; }
                 free(h.mask); h.mask = mq; h.n_mask = nm;
             }
+            if (m->short_by > 0) { reach(h.quads, h.n_quads, m->end - m->begin, m->short_by, t); reach(h.mask, h.n_mask, m->me - m->mb, m->short_by, t); }
             if (pass == 1) {                                                         /* the ActualText-ignored pass finds the same text again */
                 int j, dup = 0;
                 mk_pii_item probe;
@@ -886,7 +926,7 @@ static int keep_matches(const pkeep *k, const mk_pii_cfg *cfg)
         if (!k->cp[pass]) continue;
         if (k->split[pass]) return 1;                                                /* a page with word spaces by position is read again: the name matcher sees them only on the page */
         memset(&ml, 0, sizeof ml);
-        st.cp = k->cp[pass]; st.lc = k->cp[pass]; st.n = k->n[pass]; st.xpos = NULL; st.user = NULL; st.brk = NULL; st.anc = NULL; st.nanc = 0;
+        st.cp = k->cp[pass]; st.lc = k->cp[pass]; st.n = k->n[pass]; st.xpos = NULL; st.user = NULL; st.brk = NULL; st.anc = NULL; st.nanc = 0; st.read = 0;
         mk_pii_run_matchers(&st, cfg, 1u << MK_PII_NAME, &ml);
         found = ml.n > 0 || ml.oom;
         mk_pii_ml_free(&ml);
@@ -954,7 +994,7 @@ static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list
         mk_pii_ml ml;
         if (!p) continue;
         memset(&ml, 0, sizeof ml);
-        st.cp = p->norm; st.lc = p->norm_lc; st.n = p->n_norm; st.xpos = page_xpos; st.user = p; st.brk = page_brk; st.anc = NULL; st.nanc = 0;
+        st.cp = p->norm; st.lc = p->norm_lc; st.n = p->n_norm; st.xpos = page_xpos; st.user = p; st.brk = page_brk; st.anc = NULL; st.nanc = 0; st.read = 0;
         mk_pii_run_matchers(&st, cfg, 1u << MK_PII_NAME, &ml);
         for (i = 0; i < ml.n && !rc; i++) {
             const mk_pii_m *m = &ml.a[i];
@@ -1185,6 +1225,7 @@ mk_status mk_pii_scan_ex(mk_session *s, const mk_pii_opts *o, mk_pii_run *run, m
                 if (pk && !bad) keep_page(&pk[i], oc, oc == t ? 0 : 2 + r, &keep_budget);
                 if (oc != t) mk_text_free(oc);
             }
+            if (!bad && (t->scanned || t->picture)) bad = drop_misread(&L, b0) < 0;
             if (bad) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory while matching page %d", pg + 1);
         }
         t2 = mk_os_now_ms();
@@ -1312,6 +1353,7 @@ void mk_pii_items_json(mk_json_out *j, const mk_hit *hits, const mk_pii_info *in
         if (x->tags & MK_TAG_LONG_CHAIN) mk_json_str(j, "긴 번호의 일부");
         if (x->tags & MK_TAG_ACCOUNT_MAYBE) mk_json_str(j, "계좌번호 가능");
         if (x->tags & MK_TAG_REFERENCE) mk_json_str(j, "참고번호 가능");
+        if (x->tags & MK_TAG_MISREAD) mk_json_str(j, "판독 불확실");
         if (x->tags & MK_TAG_ALLOWLIST) mk_json_str(j, "허용 목록");
         if (x->tags & MK_TAG_LANDLINE) mk_json_str(j, "landline");
         if (x->tags & MK_TAG_VOIP) mk_json_str(j, "voip");

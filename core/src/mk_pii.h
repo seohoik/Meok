@@ -17,7 +17,9 @@
  * reads a name directly before one as that person's name. mk_pii_run_matchers fills them; the matchers of numbers and every other reader of a stream leave them alone. */
 typedef struct mk_pii_anchor { int begin, end, kind; } mk_pii_anchor;                 /* kind: 1 a 주민등록번호 or 외국인등록번호, 2 a mobile number */
 typedef struct { const uint32_t *cp, *lc; int n; float (*xpos)(const void *user, int i); const void *user;
-                 int (*brk)(const void *user, int i); const mk_pii_anchor *anc; int nanc; } mk_pii_stream;
+                 int (*brk)(const void *user, int i); const mk_pii_anchor *anc; int nanc;
+                 int read;       /* 1.1: this text was read from a picture (ours or the scanner's): numbers that are nearly right count too (mk_pii_read.c) */
+               } mk_pii_stream;
 
 struct mk_name_ctx;
 /* Matcher settings: the mask preset, the representative-number switch, whether a phone's mark includes its extension, and the
@@ -33,6 +35,7 @@ typedef struct mk_pii_m {
     unsigned tags;               /* MK_TAG_* */
     const char *rule, *label;    /* static strings */
     float score;
+    int short_by;                /* 1.1, MK_TAG_MISREAD: characters of the number that were not read; the mark reaches that much further */
     char layer;                  /* names: 'a' (typed), 'b' (context), 'c' (sweep); 0 for every other type */
     const char *variant;         /* names: the variant of design 5.3.3 or the trigger, a static string */
     char norm[64];               /* canonical value: 13 digits for a 주민등록번호, domestic digits for a phone, the name for a name */
@@ -81,6 +84,8 @@ int  mk_pii_even_pitch(const mk_pii_stream *st, const mk_pii_compact *v, int a, 
 /* ---- the matchers (mk_pii_rrn.c, mk_pii_phone.c): append to *out, return the number appended ---- */
 int  mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *out);
 int  mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *out);
+/* 1.1 (mk_pii_read.c): in a stream that was read from a picture, the numbers of the wanted types that are nearly right; not where out[from ..] has a number already. */
+int  mk_pii_read_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, unsigned types, int from, mk_pii_ml *out);
 
 /* ---- names (mk_pii_name.c, WP-1.5; design 5.3.3) ---- */
 typedef struct mk_name_ctx mk_name_ctx;

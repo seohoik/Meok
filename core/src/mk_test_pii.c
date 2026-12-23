@@ -1248,6 +1248,68 @@ static void t_old(mk_test *t)                                              /* bo
     sc_free(&x);
 }
 
+/* 1.1: in text that was read from a picture a number that is nearly right counts too, with the tag MK_TAG_MISREAD; in typed text it does not. mark: what is covered (back6), more: characters that were not read. */
+static void t_misread(mk_test *t)
+{
+    static const struct { const char *text, *kind; int conf; const char *norm, *mark; int more; } yes[] = {
+        { "휴대전화 010-1234-00072", "mobile", MK_CONF_MEDIUM, "010123400072", "010-1234-00072", 0 },                    /* a digit too many */
+        { "연락처: 010-3732-415201 미사용", "mobile", MK_CONF_MEDIUM, "0103732415201", "010-3732-415201", 0 },            /* two from the next column */
+        { "연락처: 010-7952-57:doh@korea.kr", "mobile", MK_CONF_MEDIUM, "0107952570", "010-7952-57:do", 0 },               /* the end taken for letters */
+        { "010-372356737 mina", "mobile", MK_CONF_MEDIUM, "010372356737", "010-372356737", 0 },                         /* the hyphen taken for a digit */
+        { "신성연 010-5&565583 lee", "mobile", MK_CONF_MEDIUM, "01058565583", "010-5&565583", 0 },
+        { "010-3568-hana.kim", "mobile", MK_CONF_MEDIUM, "0103568", "010-3568-hana", 0 },                               /* half of it gone */
+        { "010-3568- 서울", "mobile", MK_CONF_MEDIUM, "0103568", "010-3568-", 4 },
+        { "O10-5822-3734", "mobile", MK_CONF_MEDIUM, "01058223734", "O10-5822-3734", 0 },
+        { "010010-5822-3734", "mobile", MK_CONF_MEDIUM, "01058223734", "010-5822-3734", 0 },                            /* the first group twice */
+        { "011-2345-678", "mobile", MK_CONF_MEDIUM, "0112345678", "011-2345-678", 1 },
+        { "820327-256006%0", "rrn", MK_CONF_MEDIUM, "8203272560060", "56006%0", 0 },
+        { "760411-27641(a) 경기", "rrn", MK_CONF_MEDIUM, "76041127641", "7641(a", 0 },
+        { "820605-2510:13", "rrn", MK_CONF_LOW, "820605251013", "510:13", 1 },
+        { "주민등록번호 820605-251013", "rrn", MK_CONF_MEDIUM, "820605251013", "51013", 1 },
+        { "970714-2043.0108", "rrn", MK_CONF_MEDIUM, "97071420430108", "043.0108", 0 },
+        { "921010-19360112", "rrn", MK_CONF_MEDIUM, "92101019360112", "9360112", 0 },
+        { "주민번호: 821907-2741891", "rrn", MK_CONF_MEDIUM, "8219072741891", "741891", 0 },                            /* a month that does not exist */
+        { "821907-2741891", "rrn", MK_CONF_LOW, "8219072741891", "741891", 0 },
+        { "12820605-2510213", "rrn", MK_CONF_MEDIUM, "8206052510213", "510213", 0 },                                   /* a row number stands against it */
+        { "820605-2510:\t안호영", "rrn", MK_CONF_LOW, "8206052510", "510:", 3 },
+        { "830315-223456", "rrn", MK_CONF_LOW, "830315223456", "23456", 1 },
+    };
+    static const char *const no[] = { "011-12-345678", "010-123456-01-011", "010-12-3456-789", "1010-5822-3734-1111", "110-123-456789", "010-1234-****", "900101-1%%%%%%", "900101-12", "240315-3234", "240315-323456", "20250217-8105475-93012130", "20250217-81054756", "20201120-3183889", "SN452907-8454748", "990217-23456789-12", "123-990217-23456789",
+        "010-717323~21", "011-63~727459", "010-7342560-54", "010-7342-560-54", "02-010-1234-567", "011~20=587560", "011-32+474797", "530421-38-119258", "240603-3364.", "160312-8627.", "2026-12-23",
+        "123456-789012", "010-2026", "123-45-67890", "01-2345-6789", "010-1234-567890123", "900101-123456789012", "1577-15770", "940230-9123456", "010.5", "3.010-2", "-010-", "010-", "900101-", "O", "o1" };
+    size_t i;
+    for (i = 0; i < sizeof yes / sizeof yes[0]; i++) {
+        sc x;
+        const mk_pii_m *m;
+        sc_run(&x, yes[i].text, &k_cfg);
+        ckf(t, x.ml.n == 0 || !(x.ml.a[0].tags & MK_TAG_MISREAD), "typed: '%s' gave a misread number", yes[i].text);
+        sc_free(&x);
+        memset(&x, 0, sizeof x);
+        mk_pii_string_stream(&x.n, yes[i].text);
+        mk_pii_stream_of(&x.n, &x.st);
+        x.st.read = 1;
+        mk_pii_run_matchers(&x.st, &k_cfg, PII_TYPES, &x.ml);
+        ckf(t, x.ml.n == 1, "read: '%s' gave %d numbers", yes[i].text, x.ml.n);
+        if (x.ml.n == 1) {
+            m = &x.ml.a[0];
+            ckf(t, !strcmp(mk_pii_subtype_name(m->type, m->subtype), yes[i].kind) && (int)m->conf == yes[i].conf && m->checked == (yes[i].conf >= 2) && m->tags == MK_TAG_MISREAD, "'%s': %s, %d, tags %u",
+                yes[i].text, mk_pii_subtype_name(m->type, m->subtype), (int)m->conf, m->tags);
+            ckf(t, !strcmp(m->norm, yes[i].norm) && !strcmp(rng(&x, m->mb, m->me), yes[i].mark) && m->short_by == yes[i].more, "'%s': norm %s, mark '%s', %d more", yes[i].text, m->norm, rng(&x, m->mb, m->me), m->short_by);
+        }
+        sc_free(&x);
+    }
+    for (i = 0; i < sizeof no / sizeof no[0]; i++) {
+        sc x;
+        memset(&x, 0, sizeof x);
+        mk_pii_string_stream(&x.n, no[i]);
+        mk_pii_stream_of(&x.n, &x.st);
+        x.st.read = 1;
+        mk_pii_run_matchers(&x.st, &k_cfg, PII_TYPES, &x.ml);
+        ckf(t, x.ml.n == 0 || !(x.ml.a[0].tags & MK_TAG_MISREAD), "read: '%s' gave a misread number ('%s')", no[i], x.ml.n ? rng(&x, x.ml.a[0].begin, x.ml.a[0].end) : "");
+        sc_free(&x);
+    }
+}
+
 const mk_test_case mk_tests_pii[] = {
     { "pii.check", t_check },
     { "pii.cases", t_cases },
@@ -1268,6 +1330,7 @@ const mk_test_case mk_tests_pii[] = {
     { "pii.list", t_list },
     { "pii.overlap", t_overlap },
     { "pii.allow", t_allow },
+    { "pii.misread", t_misread },
     { "pii.pdf", t_pdf },
     { "pii.pdf.rows", t_pdf_rows },
     { "pii.pdf.pictures", t_pdf_pictures },

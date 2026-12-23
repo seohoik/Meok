@@ -807,5 +807,16 @@
   "filter": "DCTDecode",
   "colour": "DeviceRGB",
   "bits": 8
+ },
+ "rows": {
+  "file": "rows.g4",
+  "w": 746,
+  "h": 242,
+  "dpi": 200,
+  "items": [],
+  "filter": "CCITTFaxDecode",
+  "colour": "DeviceGray",
+  "bits": 1,
+  "black1": false
  }
 }

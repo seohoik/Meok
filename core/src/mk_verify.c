@@ -540,6 +540,8 @@ static int centre_in_kept(const mk_verify_plan *pl, int page, float x, float y)
     return 0;
 }
 
+int mk_vp_in_kept(const mk_verify_plan *p, int page, float x, float y) { return centre_in_kept(p, page, x, y) != 0; }
+
 static void char_centre(const mk_char *c, float *x, float *y)
 {
     *x = (c->quad.ulx + c->quad.urx + c->quad.llx + c->quad.lrx) * 0.25f;

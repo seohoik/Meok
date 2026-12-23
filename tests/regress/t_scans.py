@@ -3,8 +3,8 @@
 
     python3 tests/regress/t_scans.py --exe build/out/release/Meok.exe [--cli build/out/release/meok-cli.exe] [--runner CMD] [--work DIR] [--keep] [--only NAME[,NAME]]
 
-The pages are pictures (tests/regress/data): a letter, tables, copies of identity cards under a red seal, a form that lies askew and a letter that lies on its side, with their text in
-scans.json. Every name and number in them is made up. The cases of the command line read them, remove what is found and read the result again; the cases of the window press the one button
+The pages are pictures (tests/regress/data): a letter, tables, copies of identity cards under a red seal, a form that lies askew, a letter that lies on its side and a few narrow rows, with their text
+in scans.json. Every name and number in them is made up. The cases of the command line read them, remove what is found and read the result again; the cases of the window press the one button
 that reads the whole document, stop it, change the document under it, open another one, and save the redacted file. --runner: a command in front of the program (`wine` on Linux).
 Standard library only. Exit status 0: every case passed."""
 import argparse
@@ -162,6 +162,25 @@ def redact_gone(c):
         c.gone("out.pdf")
 
 
+def stays_small(c):
+    """A redacted photograph stays a photograph: JPEG pictures are JPEG in the result too, and the file does not grow (they were stored without compression loss, three times the size)."""
+    c.cli("redact", "in.pdf", "-o", "out.pdf", "--auto", "--ocr")
+    if c.bad:
+        return
+    a, b = ((c.d / n).read_bytes() for n in ("in.pdf", "out.pdf"))
+    c.want(b.count(b"/DCTDecode") == a.count(b"/DCTDecode") == len(c.pages), "%d JPEG pictures before, %d after" % (a.count(b"/DCTDecode"), b.count(b"/DCTDecode")))
+    c.want(len(b) < 1.15 * len(a), "%d bytes before, %d after" % (len(a), len(b)))
+
+
+def second_look(c):
+    """The picture is read again when the numbers beside it are gone, and may be read better then: what the check finds there is marked as well, and the file is saved. The rows hold every number twice."""
+    for n in ("010-1234-0013", "010-1234-0019"):
+        j = c.cli("redact", "in.pdf", "-o", n + ".pdf", "--text", n, "--ocr")
+        m = j.get("marks") or {}
+        c.want(m.get("text", 0) + m.get("second_reading", 0) >= 2 and ((j.get("save") or {}).get("verify") or {}).get("passed"), "%s: %s" % (n, m))
+        c.want(not c.bad and n not in c.readable(n + ".pdf").get(1, n), n + " is still readable")
+
+
 def window_whole(c):
     """One press reads every scanned page; ticks stay as they were set; the saved file holds none of it."""
     phones = [x for _, x in c.truth("phone")]
@@ -286,6 +305,8 @@ CASES = {
     "redact_gone": (redact_gone, ALL),
     "sizes_find": (scan_finds, SIZES),
     "sizes_gone": (redact_gone, SIZES),
+    "stays_small": (stays_small, ["card", "card_close", "table"]),
+    "second_look": (second_look, ["rows"]),
     "window_whole": (window_whole, [TEXT] + ALL),
     "window_stop": (window_stop, ["letter", "table", "form_tilted", "card", "letter", "table_fax", "letter", "card"]),
     "window_edit": (window_edit, ["letter", "card", "letter", "table_fax"]),

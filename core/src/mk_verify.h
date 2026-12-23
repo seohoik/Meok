@@ -37,6 +37,7 @@ void mk_vp_mark_global(struct mk_verify_plan *p, const char *text_utf8);        
 void mk_vp_prune_kept(struct mk_verify_plan *p);                                 /* WP-4.6 (C145): drop kept entries whose text matches a global target */
 int  mk_vp_kept_matches_place(const mk_vp_kept *k, int page, const char *place_en); /* WP-4.6 (C145): 1 only when kept entry `k` authorises `place_en` (and `page` for page entries) */
 int  mk_vp_add_kept(struct mk_verify_plan *p, int page, const mk_quad *q, int n, const char *where, const char *text);
+int  mk_vp_in_kept(const struct mk_verify_plan *p, int page, float x, float y);     /* 1.1: does the point lie in something that was kept by choice? */
 int  mk_vp_add_shared(struct mk_verify_plan *p, const int *blanked, int nb, const int *other, int no);
 int  mk_vp_add_seg(struct mk_verify_plan *p, int page, const float box[4]);
 void mk_vp_count(struct mk_verify_plan *p, const char *kind, int n);            /* adds n to the counter of that kind */

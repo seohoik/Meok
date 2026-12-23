@@ -1267,6 +1267,7 @@ mk_textpage *mk_text_from_ocr(const mk_ocr_word *w0, int n0, int page, const mk_
     for (i = 0; i < n; i++) mk_ocr_word_free(&w[i]);
     free(w);
     if (t) {                                                                  /* 1.1: from the levelled page, where the rows are rows, to the page as it lies */
+        t->read = 1;
         t->width = pw; t->height = ph;
         for (i = 0; map && i < t->n; i++) {
             float *q = &t->ch[i].quad.ulx;

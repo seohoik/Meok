@@ -124,3 +124,6 @@
 # Approval states, delegation forms, seals and signs, done / pending / rejected / normal / checked / open (grid cells hold them where the signer's name goes):
 승인 반려 가결 부결 보류 유보 계류 연기 예정 확정 미확정 대기 접수 처리 취소 철회 종결 종료 완료 완결 미결 정상 양호 불량 적합 부적합 해당 비해당 통과 합격 불합격 점검 필요 불필요 불요
 위임 전결 대결 협의 서명 날인 직인 사인 도장 인감 오픈 개방 폐쇄 열림 닫힘 무효 유효 가능 불가 해제 결정 결재 의결 의견 찬성 반대 기각 인용 각하 수리 공란 연장 구비 상정 공람 상신 배정 열람 회람 발송 송부 보관 폐기 상환 구매
+
+# [1.1] words that the reading of a scan leaves standing alone: the label of a serial number, the first half of 부산광역시 and 전자우편, districts of Seoul that are nobody's name (강동구 and 강남구 could be).
+시리얼 부산광 전자우 마포구 노원구 양천구 은평구 구로구 금천구 도봉구 성북구 용산구 서초구 송파구
