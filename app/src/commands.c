@@ -76,6 +76,7 @@ static cmd_info g_cmd[CMD__COUNT] = {
     C(CMD_MENUBAR, "CmdMenuBar", "F9", NULL, M_VIEW, CF_CHECK | CF_TEXTBOX, en_always),
     /* 가림 */
     C(CMD_PII_SCAN, "CmdPiiScan", "Ctrl+Shift+P", NULL, M_REDACT, 0, red_en_doc),
+    C(CMD_OCR, "CmdReadScans", NULL, NULL, M_REDACT, 0, red_en_ocr),
     C(CMD_MARK_SEL, "CmdMarkSelection", "X", NULL, M_REDACT, 0, red_en_sel),
     C(CMD_MARK_AREA, "CmdMarkArea", "Shift+X", NULL, M_REDACT, 0, red_en_doc),
     C(CMD_FIND_ALL, "CmdFindAll", "Ctrl+Shift+F", NULL, M_REDACT, 0, en_sel),
@@ -301,7 +302,7 @@ static int g_cmd_page = -1;                                  /* WP-1.19: the pag
 static int changes_doc(int id)
 {
     switch (id) {
-    case CMD_SAVE: case CMD_SAVE_AS: case CMD_UNDO: case CMD_REDO: case CMD_EDIT_TEXT: case CMD_PII_SCAN: case CMD_MARK_SEL: case CMD_MARK_AREA: case CMD_REDACT_APPLY: case CMD_SANITIZE:
+    case CMD_SAVE: case CMD_SAVE_AS: case CMD_UNDO: case CMD_REDO: case CMD_EDIT_TEXT: case CMD_PII_SCAN: case CMD_OCR: case CMD_MARK_SEL: case CMD_MARK_AREA: case CMD_REDACT_APPLY: case CMD_SANITIZE:
     case CMD_RASTER_PAGE: case CMD_HIGHLIGHT: case CMD_UNDERLINE: case CMD_STRIKE: case CMD_TEXTBOX: case CMD_NOTE: case CMD_RECT: case CMD_IMAGE_STAMP: case CMD_WATERMARK:
     case CMD_HEADER_FOOTER: case CMD_PAGE_NUMBERS: case CMD_BATES: case CMD_UNSTAMP: case CMD_COMPRESS: case CMD_PASSWORD: case CMD_FLATTEN: case CMD_ANNOT_DELETE:
     case CMD_PAGE_EXTRACT: case CMD_THUMB_SAVE_ONE: return 1;
@@ -365,7 +366,7 @@ void cmd_run(int id)
     case CMD_UNDO: case CMD_REDO: case CMD_ANNOT_LIST: case CMD_HIGHLIGHT: case CMD_UNDERLINE: case CMD_STRIKE: case CMD_TEXTBOX: case CMD_NOTE:
     case CMD_RECT: case CMD_IMAGE_STAMP: case CMD_ANNOT_EXPORT: case CMD_ANNOT_DELETE: if (id == CMD_ANNOT_DELETE && red_delete_mark()) break; annot_cmd(id); break;                            /* WP-1.18; WP-1.16: a selected mark goes first */
     case CMD_EDIT_TEXT: te_cmd(); break;                                         /* WP-1.17 */
-    case CMD_PII_SCAN: case CMD_MARK_SEL: case CMD_MARK_AREA: case CMD_REDACT_APPLY: case CMD_SANITIZE: case CMD_RASTER_PAGE: red_cmd(id); break;       /* WP-1.16 */
+    case CMD_PII_SCAN: case CMD_OCR: case CMD_MARK_SEL: case CMD_MARK_AREA: case CMD_REDACT_APPLY: case CMD_SANITIZE: case CMD_RASTER_PAGE: red_cmd(id); break;       /* WP-1.16 */
     case CMD_ORGANISER: org_open(); break;                                       /* WP-1.19 */
     case CMD_DOC_INFO: case CMD_WATERMARK: case CMD_HEADER_FOOTER: case CMD_PAGE_NUMBERS: case CMD_BATES: case CMD_UNSTAMP: case CMD_COMPRESS: case CMD_PASSWORD:
     case CMD_FLATTEN: case CMD_SETTINGS: case CMD_FONT_REPORT: case CMD_VERIFY: case CMD_HELP_KEYS: dlg_cmd(id); break;                      /* WP-1.20: the dialogs of 6.7 */

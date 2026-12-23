@@ -117,6 +117,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: python tests/regress/t_limits.py --exe build/out/release/Meok.exe
 
+      - name: Scanned documents
+        if: ${{ !cancelled() }}
+        run: |
+          build/out/release/meok-cli.exe ocr --probe
+          python tests/regress/t_scans.py --exe build/out/release/Meok.exe
+
   # The installer as an update: over the last published version, while Meok runs and after it was closed.
   update:
     name: Update on Windows

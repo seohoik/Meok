@@ -75,7 +75,7 @@ static const ErrRow k_err[] = {
     {"SCAN_CANCELLED", L"찾기를 취소했습니다. 목록은 그대로입니다. 다시 찾으려면 [찾기]를 누르세요.", L"The scan was cancelled. The list is unchanged. Press Find to scan again."},
     {"APPLY_CANCELLED", L"가림 적용을 취소했습니다. 문서는 그대로입니다. 다시 적용하려면 [적용]을 누르세요.", L"The redaction was cancelled. The document is unchanged. Press Apply to try again."},
     {"NOTHING_TO_REDACT", L"가림 표시한 항목이 없어 적용하지 않았습니다. 개인정보를 찾거나 영역을 직접 지정한 뒤 다시 시도하세요.", L"Nothing is marked, so nothing was applied. Find personal data or mark an area, then try again."},
-    {"SCANNED_PAGE", L"%ls쪽은 스캔이나 그림입니다. 글자를 자동으로 찾을 수 없으니 영역을 직접 지정하세요.", L"Page %ls is a scan or a picture. Text cannot be found automatically, so mark areas by hand."},
+    {"SCANNED_PAGE", L"%ls쪽은 스캔이나 그림이라 글자를 아직 찾지 못했습니다. [글자 인식]을 누르면 모두 읽어서 찾습니다. 읽지 않으려면 영역을 직접 지정하세요.", L"Not searched yet: page %ls (a scan or a picture). Press Read text to read and search them all, or mark areas by hand."},
     {"TEXT_UNRELIABLE", L"%ls쪽은 글자 정보가 깨져 있어 자동 탐지를 믿을 수 없습니다. 영역을 직접 지정하거나 쪽 전체를 이미지로 가리세요.", L"Text on page %ls is broken, so automatic detection cannot be trusted. Mark areas by hand or redact the page as an image."},
     {"IMAGE_SHARED", L"같은 그림이 다른 쪽(%ls)에도 쓰여 그 쪽에는 원래 그림이 남아 있습니다. 그 쪽에도 영역을 표시하세요.", L"The same picture is used on other pages (%ls) and keeps its pixels there. Mark those places too."},
     {"FORM_VALUE_SHARED", L"가린 양식 칸의 값이 다른 쪽(%ls)에도 보여 파일에 그대로 남아 있습니다. 그 쪽에도 영역을 표시하세요.", L"A form field you covered is also shown on other pages (%ls), so its value stays in the file. Mark those places too."},
@@ -101,6 +101,8 @@ static const ErrRow k_err[] = {
     {"OCR_UNAVAILABLE", L"이 PC에서는 그림 속 글자 인식을 쓸 수 없습니다. 영역을 직접 지정하세요.", L"Text recognition in pictures is not available on this PC. Mark areas by hand."},
     {"OCR_NO_LANGUAGE", L"이 PC에 한국어 글자 인식 기능이 없습니다. Windows 설정에서 한국어 언어 기능을 설치하거나 영역을 직접 지정하세요.", L"This PC has no Korean text recognition. Install the Korean language feature in Windows settings, or mark areas by hand."},
     {"OCR_FAILED", L"그림 속 글자를 읽지 못했습니다. 영역을 직접 지정하세요.", L"The text in the picture could not be read. Mark areas by hand."},
+    {"OCR_PAGES_FAILED", L"%ls쪽은 글자 인식으로 읽지 못했습니다. 영역을 직접 지정하세요.", L"Could not be read by text recognition: page %ls. Mark areas by hand."},      /* 1.1 */
+    {"OCR_HARD", L"특히 %ls쪽에는 알아보기 어려운 글자가 있습니다. 꼼꼼히 확인하세요.", L"Hard to read in places: page %ls. Check these with care."},
     {"OCR_RENDER", L"이 쪽을 글자 인식용 그림으로 만들지 못했습니다. 영역을 직접 지정하세요.", L"The page could not be prepared for text recognition. Mark areas by hand."},
     /* the recovery snapshot (WP-2.8; recovery.c, mk_recover.c, decision 0012): cause first, then what to do */
     {"RECOVERY_WRITE_FAILED", L"저장하지 않은 변경 내용의 복구본을 만들지 못했습니다. 프로그램이 갑자기 닫히면 변경 내용을 잃을 수 있으니 중간중간 직접 저장하고, 디스크 공간을 확인하세요.", L"The recovery copy of your unsaved changes could not be made. If the program closes suddenly you could lose them, so save now and then and check the disk space."},
@@ -114,10 +116,10 @@ static const ErrRow k_err[] = {
     {"RECOVERY_ORIGINAL_UNREADABLE", L"원본 파일을 읽을 수 없어 복구하지 못했습니다. 읽기 권한을 확인한 뒤 다시 여세요.", L"The original file could not be read, so nothing was recovered. Check your access to it and open it again."},
     /* WP-2.7 (polish): a valid file that this version cannot read is not damaged; a scan that was read by text recognition; a picture page with some real text */
     {"COMPRESSION_UNSUPPORTED", L"이 파일은 Meok이 읽지 못하는 압축(Brotli)을 쓰고 있습니다. 파일은 손상되지 않았으니 다른 PDF 프로그램에서 열거나 원본 프로그램에서 PDF 1.7로 다시 내보내세요.", L"This file uses a compression (Brotli) that Meok cannot read. The file is not damaged: open it in another PDF viewer, or export it again as PDF 1.7."},
-    {"SCANNED_PAGE_OCR", L"%ls쪽은 스캔 이미지라 글자 인식으로 읽은 글자에서 찾았습니다. 표시한 자리를 눈으로 확인하세요.", L"Page %ls is a scan: the items were found by text recognition. Check each mark by eye."},
+    {"SCANNED_PAGE_OCR", L"%ls쪽은 스캔이나 그림이라 글자 인식으로 읽어서 찾았습니다. 흐리거나 도장에 덮인 글자는 놓칠 수 있습니다. 표시한 자리와 나머지를 눈으로 직접 확인하세요.", L"Read by text recognition: page %ls (a scan or a picture). Text that is faint or under a stamp can be missed. Check the marks and the rest of each page by eye."},
     {"SOURCE_RESTRICTED", L"이 파일은 편집이 제한되어 있어 다른 문서에 넣을 수 없습니다. 소유자 암호로 제한을 푼 뒤 넣으세요.", L"This file restricts editing, so its pages cannot be put into another document. Lift the restriction with the owner password, then add it."},      /* WP-2.9 (C85) */
     {"STAMP_UNKNOWN_TOKEN", L"알 수 없는 표시가 있습니다: %ls. 쓸 수 있는 표시: {page}, {pages}, {date}, {file}, {bates}. 고치거나 지운 뒤 다시 넣으세요.", L"Unknown token: %ls. Valid tokens: {page}, {pages}, {date}, {file}, {bates}. Correct or remove it, then apply again."},      /* WP-2.9 (C70) */
-    {"PICTURE_PAGE", L"%ls쪽은 대부분 그림입니다. 그림 속 글자는 찾지 못했을 수 있습니다. 글자 인식으로 읽거나 영역을 직접 지정하세요.", L"Page %ls is mostly a picture. Text inside it may not be found. Read it by text recognition or mark areas by hand."},
+    {"PICTURE_PAGE", L"%ls쪽은 대부분 그림입니다. 그림 속 글자는 아직 찾지 못했을 수 있습니다. [글자 인식]을 누르면 함께 읽어서 찾습니다.", L"Mostly a picture: page %ls. Text inside it may not have been found yet. Press Read text to read and search it too."},
 };
 #define NROWS ((int)(sizeof k_err / sizeof k_err[0]))
 

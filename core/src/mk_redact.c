@@ -1099,7 +1099,7 @@ mk_status mk_redact_apply_ex(mk_session *s, const mk_mark *marks, int n, const m
     if (o && o->san && o->san->n_targets > 0 && !o->san->targets) return mk_fail(s, MK_E_ARG, "USAGE", "the sanitise options name targets but give none");
     if (o && o->san && !(st.san = mk_san_new(o->san))) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
     st.failed0 = s->diag.fonts.cjk_failed;
-    st.ocr_used = mk_ocr_pages(s, NULL, 0) > 0;
+    st.ocr_used = mk_ocr_used(s);                                /* 1.1: also when a later change made what was read stale: the marks came from it */
     mk_json_init(&warn);
     mk_json_begin_array(&warn);
     ms = prepare(s, marks, n, &st, &warn);

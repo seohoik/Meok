@@ -434,6 +434,15 @@ static void set_map(mk_ocr_map *m, const mk_ocr_pic *p, int turn, double deg)
     m->e = (float)((M[4] + p->ox) / p->zoom); m->f = (float)((M[5] + p->oy) / p->zoom);
 }
 
+/* More than two thirds of the picture are dark. */
+static int is_negative(const mk_ocr_pic *p)
+{
+    size_t dark = 0, seen = 0;
+    int x, y;
+    for (y = 0; y < p->h; y += 5) for (x = y % 3; x < p->w; x += 5) { dark += p->red[(size_t)y * (size_t)p->w + (size_t)x] < 110; seen++; }
+    return seen > 0 && dark * 3 > seen * 2;
+}
+
 mk_status mk_ocr_read_pic(mk_ocr_reader *rd, mk_ocr_pic *p, const mk_ocr_opts *o, const volatile long *stop, mk_ocr_result *r)
 {
     int engines = o && o->engines ? o->engines : MK_OCR_BUILTIN | MK_OCR_WINDOWS, turn = 0, n = 0, left = 0, rc, i, lines = 0, builtin = 0, windows = 0;
@@ -447,6 +456,11 @@ mk_status mk_ocr_read_pic(mk_ocr_reader *rd, mk_ocr_pic *p, const mk_ocr_opts *o
     memset(&wl, 0, sizeof wl);
     r->st.width_px = p->w; r->st.height_px = p->h; r->st.dpi = p->dpi;
 
+    if (is_negative(p)) {                                                                                       /* the whole page is white on black: a microfilm copy, a fax or a scanner the wrong way round */
+        size_t k, all = (size_t)p->w * (size_t)p->h;
+        for (k = 0; k < all; k++) p->red[k] = (unsigned char)(255 - p->red[k]);
+        free(p->green); p->green = NULL;
+    }
     deg = mk_ink_tilt(p->red, p->w, p->h, p->dpi, NULL);
     if (engines & MK_OCR_BUILTIN) {
         if ((turn = way_up(rd, p, stop)) < 0) goto oom;

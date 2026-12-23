@@ -101,13 +101,14 @@ imports=( "$WORK"/a/dist/Meok-Setup-*.exe "$XI/uninstall.exe" "$XI"/'$PLUGINSDIR
 # the export scan of the release files: the generic terms always, the release manager's term file when it is there (MEOK_EXPORT_TERMS or build/out/export-terms.txt)
 say "export scan"
 GEN=$ROOT/build/out/export-generic-terms.txt
-printf '%s\n' 're:(?i)[A-Z]:\\(Users|Documents and Settings)\\[A-Za-z0-9_. -]+\\' 're:/mnt/[a-z]/' 're:/home/[a-z]' > "$GEN"
+# (/home/runner/work/llvm-mingw/ is where the toolchain's own release was built: its C++ runtime names its source files in messages, and every C++ program made with it holds them)
+printf '%s\n' 're:(?i)[A-Z]:\\(Users|Documents and Settings)\\[A-Za-z0-9_. -]+\\' 're:/mnt/[a-z]/' 're:/home/(?!runner/work/llvm-mingw/)[a-z]' > "$GEN"
 VERSION_NOW=$(awk -F= '$1 ~ /^version/ { gsub(/ /, "", $2); print $2 }' "$ROOT/VERSION")
 for tf in "$GEN" "${MEOK_EXPORT_TERMS:-$ROOT/build/out/export-terms.txt}"; do
   [ -f "$tf" ] || { echo "  (no term file $tf)"; continue; }
   allow=(); [ "$tf" != "$GEN" ] && [ -f "${MEOK_EXPORT_ALLOW:-$ROOT/build/out/export-allow.txt}" ] && allow=(--allow "${MEOK_EXPORT_ALLOW:-$ROOT/build/out/export-allow.txt}")      # reviewed coincidences of the release manager's terms (a short term inside binary table data); an allow entry that allows nothing is an error, so the generic terms never get it
   python3 -I "$SCRIPT_DIR/scan_export.py" --terms "$tf" "${allow[@]}" "$WORK/a/dist/Meok-source-$VERSION_NOW.zip" "$WORK/a/dist/Meok-portable-$VERSION_NOW.zip" "$WORK/a/dist/LICENSES" "$XI" \
-    | grep -E "files, [0-9]+ hits|^  " | sed "s|$WORK/a/dist/||g" || { echo "package: the export scan found something (term file $tf)" >&2; exit 1; }
+    | grep -aE "files, [0-9]+ hits|^  " | sed "s|$WORK/a/dist/||g" || { echo "package: the export scan found something (term file $tf)" >&2; exit 1; }
 done
 
 rm -rf "$OUT"; mkdir -p "$(dirname "$OUT")"; cp -r "$WORK/a/dist" "$OUT"

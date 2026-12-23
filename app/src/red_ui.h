@@ -15,7 +15,8 @@
 #include "app.h"
 
 #define WM_MK_RED   (WM_APP + 70)       /* lParam: RMsg * to the panel window; the UI thread frees it (red_on_msg) */
-#define WM_MK_OCR   (WM_APP + 110)      /* WP-2.5, lParam: OcrMsg * (pii_panel.c) to the panel window: a page was read by the OCR module, or could not be; the UI thread frees it */
+#define WM_MK_OCR   (WM_APP + 110)      /* WP-2.5, 1.1; lParam: OcrMsg * (pii_panel.c) to the panel window: one step of the reading of the scanned pages is done; the UI thread frees it */
+#define WM_MK_OCRNEWS (WM_APP + 112)    /* 1.1, wParam: the serial: a reader has finished a page (posted by the readers' threads) */
 
 /* ------------------------------------------------------------------ the strings of this screen (Korean first, as appendix D) */
 #include "red_str.h"
@@ -55,6 +56,7 @@ typedef struct RMsg {                                       /* one answer of a j
     unsigned  doc, serial;
     char      code[48], msg[400];
     RHit     *h;  int nh;                                   /* scan */
+    int      *ocr, n_ocr, *hard, n_hard;                    /* scan, 1.1: the scanned pages (0-based) whose recognised text was searched; those of them that were hard to read */
     int      *scanned, n_scanned, *unrel, n_unrel, *picture, n_picture;      /* picture: WP-2.7, pages that are mostly picture but have real text (C50) */
     int       propagated;
     int       numbering;                                    /* scan: mk_reload_count when the list was made (1.0.1) */
@@ -81,8 +83,11 @@ void        pii_show(int on);                               // the panel only wh
 void        pii_scan_start(void);                           // CmdPiiScan
 void        pii_scan_cancel(void);
 int         pii_scanning(void);
-void        pii_ocr_start(void);                            // WP-2.5: "글자 인식": the current page, if it is a scan, is read by the OCR module on the doc thread and the scan runs again
+void        pii_ocr_start(void);                            // "글자 인식" (WP-2.5; 1.1: the whole document): every page that is a scan or mostly a picture is read, then the search runs again
+void        pii_ocr_stop(void);                             // the pages read so far are kept and searched
 int         pii_ocr_busy(void);
+int         pii_ocr_read(void);                             // how many pages the reading has finished
+void        pii_page_ranges(const int *pages0, int n, wchar_t *out, size_t cap);      // "1-12, 15, 18-20", in the order of the pages; "... 외 30쪽" when there is no more room
 void        pii_on_scan(RMsg *m);
 void        pii_changed(void);                              // the marks or the hits changed: rebuild the rows and repaint
 void        pii_doc_loading(void);                          // a document is opened or closed: forget the list
@@ -99,7 +104,7 @@ int         pii_have_list(void);                            // a scan has filled
 void        pii_dump(mk_json_out *j);
 void        pii_note_pages(int *scanned, int n);            // pages the last scan said are scans
 int         pii_page_is_scan(int page0);
-int         pii_page_ocr(int page0);                        // WP-2.7: this page was read by the OCR module in this document
+int         pii_page_ocr(int page0);                        // WP-2.7: this page was read by text recognition, and the list holds what was found there
 int         pii_page_picture(int page0);                    // WP-2.7: mostly a picture with real text (C50): the last scan said so
 int         pii_name_hit_stop(void);                        // WP-2.7: "항상 제외": the name of the current row goes to the always-skip list; 1 when it did
 int         pii_key_test(const char *what, int arg);        // self-test: row clicks, group toggles, the chips ("row" n, "toggle" n, "group" n, "chip" n)
@@ -125,6 +130,7 @@ void        red_cmd(int id);                                // a command of the 
 int         red_en_apply(void);
 int         red_en_sel(void);
 int         red_en_doc(void);
+int         red_en_ocr(void);
 int         red_en_delete(void);
 int         red_delete_mark(void);                          // Delete with a mark selected: 1 when it removed one
 const RMark *red_marks(int *n);

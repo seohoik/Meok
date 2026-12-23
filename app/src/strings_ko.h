@@ -28,6 +28,7 @@
     [CMD_TOOLBAR] = L"도구 모음",
     [CMD_MENUBAR] = L"메뉴",
     [CMD_PII_SCAN] = L"개인정보 찾기",
+    [CMD_OCR] = L"스캔한 쪽 글자 인식",
     [CMD_MARK_SEL] = L"선택한 글자 가림 표시",
     [CMD_MARK_AREA] = L"영역 가림 표시",
     [CMD_FIND_ALL] = L"이 글자 모두 찾기",

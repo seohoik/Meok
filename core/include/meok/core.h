@@ -812,8 +812,8 @@ enum { MK_SEL_COPY = 0x100 };
  * PC has Windows' own recogniser for the language (Windows.Media.Ocr, loaded at run time), that one reads the page too. Their readings are kept apart and each is searched, so what one of them
  * misreads the other may still find. Neither proves that a page holds nothing: the SCANNED_PAGE warning of a page stays whatever was read on it.
  *
- * What is read is kept in the session as an in-memory text index; nothing is written into the PDF. The index is dropped when the document changes (any mutation, undo, reload) and with the
- * session. mk_pii_scan_ex, find and the verifier read it through mk_ocr.h: hits carry MK_HIT_INVISIBLE_TEXT and MK_HIT_FROM_IMAGE, and their quads follow the ink of the picture.
+ * What is read is kept in the session as an in-memory text index; nothing is written into the PDF. What was read of a page is dropped when the page changes (its content, or a
+ * mark on it that was there is taken away; a note or a highlight that is added changes nothing) and with the session. mk_pii_scan_ex, find and the verifier read it through mk_ocr.h: hits carry MK_HIT_INVISIBLE_TEXT and MK_HIT_FROM_IMAGE, and their quads follow the ink of the picture.
  *
  * mk_ocr_probe     which readers there are.
  * mk_ocr_page      one page (0-based), now. A page that is cached returns at once (stats->cached = 1) unless o->force. Options that are 0 or NULL take their default: lang "ko" (for Windows'
@@ -823,7 +823,8 @@ enum { MK_SEL_COPY = 0x100 };
  *                  runs on threads of the batch, below normal priority. `wake` (may be NULL) is called on one of them whenever a page is finished or given up: it must only pass the word on.
  *                  pages NULL: the whole document. Every page of the list is looked at, and those that are scans or mostly picture and are not cached are read; o->force: every page is read again.
  *                    step     keeps what has been read and renders at most one page. MK_OCR_MORE: call again when convenient, there is room for another page; MK_OCR_WAIT: nothing to do until
- *                             the next wake; MK_OCR_DONE: all pages are through, or the batch was stopped (info->stopped) or the document changed under it (info->changed).
+ *                             the next wake; MK_OCR_DONE: all pages are through, or the batch was stopped (info->stopped) or a page that was
+ *                             read has changed since, or pages came or went (info->changed).
  *                    wait     for a caller without a message loop: returns when a page is finished or after ms.
  *                    stop     from any thread; the pages in hand are given up within a word or so.
  *                    free     stops it and waits for its threads. It may be called from any thread, not while a step runs. */

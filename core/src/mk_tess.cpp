@@ -139,6 +139,37 @@ extern "C" void mk_tess_free(mk_tess *t)
     try { delete t; } catch (...) { }
 }
 
+constexpr float RETRY = 60.0f;                                                  /* mean confidence of a line below which it is looked at again */
+
+/* One line with one margin around it: the engine's pieces, the sum of their confidence by character and the number of characters. false: stopped. */
+static bool look(mk_tess *t, const mk_ink_line &l, int pad, int w, int h, int dpi, Until &until, std::vector<Piece> &pieces, float &conf, int &chars)
+{
+    const int x0 = std::max(0, l.x0 - pad), y0 = std::max(0, l.y0 - pad), x1 = std::min(w, l.x1 + pad), y1 = std::min(h, l.y1 + pad);
+    if (x1 - x0 < 4 || y1 - y0 < 4) return true;
+    t->api.SetRectangle(x0, y0, x1 - x0, y1 - y0);
+    t->api.SetSourceResolution(dpi);
+    tesseract::ETEXT_DESC m;
+    m.cancel = cancelled; m.cancel_this = &until;
+    const int rc = t->api.Recognize(&m);
+    if (until.over()) return false;
+    std::unique_ptr<tesseract::ResultIterator> it(rc == 0 ? t->api.GetIterator() : nullptr);
+    if (!it) return true;
+    do {
+        std::unique_ptr<char[]> s(it->GetUTF8Text(tesseract::RIL_WORD));
+        int a, b, c, d;
+        if (!s || !s[0] || !it->BoundingBox(tesseract::RIL_WORD, &a, &b, &c, &d)) continue;
+        Piece p{s.get(), static_cast<float>(a), static_cast<float>(b), static_cast<float>(c), static_cast<float>(d), it->Confidence(tesseract::RIL_WORD), 0};
+        p.text.erase(std::remove_if(p.text.begin(), p.text.end(), [](char ch) { return ch == ' ' || ch == '\n' || ch == '\t'; }), p.text.end());
+        p.chars = count_chars(p.text);
+        if (!p.chars || c <= a || d <= b) continue;
+        p.x0 = std::max(p.x0, static_cast<float>(l.x0)); p.x1 = std::min(p.x1, static_cast<float>(l.x1)); p.y0 = static_cast<float>(l.y0); p.y1 = static_cast<float>(l.y1);
+        if (p.x1 <= p.x0) continue;
+        conf += p.conf * static_cast<float>(p.chars); chars += p.chars;
+        pieces.push_back(std::move(p));
+    } while (it->Next(tesseract::RIL_WORD));
+    return true;
+}
+
 extern "C" int mk_tess_read(mk_tess *t, const unsigned char *grey, int w, int h, int dpi, const mk_ink_line *l, int n, const volatile long *stop, int limit_ms, mk_tess_words *out, char *why, size_t cap)
 {
     if (!t || t->broken) { say(why, cap, "the engine is not available"); return -1; }
@@ -149,31 +180,19 @@ extern "C" int mk_tess_read(mk_tess *t, const unsigned char *grey, int w, int h,
         t->api.SetImage(grey, w, h, 1, w);
         for (int i = 0; i < n; i++) {
             if (until.over()) return 1;
-            const int x0 = std::max(0, l[i].x0 - pad), y0 = std::max(0, l[i].y0 - pad), x1 = std::min(w, l[i].x1 + pad), y1 = std::min(h, l[i].y1 + pad);
-            if (x1 - x0 < 4 || y1 - y0 < 4) continue;
-            t->api.SetRectangle(x0, y0, x1 - x0, y1 - y0);
-            t->api.SetSourceResolution(dpi);
-            tesseract::ETEXT_DESC m;
-            m.cancel = cancelled; m.cancel_this = &until;
-            if (t->api.Recognize(&m) != 0) continue;
-            if (until.over()) return 1;
-            std::unique_ptr<tesseract::ResultIterator> it(t->api.GetIterator());
-            if (!it) continue;
+            if (l[i].x1 - l[i].x0 + pad < 4 || l[i].y1 - l[i].y0 + pad < 4) continue;
+            /* A line that comes back empty or doubtful is looked at again with other margins: the engine scales a line by the height it is given, and a clear short word in a cell of a table can
+             * come back as nothing at all with one height and right with the next. The better reading counts. */
             std::vector<Piece> pieces;
             float conf = 0; int chars = 0;
-            do {
-                std::unique_ptr<char[]> s(it->GetUTF8Text(tesseract::RIL_WORD));
-                int a, b, c, d;
-                if (!s || !s[0] || !it->BoundingBox(tesseract::RIL_WORD, &a, &b, &c, &d)) continue;
-                Piece p{s.get(), static_cast<float>(a), static_cast<float>(b), static_cast<float>(c), static_cast<float>(d), it->Confidence(tesseract::RIL_WORD), 0};
-                p.text.erase(std::remove_if(p.text.begin(), p.text.end(), [](char ch) { return ch == ' ' || ch == '\n' || ch == '\t'; }), p.text.end());
-                p.chars = count_chars(p.text);
-                if (!p.chars || c <= a || d <= b) continue;
-                p.x0 = std::max(p.x0, static_cast<float>(l[i].x0)); p.x1 = std::min(p.x1, static_cast<float>(l[i].x1)); p.y0 = static_cast<float>(l[i].y0); p.y1 = static_cast<float>(l[i].y1);
-                if (p.x1 <= p.x0) continue;
-                conf += p.conf * static_cast<float>(p.chars); chars += p.chars;
-                pieces.push_back(std::move(p));
-            } while (it->Next(tesseract::RIL_WORD));
+            const int margins[3] = {pad, pad * 5 / 2, 1};
+            for (int k = 0; k < 3 && (pieces.empty() || conf / static_cast<float>(chars) < RETRY); k++) {
+                std::vector<Piece> p2;
+                float c2 = 0; int n2 = 0;
+                if (k && until.over()) return 1;
+                if (!look(t, l[i], margins[k], w, h, dpi, until, p2, c2, n2)) return 1;
+                if (!p2.empty() && (pieces.empty() || c2 / static_cast<float>(n2) > conf / static_cast<float>(chars) + 10.0f)) { pieces = std::move(p2); conf = c2; chars = n2; }
+            }
             if (pieces.empty()) { out->unsure++; continue; }
             out->read++;
             if (conf / static_cast<float>(chars) < 45.0f) out->unsure++;

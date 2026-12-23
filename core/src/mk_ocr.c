@@ -41,10 +41,124 @@ int mk_ocr_probe(mk_ocr_caps *c)
     return 1;
 }
 
+/* ================================================================ what a page looked like when it was read
+ *
+ * What was read of a page stays good while the page shows the same: a highlight on page 3 must not cost the reading of two hundred others. The print of a page is a number over what is drawn
+ * from its content (boxes, content streams, pictures, forms) and one number for each annotation. After a change of the document (generation) an entry is kept when the content is the same, every
+ * annotation that was there is still there as it was (one that is taken away may bare something nobody has read), and nothing was added but notes, marks, shapes and typed text, whose words the
+ * search reads from the annotation itself. A page that cannot be judged (too much on it, an error) counts as changed. */
+
+enum { PRINT_ANNOTS = 48, PRINT_OBJS = 20000, PRINT_SEEN = 2000 };
+typedef struct { uint64_t page, annot[PRINT_ANNOTS]; unsigned char plain[PRINT_ANNOTS]; int n; } ocr_print;      /* page 0: not known; plain: may be added without a new reading */
+typedef struct { uint64_t h; int seen[PRINT_SEEN]; int nseen, left; } print_run;
+
+static uint64_t mix_bytes(uint64_t h, const void *p, size_t n)
+{
+    const unsigned char *b = (const unsigned char *)p;
+    uint64_t w;
+    h ^= (uint64_t)n;
+    for (; n >= 8; b += 8, n -= 8) { memcpy(&w, b, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
+    w = 0;
+    if (n) memcpy(&w, b, n);
+    h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+    return h ^ h >> 29;
+}
+
+static void print_obj(fz_context *ctx, print_run *p, pdf_obj *o, int depth)
+{
+    static const char *const skip[] = { "Parent", "P", "Popup", "IRT", "M", "NM", "StructParent", "StructParents", "A", "AA", "PA", "Dest", "PieceInfo", "Metadata", "LastModified",
+                                        "FontFile", "FontFile2", "FontFile3", "ToUnicode", "Length" };          /* the way back to other pages, dates and names, and font programs (a save may subset them) */
+    int i, n;
+    size_t k;
+    if (depth > 60 || --p->left < 0) fz_throw(ctx, FZ_ERROR_LIMIT, "too much to compare");
+    if (pdf_is_indirect(ctx, o)) {
+        int num = pdf_to_num(ctx, o);
+        for (i = 0; i < p->nseen; i++) if (p->seen[i] == num) { p->h = mix_bytes(p->h, &i, sizeof i); return; }          /* its place, not its number: a save renumbers */
+        if (p->nseen == PRINT_SEEN) fz_throw(ctx, FZ_ERROR_LIMIT, "too much to compare");
+        p->seen[p->nseen++] = num;
+        if (pdf_is_stream(ctx, o)) {
+            fz_buffer *raw = pdf_load_raw_stream(ctx, o);
+            unsigned char *d;
+            size_t len = fz_buffer_storage(ctx, raw, &d);
+            p->h = mix_bytes(p->h, d, len);
+            fz_drop_buffer(ctx, raw);
+        }
+    }
+    if (pdf_is_dict(ctx, o)) {
+        n = pdf_dict_len(ctx, o);
+        p->h = mix_bytes(p->h, "d", 1);
+        for (i = 0; i < n; i++) {
+            const char *key = pdf_to_name(ctx, pdf_dict_get_key(ctx, o, i));
+            for (k = 0; k < sizeof skip / sizeof *skip && strcmp(key, skip[k]); k++) { }
+            if (k < sizeof skip / sizeof *skip) continue;
+            p->h = mix_bytes(p->h, key, strlen(key));
+            print_obj(ctx, p, pdf_dict_get_val(ctx, o, i), depth + 1);
+        }
+        p->h = mix_bytes(p->h, "e", 1);
+    } else if (pdf_is_array(ctx, o)) {
+        n = pdf_array_len(ctx, o);
+        p->h = mix_bytes(p->h, "a", 1);
+        for (i = 0; i < n; i++) print_obj(ctx, p, pdf_array_get(ctx, o, i), depth + 1);
+        p->h = mix_bytes(p->h, "b", 1);
+    } else if (pdf_is_name(ctx, o)) p->h = mix_bytes(p->h, pdf_to_name(ctx, o), strlen(pdf_to_name(ctx, o)));
+    else if (pdf_is_number(ctx, o)) { float v = pdf_to_real(ctx, o); p->h = mix_bytes(p->h, &v, sizeof v); }
+    else if (pdf_is_string(ctx, o)) { size_t len; const char *t = pdf_to_string(ctx, o, &len); p->h = mix_bytes(p->h, t, len); }
+    else { i = pdf_is_bool(ctx, o) ? 1 + pdf_to_bool(ctx, o) : 0; p->h = mix_bytes(p->h, &i, sizeof i); }
+}
+
+static void page_print(mk_session *s, int page, ocr_print *out)
+{
+    static const char *const own[] = { "MediaBox", "CropBox", "Rotate", "Resources" };
+    static const char *const plain[] = { "Highlight", "Underline", "StrikeOut", "Squiggly", "Text", "FreeText", "Square", "Circle", "Line", "Ink", "Polygon", "PolyLine", "Caret" };
+    fz_context *ctx = s->ctx;
+    print_run *p = (print_run *)malloc(sizeof *p);
+    memset(out, 0, sizeof *out);
+    if (!p) return;
+    fz_try(ctx) {
+        pdf_obj *pg = pdf_lookup_page_obj(ctx, s->pdf, page), *an;
+        size_t k;
+        int i, n;
+        p->h = 1; p->nseen = 0; p->left = PRINT_OBJS;
+        for (k = 0; k < sizeof own / sizeof *own; k++) print_obj(ctx, p, pdf_dict_gets_inheritable(ctx, pg, own[k]), 0);
+        print_obj(ctx, p, pdf_dict_gets(ctx, pg, "UserUnit"), 0);
+        print_obj(ctx, p, pdf_dict_gets(ctx, pg, "Contents"), 0);
+        out->page = p->h ? p->h : 1;
+        an = pdf_dict_gets(ctx, pg, "Annots");
+        n = pdf_array_len(ctx, an);
+        for (i = 0; i < n; i++) {
+            pdf_obj *a = pdf_array_get(ctx, an, i);
+            const char *sub = pdf_to_name(ctx, pdf_dict_gets(ctx, a, "Subtype"));
+            if (!strcmp(sub, "Popup") || !strcmp(sub, "Link")) continue;                            /* they show nothing of their own */
+            if (out->n == PRINT_ANNOTS) fz_throw(ctx, FZ_ERROR_LIMIT, "too much to compare");
+            p->h = 1; p->nseen = 0; p->left = PRINT_OBJS;
+            print_obj(ctx, p, a, 0);
+            for (k = 0; k < sizeof plain / sizeof *plain && strcmp(sub, plain[k]); k++) { }
+            out->plain[out->n] = k < sizeof plain / sizeof *plain;
+            out->annot[out->n++] = p->h;
+        }
+    }
+    fz_catch(ctx) { fz_ignore_error(ctx); memset(out, 0, sizeof *out); }
+    free(p);
+}
+
+static int same_page(const ocr_print *was, const ocr_print *now)
+{
+    unsigned char used[PRINT_ANNOTS] = { 0 };
+    int i, k;
+    if (!was->page || was->page != now->page) return 0;
+    for (i = 0; i < was->n; i++) {
+        for (k = 0; k < now->n && (used[k] || now->annot[k] != was->annot[i]); k++) { }
+        if (k == now->n) return 0;
+        used[k] = 1;
+    }
+    for (k = 0; k < now->n; k++) if (!used[k] && !now->plain[k]) return 0;
+    return 1;
+}
+
 /* ================================================================ the cache of the session */
 
-typedef struct { int page, generation; float pw, ph, cover; mk_ocr_result r; } ocr_entry;
-typedef struct { ocr_entry *e; int n, cap; } ocr_cache;
+typedef struct { int page, generation; ocr_print look; float pw, ph, cover; mk_ocr_result r; } ocr_entry;
+typedef struct { ocr_entry *e; int n, cap; } ocr_cache;                       /* it stays when the entries go: mk_ocr_used */
 
 void mk_ocr_cache_free(mk_session *s)
 {
@@ -65,11 +179,17 @@ static ocr_entry *entry_find(mk_session *s, int page)
     int i;
     if (!c) return NULL;
     for (i = 0; i < c->n; i++) {
-        if (c->e[i].generation != s->generation) {                         /* the document changed since: the pixels may be different */
-            mk_ocr_result_free(&c->e[i].r);
-            c->e[i] = c->e[--c->n];
-            i--;
-            continue;
+        if (c->e[i].page != page && page >= 0) continue;                   /* -1: all of them */
+        if (c->e[i].generation != s->generation) {                         /* the document changed since: did this page? */
+            ocr_print now;
+            page_print(s, c->e[i].page, &now);
+            if (!same_page(&c->e[i].look, &now)) {
+                mk_ocr_result_free(&c->e[i].r);
+                c->e[i] = c->e[--c->n];
+                i--;
+                continue;
+            }
+            c->e[i].generation = s->generation;
         }
         if (c->e[i].page == page) return &c->e[i];
     }
@@ -96,6 +216,8 @@ static ocr_entry *entry_new(mk_session *s, int page)
     e->page = page; e->generation = s->generation;
     return e;
 }
+
+int mk_ocr_used(mk_session *s) { return s && s->ocr != NULL; }
 
 int mk_ocr_have(mk_session *s, int page) { return s && entry_find(s, page) != NULL; }
 
@@ -220,6 +342,7 @@ int mk_ocr_test_put(mk_session *s, int page, int k, const mk_ocr_map *map, const
     if (!(e = entry_find(s, page))) e = entry_new(s, page);
     if (!e) { mk_text_free(real); return -1; }
     e->pw = real->width; e->ph = real->height; e->cover = real->image_cover;
+    page_print(s, page, &e->look);
     mk_text_free(real);
     e->r.map = map ? *map : same; e->r.lw = e->pw; e->r.lh = e->ph; e->r.st.engines |= k == MK_OCR_WIN ? MK_OCR_WINDOWS : MK_OCR_BUILTIN;
     for (i = 0; i < e->r.n[k]; i++) mk_ocr_word_free(&e->r.w[k][i]);
@@ -234,14 +357,14 @@ int mk_ocr_test_put(mk_session *s, int page, int k, const mk_ocr_map *map, const
 /* ================================================================ the batch */
 
 enum { J_NEW, J_QUEUED, J_RUNNING, J_READ, J_OVER };                         /* J_NEW: not looked at yet; J_READ: a worker is through with it; J_OVER: kept, given up or not in need of it */
-typedef struct { int page, state; size_t bytes; float pw, ph, cover; double ms_render; mk_ocr_pic pic; mk_ocr_result r; mk_status st; char *why; } ocr_job;
+typedef struct { int page, state, generation, kept; size_t bytes; float pw, ph, cover; double ms_render; ocr_print look; mk_ocr_pic pic; mk_ocr_result r; mk_status st; char *why; } ocr_job;
 
 struct mk_ocr_batch {
     CRITICAL_SECTION cs;                                                    /* guards state, r and st of the jobs while workers run */
     CONDITION_VARIABLE work, news;
     volatile LONG stop, fresh;                                              /* fresh: a page was finished since the last step */
     const mk_session *s;
-    int generation, n, next, always, nth;
+    int generation, pages, moved, n, next, always, nth;                     /* moved: the document was changed while the batch ran */
     ocr_job *j;
     mk_ocr_opts o; char lang[24];
     void (*wake)(void *); void *user;
@@ -289,7 +412,7 @@ static mk_ocr_batch *batch_new(mk_session *s, const int *pages, int n, const mk_
     for (i = 0; i < cnt; i++) { int pg = pages ? pages[i] : i; if (pg >= 0 && pg < np) b->j[k++].page = pg; }
     InitializeCriticalSection(&b->cs);
     InitializeConditionVariable(&b->work); InitializeConditionVariable(&b->news);
-    b->s = s; b->generation = s->generation; b->n = k; b->always = always || (o && o->force); b->wake = wake; b->user = user;
+    b->s = s; b->generation = s->generation; b->pages = np; b->n = k; b->always = always || (o && o->force); b->wake = wake; b->user = user;
     if (o) b->o = *o;
     snprintf(b->lang, sizeof b->lang, "%s", o && o->lang && o->lang[0] ? o->lang : "ko");
     b->o.lang = b->lang;
@@ -346,6 +469,7 @@ static mk_status queue_page(mk_session *s, mk_ocr_batch *b, ocr_job *j, const mk
     rc = mk_ocr_pic_make(&j->pic, px, w, h, dpi, zoom, (float)bb.x0, (float)bb.y0);
     free(px);
     if (rc < 0) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
+    page_print(s, j->page, &j->look); j->generation = s->generation;
     j->pw = t->width; j->ph = t->height; j->cover = t->image_cover; j->ms_render = mk_os_now_ms() - t0;
     j->bytes = (size_t)w * (size_t)h * (j->pic.green ? 2 : 1);
     if (!more_readers(b)) { mk_ocr_pic_free(&j->pic); return mk_fail(s, MK_E_INTERNAL, "OCR_FAILED", "no thread could be started for recognition"); }
@@ -363,7 +487,8 @@ static void keep(mk_session *s, mk_ocr_batch *b, ocr_job *j)
     if (j->st != MK_OK) { give_up(b, j, j->r.code[0] ? j->r.code : "OCR_FAILED", j->r.why); mk_ocr_result_free(&j->r); return; }
     j->r.st.ms_render = j->ms_render; j->r.st.ms_total = j->ms_render + j->r.st.ms_ocr;
     if (!(e = entry_new(s, j->page))) { mk_ocr_result_free(&j->r); give_up(b, j, "INTERNAL", "out of memory"); return; }
-    e->pw = j->pw; e->ph = j->ph; e->cover = j->cover; e->r = j->r;
+    e->pw = j->pw; e->ph = j->ph; e->cover = j->cover; e->r = j->r; e->look = j->look; e->generation = j->generation;          /* read as it was then: the next look at the entry compares */
+    j->kept = 1;
     memset(&j->r, 0, sizeof j->r);
     b->info.read++; b->info.words += e->r.st.words; b->info.unsure += e->r.st.unsure; b->info.partial += e->r.st.partial != 0;
 }
@@ -373,7 +498,10 @@ int mk_ocr_batch_step(mk_session *s, mk_ocr_batch *b, mk_ocr_batch_info *info)
     int i, waiting = 0, ret = MK_OCR_WAIT, rendered = 0;
     size_t bytes = 0;
     double t0 = mk_os_now_ms();
-    if (!b->info.changed && !b->info.stopped && (s != b->s || s->generation != b->generation)) { b->info.changed = 1; mk_ocr_batch_stop(b); }
+    if (!b->info.changed && !b->info.stopped && (s != b->s || s->generation != b->generation)) {
+        if (s != b->s || mk_page_count(s) != b->pages) { b->info.changed = 1; mk_ocr_batch_stop(b); }            /* pages came or went: the list of the batch is not theirs */
+        else { b->generation = s->generation; b->moved = 1; }                /* a note, a highlight: go on; a page whose own content changed under it is told at the end */
+    }
     if (b->stop && !b->info.changed) b->info.stopped = 1;
     b->fresh = 0;
     for (i = 0; i < b->next; i++) {                                         /* what the readers have finished */
@@ -411,7 +539,10 @@ int mk_ocr_batch_step(mk_session *s, mk_ocr_batch *b, mk_ocr_batch_info *info)
         if (b->next < b->n && waiting <= b->nth && bytes <= IN_FLIGHT) { ret = MK_OCR_MORE; break; }
     }
     if (b->stop) ret = MK_OCR_DONE;
-    else if (b->next >= b->n && waiting == 0) ret = MK_OCR_DONE;
+    else if (b->next >= b->n && waiting == 0) {
+        ret = MK_OCR_DONE;
+        for (i = 0; b->moved && i < b->n; i++) if (b->j[i].kept && !mk_ocr_have(s, b->j[i].page)) b->info.changed = 1;
+    }
     if (info) *info = b->info;
     return ret;
 }

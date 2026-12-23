@@ -60,15 +60,15 @@
       L"The redacted file has not been saved yet. If you continue now, it may not be written, and the marks and any unsaved changes are lost. Continue?") \
     X(R_C_OVER, L"원본 덮어쓰기", L"Overwrite the original") \
     X(R_C_OVERWARN, L"원본을 덮어쓰면 지운 내용을 되돌릴 수 없고 백업도 남기지 않습니다. 계속할까요?", L"Overwriting is irreversible and keeps no backup.") \
-    X(R_C_SCANWARN, L"%ls쪽은 스캔이나 그림입니다. 글자를 자동으로 찾을 수 없습니다. 영역을 직접 지정하세요.", L"Page %ls is a scan or a picture. The text cannot be found automatically. Mark areas by hand.") \
-    X(R_C_OCRWARN, L"%ls쪽은 스캔 이미지라 글자 인식으로 읽은 글자에서 찾았습니다. 표시한 자리를 눈으로 확인하세요.", L"Page %ls is a scan: the items were found by text recognition. Check each mark by eye.") \
+    X(R_C_SCANWARN, L"%ls쪽은 스캔이나 그림이라 글자를 아직 찾지 못했습니다. [글자 인식]을 누르면 모두 읽어서 찾습니다. 읽지 않으려면 영역을 직접 지정하세요.", L"Not searched yet: page %ls (a scan or a picture). Press Read text to read and search them all, or mark areas by hand.") \
+    X(R_C_OCRWARN, L"%ls쪽은 스캔이나 그림이라 글자 인식으로 읽어서 찾았습니다. 흐리거나 도장에 덮인 글자는 놓칠 수 있습니다. 표시한 자리와 나머지를 눈으로 직접 확인하세요.", L"Read by text recognition: page %ls (a scan or a picture). Text that is faint or under a stamp can be missed. Check the marks and the rest of each page by eye.") \
     X(R_C_PICWARN, L"그림 위의 가림 상자는 글자 수보다 조금 더 넓게 덮일 수 있습니다. 옆 글자가 함께 가려져도 안전한 쪽입니다.", L"A mask on a picture may cover a little more than the characters. It errs on the side of hiding too much.") \
     X(R_C_LAYERWARN, L"스캔 쪽의 보이지 않는 글자 층은 가림 영역에 닿은 낱말 전체가 지워집니다. 영역보다 넓게 지워질 수 있습니다.", L"On a scanned page the hidden text layer loses every word that a marked area touches, so more than the area itself may go.") \
     X(R_C_PICNOTE, L"가림 영역에 닿은 보이지 않는 글자 층의 낱말 %d개를 통째로 지웠습니다.", L"%d words of the hidden text layer that a marked area touched were removed whole.") \
     X(R_C_PICNOTE_W, L"보이지 않는 글자 층: 낱말 %d개를 통째로 지움", L"Hidden text layer: %d words removed whole") \
     X(R_B_REFNO, L"참고번호 가능", L"Ref. no.?") \
     X(R_N_PICTURE, L"%ls쪽은 대부분 그림입니다. 그림 속 글자는 찾지 못했을 수 있으니 [글자 인식]을 누르세요.", L"Page %ls is mostly a picture. Text inside it may be missed: press Read text.") \
-    X(R_C_PICWARN2, L"%ls쪽은 대부분 그림입니다. 그림 속 글자는 찾지 못했을 수 있습니다. 글자 인식으로 읽거나 영역을 직접 지정하세요.", L"Page %ls is mostly a picture. Text inside it may not be found. Read it by text recognition or mark areas by hand.") \
+    X(R_C_PICWARN2, L"%ls쪽은 대부분 그림입니다. 그림 속 글자는 아직 찾지 못했을 수 있습니다. [글자 인식]을 누르면 함께 읽어서 찾습니다.", L"Mostly a picture: page %ls. Text inside it may not have been found yet. Press Read text to read and search it too.") \
     X(R_N_STOPNAME, L"앞으로 찾지 않을 이름에 넣었습니다: %ls (설정 ▸ 가림 ▸ 항상 제외할 이름에서 뺄 수 있습니다)", L"This name is skipped from now on: %ls (undo in Settings, Redaction, Names to always skip)") \
     X(R_N_STOPNAME_NONE, L"이름 항목에서만 \u201C항상 제외\u201D를 쓸 수 있습니다.", L"\u201CAlways skip\u201D works on a name item only.") \
     X(R_N_LATIN_AUTO, L"영문 표기를 자동으로 채웠습니다. 고칠 수 있습니다.", L"The Latin spelling was filled in. You can change it.") \
@@ -104,5 +104,14 @@
     X(R_V_MARKED_N, L"남은 항목 %d곳에 표시를 넣었습니다. 다시 적용합니다.", L"%d remaining places were marked. Applying again.") \
     X(R_V_NOMARKS, L"표시할 위치가 없는 항목입니다. 영역을 직접 지정하세요.", L"These items have no place to mark. Mark areas by hand.") \
     X(R_OCR, L"글자 인식", L"Read text") \
-    X(R_N_OCR_BUSY, L"%d쪽의 그림 속 글자를 읽는 중…", L"Reading the text in the picture of page %d…") \
-    X(R_N_OCR_DONE, L"%d쪽 글자 인식 완료: 단어 %d개 · %d ms. 찾은 항목에는 \u201COCR 기준\u201D 표시가 붙습니다.", L"Page %d read: %d words · %d ms. Items found there are marked \u201Cfrom OCR\u201D.")
+    X(R_OCR_STOP, L"그만 읽기", L"Stop") \
+    X(R_PAGES_MORE, L" 외 %d", L" and %d more") \
+    X(R_N_OCR_SHORT, L"스캔한 쪽의 글자를 읽는 중… (Esc: 그만 읽기)", L"Reading the scanned pages… (Esc stops)") \
+    X(R_N_OCR_BUSY, L"글자를 읽는 중… %d / %d쪽 (Esc: 그만 읽기)", L"Reading text… %d of %d pages (Esc stops)") \
+    X(R_N_OCR_WAIT, L"스캔한 쪽을 읽고 있습니다. 다 읽은 뒤에 적용하거나 [그만 읽기]를 누르세요.", L"The scanned pages are being read. Apply when that is done, or press Stop.") \
+    X(R_N_OCR_DONE, L"스캔한 쪽 %d개를 %d초에 읽었습니다. 찾은 항목에는 \u201COCR 기준\u201D 표시가 붙습니다.", L"%d scanned pages read in %d s. Items found there are marked \u201COCR pos.\u201D.") \
+    X(R_N_OCR_STOPPED, L"글자 인식을 멈췄습니다. 읽은 쪽: %d개.", L"Text recognition stopped. Pages read: %d.") \
+    X(R_N_OCR_CHANGED, L"문서가 바뀌어 글자 인식을 멈췄습니다. [글자 인식]을 다시 누르세요.", L"The document changed, so reading stopped. Press Read text again.") \
+    X(R_N_OCR_NONE, L"스캔이나 그림으로 된 쪽이 없습니다.", L"No page is a scan or a picture.") \
+    X(R_C_OCRHARD, L"특히 %ls쪽에는 알아보기 어려운 글자가 있습니다. 꼼꼼히 확인하세요.", L"Hard to read in places: page %ls. Check these with care.") \
+    X(R_C_OCRFAIL, L"%ls쪽은 글자 인식으로 읽지 못했습니다. 영역을 직접 지정하세요.", L"Could not be read by text recognition: page %ls. Mark areas by hand.")

@@ -397,6 +397,7 @@ int red_esc(void)
     if (rd.drag) { rd.drag = 0; free(rd.dq); rd.dq = NULL; rd.dnq = 0; if (!st_active() && GetCapture() == canvas_hwnd()) ReleaseCapture(); canvas_invalidate(); return 1; }
     if (rd.tool) { rd.tool = 0; frame_notice(rs(R_N_AREA_OFF)); return 1; }
     if (rd.sel >= 0) { rd.sel = -1; canvas_invalidate(); return 1; }
+    if (pii_ocr_busy()) { pii_ocr_stop(); return 1; }                                  /* last: it runs for a while, and the person may be drawing marks meanwhile */
     return 0;
 }
 
@@ -939,19 +940,18 @@ static void count_checked(int c[8], wchar_t *pages_scan, size_t pn)
  * whether an area the person drew lies on a scanned page (the hidden text layer there loses whole words). */
 static void picture_lists(wchar_t plain[120], wchar_t ocr[120], wchar_t pic[120], int *touch, int *layer_area)
 {
-    int i, n, np = canvas_pages();
+    int i, k, n, np = canvas_pages();
     const RHit *h = pii_hits(&n);
+    wchar_t *out[3] = {plain, ocr, pic};
+    int *a = (int *)malloc((size_t)(np > 0 ? np : 1) * sizeof *a);
     plain[0] = ocr[0] = pic[0] = 0;
     *touch = *layer_area = 0;
-    for (i = 0; i < np; i++) {
-        wchar_t one[16];
-        wchar_t *dst = NULL;
-        if (pii_page_is_scan(i)) dst = pii_page_ocr(i) ? ocr : plain;
-        else if (pii_page_picture(i)) dst = pic;
-        if (!dst || wcslen(dst) + 8 >= 120) continue;
-        _snwprintf(one, 16, L"%ls%d", dst[0] ? L", " : L"", i + 1);
-        wcscat(dst, one);
+    for (k = 0; a && k < 3; k++) {
+        int na = 0;
+        for (i = 0; i < np; i++) if ((pii_page_is_scan(i) ? pii_page_ocr(i) ? 1 : 0 : pii_page_picture(i) ? 2 : -1) == k) a[na++] = i;
+        pii_page_ranges(a, na, out[k], 120);
     }
+    free(a);
     for (i = 0; i < n; i++) if (h[i].checked && h[i].loc == MK_LOC_PAGE && h[i].page >= 0 && (pii_page_is_scan(h[i].page) || pii_page_picture(h[i].page))) *touch = 1;
     for (i = 0; i < rd.n; i++) {
         if (!rd.m[i].checked || rd.san_only) continue;
@@ -968,6 +968,7 @@ void red_apply_open(int sanitise_only)
     char pv[16];
     if (canvas_state() != 2 || rd.applying || vd_open()) return;
     if (pii_scanning()) { frame_notice(rs(R_N_SCANNING_SHORT)); return; }             // the list is about to change (1.0.1)
+    if (pii_ocr_busy()) { frame_notice(rs(R_N_OCR_WAIT)); return; }                   // 1.1: more pages are being read; what is on them would stay in the file
     count_checked(c, scanp, 120);
     for (total = 0, k = 0; k < 7; k++) total += c[k];
     if (sanitise_only) { c[0] = c[1] = c[2] = c[3] = c[5] = c[6] = 0; }              // only what lies outside the pages is this command's
@@ -1043,13 +1044,15 @@ int red_confirm_overwrite(HWND owner)
 /* ------------------------------------------------------------------ commands and their state */
 
 int red_en_doc(void) { return canvas_state() == 2; }
+int red_en_ocr(void) { return canvas_state() == 2 && !rd.applying && !pii_scanning() && !pii_ocr_busy(); }
 int red_en_sel(void) { return canvas_state() == 2 && sel_has(); }
-int red_en_apply(void) { return canvas_state() == 2 && !rd.applying && !pii_scanning() && !vd_open() && pii_selected() > 0; }
+int red_en_apply(void) { return canvas_state() == 2 && !rd.applying && !pii_scanning() && !pii_ocr_busy() && !vd_open() && pii_selected() > 0; }
 
 void red_cmd(int id)
 {
     switch (id) {
     case CMD_PII_SCAN: pii_show(1); pii_scan_start(); break;
+    case CMD_OCR: pii_ocr_start(); break;
     case CMD_MARK_SEL: mark_selection(); break;
     case CMD_MARK_AREA: rd.tool = 1; pii_show(1); frame_notice(rs(R_N_AREA_ON)); break;
     case CMD_REDACT_APPLY: red_apply_open(0); break;
@@ -1176,16 +1179,20 @@ static int leak_job(mk_session *s, void *arg)
     return changed;
 }
 
+static int g_read_want;
+static int pred_read(void) { return g_read_want < 0 ? !pii_ocr_busy() && !pii_scanning() : !pii_ocr_busy() || pii_ocr_read() >= g_read_want; }
+
 /* pii-focus list|name|latin   pii-row <n> [box|body|arrow|chip]   pii-button <name>   pii-delay <ms>   pii-collapse <group number>   pii-ghost <where> <text>
  * assert-pii hits|selected|rows|visible|scanning|apply|name_count <n>   assert-pii-group <key> <total> <selected>   assert-pii-hit <row> <0|1>   assert-pii-row <row> <kind>
  * assert-pii-text <row> "text"   assert-pii-cursor <row>   assert-red marks|applying|unsaved|tool|apply_ok|fixes|... <n>
- * red-apply-delay <ms>   red-hold-save <0|1>   red-open-confirm [san]   red-test-leak <page> <text>   (the confirmation and the result dialog: vd_selftest) */
+ * pii-wait-ocr <ms> [pages]   red-apply-delay <ms>   red-hold-save <0|1>   red-open-confirm [san]   red-test-leak <page> <text>   (the confirmation and the result dialog: vd_selftest) */
 int red_selftest(char **t, int n, char *err, size_t cap)
 {
     mk_json_out j;
     char *js;
     if (!strcmp(t[0], "pii-focus") && n >= 2) { pii_key_test(!strcmp(t[1], "list") ? "list_focus" : "name_focus", !strcmp(t[1], "latin")); return 1; }
     if (!strcmp(t[0], "pii-delay") && n >= 2) { pii_test_delay(atoi(t[1])); return 1; }
+    if (!strcmp(t[0], "pii-wait-ocr") && n >= 2) { g_read_want = n >= 3 ? atoi(t[2]) : -1; st_wait_for(pred_read, atof(t[1]), "the reading of the scanned pages"); return 1; }      /* 1.1: until it is over and the search after it too; with a number: until so many pages are read */
     if (!strcmp(t[0], "red-apply-delay") && n >= 2) { rd.test_delay = atoi(t[1]); return 1; }                    /* the apply waits this long, so that Esc can cancel it */
     if (!strcmp(t[0], "red-over-answer") && n >= 2) { rd.test_over_yes = !strcmp(t[1], "yes"); return 1; }                       /* WP-4.8: the answer to the overwrite question of Save As and the organiser */
     if (!strcmp(t[0], "red-stop-answer") && n >= 2) { rd.test_stop_no = !strcmp(t[1], "no"); return 1; }         /* 1.0.1: the answer to "the redacted file has not been saved yet" */

@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""t_scans.py: scanned documents are read by the built-in engine, whole, and what is found in them is removed for good (1.1).
+
+    python3 tests/regress/t_scans.py --exe build/out/release/Meok.exe [--cli build/out/release/meok-cli.exe] [--runner CMD] [--work DIR] [--keep] [--only NAME[,NAME]]
+
+The pages are pictures (tests/regress/data): a letter, tables, copies of identity cards under a red seal, a form that lies askew and a letter that lies on its side, with their text in
+scans.json. Every name and number in them is made up. The cases of the command line read them, remove what is found and read the result again; the cases of the window press the one button
+that reads the whole document, stop it, change the document under it, open another one, and save the redacted file. --runner: a command in front of the program (`wine` on Linux).
+Standard library only. Exit status 0: every case passed."""
+import argparse
+import concurrent.futures
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+DATA = Path(__file__).resolve().parent / "data"
+SCANS = json.loads((DATA / "scans.json").read_text("utf-8"))
+ALL = ["letter", "table", "card", "form_tilted", "letter_turned", "table_fax"]
+TEXT_NUMBER = "900101-1234568"                                      # made up, on the pages that have real text
+
+
+def make_pdf(path: Path, pages):
+    """pages: names of scans, or lines of text ("=..." one page of Helvetica)."""
+    objs = [b"", b"", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+
+    def add(b):
+        objs.append(b)
+        return len(objs)
+
+    def stream(d, data):
+        return add(b"<< " + d + b" /Length %d >>\nstream\n" % len(data) + data + b"\nendstream")
+
+    for p in pages:
+        if p.startswith("="):
+            c = stream(b"", ("BT /F1 12 Tf 40 700 Td (%s) Tj ET" % p[1:]).encode())
+            kids.append(add(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % c))
+            continue
+        s = SCANS[p]
+        w, h = s["w"] * 72.0 / s["dpi"], s["h"] * 72.0 / s["dpi"]
+        parms = b"/DecodeParms << /K -1 /Columns %d /Rows %d /BlackIs1 %s >>" % (s["w"], s["h"], b"true" if s["black1"] else b"false") if s["filter"] == "CCITTFaxDecode" else b""
+        im = stream(b"/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /%s /BitsPerComponent %d /Filter /%s " % (s["w"], s["h"], s["colour"].encode(), s["bits"], s["filter"].encode()) + parms,
+                    (DATA / s["file"]).read_bytes())
+        c = stream(b"", b"q %.3f 0 0 %.3f 0 0 cm /I Do Q" % (w, h))
+        kids.append(add(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Resources << /XObject << /I %d 0 R >> >> /Contents %d 0 R >>" % (w, h, im, c)))
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    objs[1] = b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(kids), b" ".join(b"%d 0 R" % k for k in kids))
+    out, off = b"%PDF-1.7\n", []
+    for n, o in enumerate(objs, 1):
+        off.append(len(out))
+        out += b"%d 0 obj\n" % n + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % x for x in off)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    path.write_bytes(out)
+
+
+def flat(s):
+    return re.sub(r"\s", "", s or "")
+
+
+class Case:
+    def __init__(self, a, name, pages):
+        self.a, self.name, self.bad, self.pages = a, name, [], pages
+        self.d = a.work / name
+        self.d.mkdir(parents=True)
+        make_pdf(self.d / "in.pdf", pages)
+
+    def want(self, ok, text):
+        if not ok:
+            self.bad.append(text)
+        return ok
+
+    def cli(self, *args, status=0):
+        r = subprocess.run(self.a.run + [str(self.a.cli), *args], cwd=self.d, stdin=subprocess.DEVNULL, capture_output=True, timeout=170)
+        try:
+            j = json.loads(r.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            j = {}
+        self.want(r.returncode == status and j, "%s: exit status %d, not %d: %s" % (args[0], r.returncode, status, (json.dumps(j.get("error"), ensure_ascii=False) if j else r.stderr.decode("utf-8", "replace"))[:300]))
+        return j
+
+    def window(self, script, timeout=170):
+        """Runs the script; the states it dumped, by name."""
+        (self.d / "script.txt").write_text("settings-set SaveNoticeShown 1\nopen in.pdf\nwait-idle 20000\n" + script + "quit\n", encoding="utf-8")
+        r = subprocess.run(self.a.run + [str(self.a.exe), "--selftest-ui", "script.txt", "--out", "out", "--base", ".", "--test-profile-dir", "prof"], cwd=self.d, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        res = self.d / "out" / "result.json"
+        self.want(r.returncode == 0, "the window ended with status %d: %s" % (r.returncode, (res.read_text("utf-8") if res.exists() else r.stderr.decode("utf-8", "replace"))[:400]))
+        return {p.stem: json.loads(p.read_text("utf-8"))["redact"] for p in (self.d / "out").glob("*.json") if p.name not in ("result.json", "final-state.json")}
+
+    def truth(self, kind):
+        """(page from 1, text) of every item of this kind on the scans of the document."""
+        return [(n, t) for n, p in enumerate(self.pages, 1) if not p.startswith("=") for k, t in SCANS[p]["items"] if k == kind]
+
+    def share(self, what, have, total, least):
+        self.want(total and have >= least * total, "%s: %d of %d, at least %d %% are expected" % (what, have, total, round(least * 100)))
+
+    def readable(self, name):
+        """The file read once more, page by page, by both ways: its text and what the engine sees in the pictures."""
+        j = self.cli("ocr", name, "--force")
+        return {p["page"]: flat("".join(r["text"] for r in p.get("readings", []))) for p in j.get("pages", [])}
+
+    def gone(self, name):
+        seen = self.readable(name)
+        self.want(len(seen) == len(self.pages), "%d of %d pages of the result were read" % (len(seen), len(self.pages)))
+        rrn, phone, names = self.truth("rrn"), self.truth("phone"), self.truth("name")
+        left = ["%s on page %d" % (t[-6:], n) for n, t in rrn if t[-6:] in seen.get(n, "")] + ["%s on page %d" % (t, n) for n, t in phone if flat(t) in seen.get(n, "")]
+        self.want(not left, "still readable: " + ", ".join(left[:6]))
+        self.share("names gone", sum(t not in seen.get(n, "") for n, t in names), len(names), 0.95)
+        self.share("first six digits left to read", sum(t[:6] in seen.get(n, "") for n, t in rrn), len(rrn), 0.85)
+
+
+WAIT = "pii-wait-ocr 150000\nwait-idle 20000\nsleep 200\n"
+READ = "pii-button ocr\n" + WAIT
+SCAN = "cmd CmdPiiScan\nsleep 200\nwait-idle 20000\nsleep 200\n"
+APPLY = "cmd CmdRedactApply\nsleep 300\nred-confirm-set target out.pdf\nred-confirm ok\nwait-file out.pdf 120000\nwait-idle 60000\nsleep 700\n"
+codes = lambda p: [w["code"] for w in p["warnings"]]
+
+
+def scan_finds(c):
+    """pii-scan --ocr lists nearly everything that is on the scans, and says which pages are scans."""
+    j = c.cli("pii-scan", "in.pdf", "--ocr", "--types", "name,rrn,phone")
+    seen = {}
+    for h in j.get("items", []):
+        seen[h["page"]] = seen.get(h["page"], "") + "|" + flat(h.get("text")) + "|" + flat(h.get("normalized"))
+    digits = {n: re.sub(r"[^\d|]", "", t) for n, t in seen.items()}
+    for kind, least in (("rrn", 0.97), ("phone", 0.97), ("name", 0.93)):
+        t = c.truth(kind)
+        c.share(kind + " found", sum((flat(x) in seen.get(n, "")) or (kind != "name" and re.sub(r"\D", "", x) in digits.get(n, "")) for n, x in t), len(t), least)
+    c.want("SCANNED_PAGE" in [w.get("code") for w in j.get("warnings", [])], "the warning about scanned pages is missing")
+
+
+def redact_gone(c):
+    """redact --auto --ocr: what was found cannot be read in the result, by the verifier or by a second reading of its pictures."""
+    j = c.cli("redact", "in.pdf", "-o", "out.pdf", "--auto", "--ocr")
+    v = (j.get("save") or {}).get("verify") or {}
+    c.want(v.get("passed"), "the verifier did not pass")
+    if (c.d / "out.pdf").exists():
+        c.gone("out.pdf")
+
+
+def window_whole(c):
+    """One press reads every scanned page; ticks stay as they were set; the saved file holds none of it."""
+    st = c.window(SCAN + "pii-row 1\nsleep 100\ndump-state before\n" + READ + "dump-state read\n" + APPLY + "dump-state saved\n")
+    if c.bad:
+        return
+    scans = [n for n, p in enumerate(c.pages, 1) if not p.startswith("=")]
+    b, r, s = st["before"]["panel"], st["read"]["panel"], st["saved"]
+    c.want(codes(b) == ["SCANNED_PAGE"] and b["hits"] == 1 and b["selected"] == 0, "before the reading: warnings %s, %d found, %d ticked" % (codes(b), b["hits"], b["selected"]))
+    c.want(r["ocr"]["read"] == len(scans) and r["ocr"]["failed"] == 0 and r["ocr_pages"] == scans and not r["ocr_busy"], "read: %s, pages %s" % (r["ocr"], r["ocr_pages"]))
+    c.want("SCANNED_PAGE" not in codes(r) and "SCANNED_PAGE_OCR" in codes(r), "after the reading: warnings %s" % codes(r))
+    c.want(r["hits"] - r["selected"] >= 1 and r["hits"] > 60, "%d found, %d ticked: the tick that was cleared by hand came back" % (r["hits"], r["selected"]))
+    c.want(s["dialog"]["passed"] is True and s["dialog"]["banner"] == "pictures", "the result says %r, passed %r" % (s["dialog"]["banner"], s["dialog"]["passed"]))
+    c.gone("out.pdf")
+    c.want(TEXT_NUMBER in flat("".join(p.get("text", "") for p in c.cli("text", "out.pdf", "--normalized").get("pages", []))) or TEXT_NUMBER.encode() in b"".join(streams(c.d / "out.pdf")),
+           "the number that was unticked by hand was removed")
+
+
+def streams(path: Path):
+    import zlib
+    data, at = path.read_bytes(), 0
+    yield data
+    while (at := data.find(b"stream", at)) >= 0:
+        at += 6
+        try:
+            yield zlib.decompressobj().decompress(data[at:].lstrip(b"\r\n"))
+        except zlib.error:
+            pass
+
+
+def window_stop(c):
+    """Esc stops; what was read is kept and searched, the other pages are named, and a second press reads only those."""
+    st = c.window("cmd CmdReadScans\npii-wait-ocr 150000 2\ncmd CmdRedactApply\nsleep 100\ndump-state running\nkey Esc\npii-wait-ocr 30000\nwait-idle 20000\nsleep 200\ndump-state stopped\n" + READ + "dump-state again\n")
+    if c.bad:
+        return
+    r, p, q, n = st["running"], st["stopped"]["panel"], st["again"]["panel"], len(c.pages)
+    c.want(r["panel"]["ocr_busy"] and not r["panel"]["apply_enabled"] and r["dialog"]["state"] == 0, "while it reads: busy %s, apply %s, dialog %s" % (r["panel"]["ocr_busy"], r["panel"]["apply_enabled"], r["dialog"]["state"]))
+    k = len(p["ocr_pages"])
+    c.want(p["ocr"]["stopped"] and 2 <= k < n and p["hits"] > 0, "stopped: %s, pages %s, %d found" % (p["ocr"], p["ocr_pages"], p["hits"]))
+    c.want("SCANNED_PAGE" in codes(p) and "SCANNED_PAGE_OCR" in codes(p), "stopped: warnings %s" % codes(p))
+    c.want(q["ocr"]["to_read"] == n - k and len(q["ocr_pages"]) == n and "SCANNED_PAGE" not in codes(q), "again: %s, pages %s, warnings %s" % (q["ocr"], q["ocr_pages"], codes(q)))
+
+
+def window_edit(c):
+    """A note that is set while the pages are read, and one after it, cost nothing of what was read."""
+    note = "cmd CmdNote\nclick-pt 1 200 200\nsleep 200\ntype \"seen\"\nkey Esc\nsleep 300\n"
+    st = c.window("cmd CmdReadScans\npii-wait-ocr 150000 1\n" + note + "pii-wait-ocr 150000\nwait-idle 20000\nsleep 200\ndump-state read\n" + note + SCAN + "dump-state after\n")
+    if c.bad:
+        return
+    r, p = st["read"]["panel"], st["after"]["panel"]
+    c.want(r["ocr"]["read"] == len(c.pages) and not r["ocr"]["changed"] and len(r["ocr_pages"]) == len(c.pages), "with a note in between: %s, pages %s" % (r["ocr"], r["ocr_pages"]))
+    c.want(len(p["ocr_pages"]) == len(c.pages) and p["hits"] == r["hits"], "after another note: pages %s, %d found, not %d" % (p["ocr_pages"], p["hits"], r["hits"]))
+
+
+def window_other(c):
+    """Another document is opened, and then the window is closed, while the pages are read."""
+    make_pdf(c.d / "other.pdf", ["card", "=Resident %s end" % TEXT_NUMBER])
+    st = c.window("cmd CmdReadScans\npii-wait-ocr 150000 1\nopen other.pdf\nwait-idle 30000\nsleep 500\ndump-state other\ncmd CmdReadScans\n" + WAIT + "dump-state read\nopen in.pdf\nwait-idle 30000\ncmd CmdReadScans\npii-wait-ocr 150000 1\n")
+    if c.bad:
+        return
+    o, r = st["other"]["panel"], st["read"]["panel"]
+    c.want(not o["ocr_busy"] and o["hits"] == 0 and not o["ocr_pages"], "the other document: busy %s, %d found, pages %s" % (o["ocr_busy"], o["hits"], o["ocr_pages"]))
+    c.want(r["ocr_pages"] == [1] and r["ocr"]["total"] == 2 and r["ocr"]["read"] == 1, "the other document, read: %s, pages %s" % (r["ocr"], r["ocr_pages"]))
+
+
+def window_none(c):
+    """A document without scans: nothing to read, the ordinary search follows."""
+    st = c.window("cmd CmdReadScans\n" + WAIT + "dump-state read\n")
+    if c.bad:
+        return
+    p = st["read"]["panel"]
+    c.want(p["ocr"]["to_read"] == 0 and p["ocr"]["seen"] == 3 and p["hits"] == 3 and not codes(p), "%s, %d found, warnings %s" % (p["ocr"], p["hits"], codes(p)))
+
+
+TEXT = "=Resident %s end" % TEXT_NUMBER
+# name: (case, pages)
+CASES = {
+    "scan_finds": (scan_finds, ALL),
+    "redact_gone": (redact_gone, ALL),
+    "window_whole": (window_whole, [TEXT] + ALL),
+    "window_stop": (window_stop, ["letter", "table", "form_tilted", "card", "letter", "table_fax", "letter", "card"]),
+    "window_edit": (window_edit, ["letter", "card", "letter", "table_fax"]),
+    "window_other": (window_other, ["letter", "table", "letter", "table_fax"]),
+    "window_none": (window_none, [TEXT, TEXT, TEXT]),
+}
+
+
+def run_case(a, name):
+    fn, pages = CASES[name]
+    c = Case(a, name, pages)
+    try:
+        fn(c)
+    except subprocess.TimeoutExpired:
+        c.bad.append("the program did not end in time")
+    except (KeyError, IndexError, TypeError) as e:
+        c.bad.append("an answer without %r" % (e,))
+    return name, c.bad
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--exe", required=True)
+    ap.add_argument("--cli")
+    ap.add_argument("--runner", default="")
+    ap.add_argument("--work")
+    ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--only")
+    a = ap.parse_args()
+    a.exe = Path(a.exe).resolve()
+    a.cli = Path(a.cli).resolve() if a.cli else a.exe.with_name("meok-cli.exe")
+    a.run = shlex.split(a.runner)
+    keep, a.work = a.keep or a.work, Path(a.work) if a.work else Path(tempfile.mkdtemp(prefix="meok-scans-"))
+    failed = 0
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:                  # each case reads with several threads already
+            for name, bad in ex.map(lambda n: run_case(a, n), a.only.split(",") if a.only else CASES):
+                failed += bool(bad)
+                print("%-24s %s" % (name, "ok" if not bad else "FAILED: " + "; ".join(bad)), flush=True)
+    finally:
+        if not keep:
+            shutil.rmtree(a.work, ignore_errors=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

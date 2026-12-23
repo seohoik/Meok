@@ -28,6 +28,7 @@
     [CMD_TOOLBAR] = L"Toolbar",
     [CMD_MENUBAR] = L"Menu bar",
     [CMD_PII_SCAN] = L"Find personal data",
+    [CMD_OCR] = L"Read text in scanned pages",
     [CMD_MARK_SEL] = L"Mark selected text",
     [CMD_MARK_AREA] = L"Mark an area",
     [CMD_FIND_ALL] = L"Find all occurrences",

@@ -42,9 +42,11 @@ int  mk_ocr_char_boxes(mk_session *s, int page, const mk_quad *q, int nq, const 
  * of the characters stay in the levelled page: the name matcher lines a cell up with the label above it by them. */
 mk_textpage *mk_text_from_ocr(const mk_ocr_word *w, int n, int page, const mk_ocr_map *map, float lw, float lh, float pw, float ph, float image_cover);
 
-/* mk_ocr.c: the index of reading k (0 to MK_OCR_READS - 1) of a page, if the page was read for this state of the document (a mutation makes it stale) and that reading has words: a new
+/* mk_ocr.c: the index of reading k (0 to MK_OCR_READS - 1) of a page, if the page was read and still shows what it showed then (mk_ocr.c, page_print), and that reading has words: a new
  * mk_textpage the caller frees with mk_text_free(), or NULL. `real` is the page's own index (its image_cover and size are kept). */
 mk_textpage *mk_ocr_cached_text(mk_session *s, int page, int k, const mk_textpage *real);
+/* 1 when some page was read since the document was opened (or since mk_ocr_forget), also when it has changed since: marks may come from it, so the verifier reads the pictures too (V10). */
+int  mk_ocr_used(mk_session *s);
 /* Frees the session's cache (mk_close). */
 void mk_ocr_cache_free(mk_session *s);
 /* Reads the pages of the list (0-based) that have no index yet, whatever is on them (the verifier). 0, or -1 when stopped or out of memory; a page that could not be read has no index then. */

@@ -97,6 +97,45 @@ static void test_words(mk_test *t)
     mk_text_free(p);
 }
 
+/* The page shows something else afterwards: its corner is redacted. */
+static void blank_corner(mk_test *t, mk_session *s, int page)
+{
+    mk_quad q;
+    mk_mark m;
+    q.ulx = 2; q.uly = 2; q.urx = 12; q.ury = 2; q.llx = 2; q.lly = 12; q.lrx = 12; q.lry = 12;
+    memset(&m, 0, sizeof m);
+    m.page = page; m.n_quads = 1; m.quads = &q; m.source_hit = -1;
+    MK_CHECK_INT(t, mk_redact_apply_ex(s, &m, 1, NULL, NULL, NULL), MK_OK);
+}
+
+/* 1.1: what was read of a page lasts as long as the page shows the same: notes and marks do not end it, a change of its content, a mark taken away and a picture put on it do */
+static void test_kept_while_same(mk_test *t)
+{
+    static const float yellow[3] = { 1.0f, 0.9f, 0.2f };
+    mk_session *s = open_scan(t, NULL);
+    mk_ocr_word w[1];
+    mk_quad q;
+    int old = 0, id = 0;
+    if (!s) return;
+    q.ulx = 20; q.uly = 30; q.urx = 60; q.ury = 30; q.llx = 20; q.lly = 42; q.lrx = 60; q.lry = 42;
+    MK_CHECK_INT(t, mk_annot_add_rect(s, 0, (mk_rect){ 100, 100, 140, 140 }, yellow, 2.0f, &old), MK_OK);
+    w[0] = W("홍길동", 20, 30, 60, 42, 0);
+    mk_ocr_test_put(s, 0, 0, NULL, w, 1);
+    MK_CHECK_INT(t, mk_annot_add_markup(s, 0, MK_ANNOT_HIGHLIGHT, &q, 1, yellow, 0.5f, NULL, &id), MK_OK);
+    MK_CHECK(t, mk_ocr_have(s, 0));
+    MK_CHECK_INT(t, mk_annot_add_note(s, 0, 150, 50, "a note", &id), MK_OK);
+    MK_CHECK(t, mk_ocr_have(s, 0));
+    MK_CHECK_INT(t, mk_undo(s), MK_OK);
+    MK_CHECK(t, mk_ocr_have(s, 0));
+    MK_CHECK_INT(t, mk_annot_delete(s, 0, old), MK_OK);                                 /* it was there when the page was read: what it covered was not */
+    MK_CHECK(t, !mk_ocr_have(s, 0));
+    mk_ocr_test_put(s, 0, 0, NULL, w, 1);
+    MK_CHECK(t, mk_ocr_have(s, 0));
+    blank_corner(t, s, 0);
+    MK_CHECK(t, !mk_ocr_have(s, 0));
+    mk_close(s);
+}
+
 static void test_scan_and_stale(mk_test *t)
 {
     mk_session *s = open_scan(t, NULL);
@@ -135,9 +174,12 @@ static void test_scan_and_stale(mk_test *t)
     MK_CHECK_INT(t, run.n_scanned, 1);                                              /* the scan warning is still there */
     mk_pii_free(h, n); free(x); mk_pii_run_free(&run); h = NULL; x = NULL; n = 0;
     mk_json_free(&wj);
-    /* the document changes: the index is stale and is not read */
+    /* the document changes, the page does not: what was read stays */
     MK_CHECK_INT(t, mk_set_metadata(s, "info:Title", "x"), MK_OK);
-    MK_CHECK(t, !mk_ocr_have(s, 0) && mk_ocr_pages(s, NULL, 0) == 0);
+    MK_CHECK(t, mk_ocr_have(s, 0) && mk_ocr_pages(s, NULL, 0) == 1);
+    /* the page changes: the index is stale and is not read */
+    blank_corner(t, s, 0);
+    MK_CHECK(t, !mk_ocr_have(s, 0) && mk_ocr_pages(s, NULL, 0) == 0 && mk_ocr_used(s));
     mk_json_init(&wj);
     mk_json_begin_array(&wj);
     memset(&run, 0, sizeof run);
@@ -524,13 +566,22 @@ static void test_batch(mk_test *t)
     MK_CHECK_INT(t, mk_ocr_batch_step(s, b, &in), MK_OCR_DONE);
     MK_CHECK(t, in.stopped && in.read < 6);
     mk_ocr_batch_free(b);
-    b = mk_ocr_batch_new(s, NULL, 0, &o, NULL, NULL);                                   /* the document changes under it: nothing of the old pixels is kept */
+    mk_ocr_forget(s);
+    b = mk_ocr_batch_new(s, NULL, 0, &o, NULL, NULL);                                   /* the document changes under it, its pages do not: it goes on */
     mk_ocr_batch_step(s, b, &in);
     MK_CHECK_INT(t, mk_set_metadata(s, "info:Title", "x"), MK_OK);
-    MK_CHECK_INT(t, mk_ocr_batch_step(s, b, &in), MK_OCR_DONE);
-    MK_CHECK(t, in.changed);
+    while ((r = mk_ocr_batch_step(s, b, &in)) != MK_OCR_DONE) if (r == MK_OCR_WAIT) { mk_ocr_batch_wait(b, 200); if (++waits > 6000) break; }
+    MK_CHECK(t, r == MK_OCR_DONE && !in.changed && in.read == 6);
     mk_ocr_batch_free(b);
-    MK_CHECK_INT(t, mk_ocr_pages(s, NULL, 0), 0);
+    MK_CHECK_INT(t, mk_ocr_pages(s, NULL, 0), 6);
+    mk_ocr_forget(s);
+    b = mk_ocr_batch_new(s, NULL, 0, &o, NULL, NULL);                                   /* a page changes after its picture was taken: nothing of the old pixels is kept, and it is told */
+    mk_ocr_batch_step(s, b, &in);
+    blank_corner(t, s, 0);
+    while ((r = mk_ocr_batch_step(s, b, &in)) != MK_OCR_DONE) if (r == MK_OCR_WAIT) { mk_ocr_batch_wait(b, 200); if (++waits > 9000) break; }
+    MK_CHECK(t, r == MK_OCR_DONE && in.changed);
+    mk_ocr_batch_free(b);
+    MK_CHECK(t, !mk_ocr_have(s, 0) && mk_ocr_have(s, 1) && mk_ocr_pages(s, NULL, 0) == 5);
     mk_close(s);
 }
 
@@ -583,6 +634,7 @@ static void test_two_readings(mk_test *t)
 const mk_test_case mk_tests_ocr[] = {
     { "ocr.words", test_words },
     { "ocr.scan_and_stale", test_scan_and_stale },
+    { "ocr.kept_while_same", test_kept_while_same },
     { "ocr.scan_and_layer", test_scan_and_layer },
     { "ocr.find_and_forget", test_find_and_forget },
     { "ocr.invisible_whole_word", test_invisible_whole_word },

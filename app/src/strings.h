@@ -37,6 +37,7 @@ enum {
     CMD_TOOLBAR,
     CMD_MENUBAR,
     CMD_PII_SCAN,
+    CMD_OCR,
     CMD_MARK_SEL,
     CMD_MARK_AREA,
     CMD_FIND_ALL,

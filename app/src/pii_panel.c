@@ -37,8 +37,9 @@ typedef struct { int kind, g, idx, y, h; } PRow;
 typedef struct { char name[64], latin[64]; } RName;
 typedef struct { char code[40]; wchar_t text[300]; int page; } Warn;
 typedef struct { unsigned doc, serial; char names[MAX_NAMES][2][64]; int nn; unsigned types; int rrn_mask, rep, ctx, sweep, propagate, delay; char allow[1100], stop[1100]; mk_progress *prog; } ScanArg;
-/* WP-2.5: the answer of the OCR job (the page was read, or why not); posted to the panel as WM_MK_OCR */
-typedef struct { unsigned doc, serial; int page, ok, words, lines, dpi; double ms; char code[48], msg[400]; } OcrMsg;
+/* 1.1: one step of the reading of the scanned pages, sent to the doc thread and back to the panel as WM_MK_OCR. b: the batch (NULL: this step makes it); whoever holds the message holds b */
+typedef struct { unsigned doc, serial; int ok, state; mk_ocr_batch *b; mk_ocr_batch_info in; char code[48], msg[400]; } OcrMsg;
+#define MAX_WARN 8
 
 static struct {
     HWND     hwnd, e_name, e_latin;
@@ -58,13 +59,18 @@ static struct {
     RHit    *h;
     int      nh, have_scan, propagated_names;
     int     *scanned, n_scanned, *unrel, n_unrel, *picture, n_picture;
-    Warn     warn[5];
+    int     *hard, n_hard;                         /* 1.1: pages (0-based) that text recognition found hard to read */
+    Warn     warn[MAX_WARN];
     int      nwarn;
     double   scan_ms;
     /* scan in flight */
     int      scanning, ocr_busy, again;            /* again (1.0.1): a name or the mask changed while a search was running, so another one follows it */
     unsigned ocr_serial;
-    int     *ocr_pages, n_ocr_pages;               /* pages (0-based) that the OCR module has read in this document; the index lives in the session until the document changes */
+    int      ocr_flight, ocr_news, ocr_stop, ocr_tried, ocr_none;      /* 1.1: a step is with the doc thread; a page was finished meanwhile; the person stopped it; it went through to the end (what is unread then could not be read); there was nothing to read */
+    mk_ocr_batch *ocr_batch;
+    mk_ocr_batch_info ocr_in;
+    double   ocr_t0;
+    int     *ocr_pages, n_ocr_pages;               /* pages (0-based) whose recognised text the last search read; the text lives in the session until the document changes */
     unsigned serial;
     mk_progress *prog;
     int      test_delay;
@@ -79,7 +85,7 @@ static struct {
     int      last_row_key;
     int      where_w, where_raw, where_dirty;       /* WP-2.9c (C83): the width of the location column of a row that is not on a page; where_raw is the widest label, measured when the hits change (WP-4.9) */
     int      lay_cw, lay_ch, lay_dpi, lay_nn, lay_two, lay_ok;      /* WP-4.9 (R21): what layout() was made for: a paint that finds another key lays out again (and counts it) */
-    int      warn_h[5], warn_h_cw, warn_h_dpi;      /* WP-4.9: the heights of the notice rows, measured once for a width and a DPI (a GetDC and a text wrap each) */
+    int      warn_h[MAX_WARN], warn_h_cw, warn_h_dpi;      /* WP-4.9: the heights of the notice rows, measured once for a width and a DPI (a GetDC and a text wrap each) */
 } pp;
 /* WP-4.9 (R21): the index of the hits, built when a scan arrives: id -> index (a hash table), the source of each child hit, and the children of each source in index order. The row builder,
  * `group_of`, `is_child` and the cascade of the check boxes were each a linear search over all hits for every hit (quadratic in the number of hits). */
@@ -99,6 +105,9 @@ static void refresh(void);
 static int g_latin_user, g_latin_self;                       /* WP-2.7: the Latin box was typed in by the person; the program is setting it itself */
 static int ocr_enabled(void);
 static void pii_on_ocr(OcrMsg *m);
+static void ocr_push(void);
+static void ocr_drop(void);
+static void ocr_progress(wchar_t *out, int cap);
 
 /* ------------------------------------------------------------------ small helpers */
 
@@ -111,7 +120,7 @@ static void hits_free(RHit *h, int n) { int i; for (i = 0; i < n; i++) rhit_free
 static void rmsg_free_scan(RMsg *m)
 {
     if (m->prog) { if (m->prog == pp.prog) pp.prog = NULL; free(m->prog); }
-    hits_free(m->h, m->nh); free(m->scanned); free(m->unrel); free(m->picture); free(m);
+    hits_free(m->h, m->nh); free(m->scanned); free(m->unrel); free(m->picture); free(m->ocr); free(m->hard); free(m);
 }
 
 static HFONT bold_font(void)
@@ -317,9 +326,9 @@ static int warn_row_h_measure(int i);
 static int warn_row_h(int i)                                    /* a notice row is as high as its text needs at the panel's width (nothing clipped, 6.1); WP-4.9: measured once for a width and a DPI */
 {
     int k;
-    if (pp.warn_h_cw != pp.cw || pp.warn_h_dpi != pp.dpi) { for (k = 0; k < 5; k++) pp.warn_h[k] = 0; pp.warn_h_cw = pp.cw; pp.warn_h_dpi = pp.dpi; }
-    if (i >= 0 && i < 5 && !pp.warn_h[i]) pp.warn_h[i] = warn_row_h_measure(i);
-    return i >= 0 && i < 5 ? pp.warn_h[i] : warn_row_h_measure(i);
+    if (pp.warn_h_cw != pp.cw || pp.warn_h_dpi != pp.dpi) { for (k = 0; k < MAX_WARN; k++) pp.warn_h[k] = 0; pp.warn_h_cw = pp.cw; pp.warn_h_dpi = pp.dpi; }
+    if (i >= 0 && i < MAX_WARN && !pp.warn_h[i]) pp.warn_h[i] = warn_row_h_measure(i);
+    return i >= 0 && i < MAX_WARN ? pp.warn_h[i] : warn_row_h_measure(i);
 }
 
 static int warn_row_h_measure(int i)
@@ -618,11 +627,26 @@ void pii_paint_page(HDC dc, int page0, int px, int py, float scale)
 static void warn_clear(void) { pp.nwarn = 0; }
 static void warn_add(const char *code, const wchar_t *text, int page)
 {
-    if (pp.nwarn >= 5) return;
+    if (pp.nwarn >= MAX_WARN) return;
     snprintf(pp.warn[pp.nwarn].code, sizeof pp.warn[0].code, "%s", code);
     _snwprintf(pp.warn[pp.nwarn].text, 300, L"%ls", text);
     pp.warn[pp.nwarn].page = page;
     pp.nwarn++;
+}
+
+/* A warning about some pages: a row of the list (a click goes to the first of them) and the status bar */
+static void warn_pages(const char *code, const wchar_t *fmt, const int *pages0, int n)
+{
+    wchar_t list[120], t[300];
+    char *u;
+    if (n <= 0 || !pages0 || !fmt) return;
+    pii_page_ranges(pages0, n, list, 120);
+    _snwprintf(t, 299, fmt, list);
+    t[299] = 0;
+    warn_add(code, t, pages0[0] + 1);
+    u = app_w_to_utf8(list);
+    err_show(code, "", u, ERR_STATUS);
+    free(u);
 }
 
 static void copy_quads(const mk_quad *src, int n, mk_quad **dst)
@@ -688,6 +712,15 @@ static int scan_job(mk_session *s, void *arg)
             }
             m->n_scanned = run.n_scanned;
             if (run.n_scanned > 0 && run.scanned) { m->scanned = (int *)malloc((size_t)run.n_scanned * sizeof(int)); if (m->scanned) memcpy(m->scanned, run.scanned, (size_t)run.n_scanned * sizeof(int)); else m->n_scanned = 0; }
+            if (m->n_scanned > 0) {                                                       /* 1.1: which of them were read by text recognition: the session says so, a change of the document drops what was read */
+                m->ocr = (int *)malloc((size_t)m->n_scanned * sizeof(int)); m->hard = (int *)malloc((size_t)m->n_scanned * sizeof(int));
+                for (i = 0; m->ocr && m->hard && i < m->n_scanned; i++) {
+                    mk_ocr_stats os;
+                    if (!mk_ocr_page_stats(s, m->scanned[i], &os)) continue;
+                    m->ocr[m->n_ocr++] = m->scanned[i];
+                    if (os.partial || (os.unsure >= 4 && os.unsure * 100 >= os.lines * 8)) m->hard[m->n_hard++] = m->scanned[i];
+                }
+            }
             m->n_picture = run.n_picture;
             if (run.n_picture > 0 && run.picture) { m->picture = (int *)malloc((size_t)run.n_picture * sizeof(int)); if (m->picture) memcpy(m->picture, run.picture, (size_t)run.n_picture * sizeof(int)); else m->n_picture = 0; }
             m->n_unrel = run.n_unreliable;
@@ -716,6 +749,7 @@ void pii_scan_start(void)
     ScanArg *a;
     int i;
     if (canvas_state() != 2 || pp.scanning || frame_doc_busy()) return;
+    if (pp.ocr_busy) { pp.again = 1; frame_notice(rs(R_N_OCR_SHORT)); return; }                   /* the search follows when the pages are read */
     a = (ScanArg *)calloc(1, sizeof *a);
     if (!a) return;
     a->doc = frame_doc();
@@ -746,7 +780,7 @@ void pii_scan_start(void)
 /* 1.0.1: what is searched for has changed (a name, the mask). A search that is running was started without it, so another one follows. */
 static void scan_anew(void)
 {
-    if (pp.scanning) pp.again = 1; else pii_scan_start();
+    if (pp.scanning || pp.ocr_busy) pp.again = 1; else pii_scan_start();
 }
 
 /* The mask is in the list: every resident number carries the quads that the search was told to remove. A list made with another mask is made again; one without such a number needs nothing. */
@@ -755,7 +789,7 @@ static void set_mask(int mask)
     int i, any = 0;
     if (mask == pp.rrn_mask) return;
     pp.rrn_mask = mask;
-    if (pp.scanning) { pp.again = 1; return; }
+    if (pp.scanning || pp.ocr_busy) { pp.again = 1; return; }
     if (!pp.have_scan || mask == pp.list_mask) return;
     for (i = 0; i < pp.nh && !any; i++) any = pp.h[i].type == MK_PII_RRN && pp.h[i].subtype != MK_RRN_SUB_MASKED;
     if (any) pii_scan_start(); else pp.list_mask = mask;
@@ -786,73 +820,134 @@ static void keep_ticks(const RHit *old, int nold, RHit *now, int nnow, int same_
     }
 }
 
-/* ------------------------------------------------------------------ WP-2.5: "글자 인식" (design 5.4.5)
- * The current page, when the last scan said it is a scan, is read by the OCR module on the doc thread (dt_job; the UI thread never waits for it, B17). The answer comes back as
- * WM_MK_OCR; on success the scan runs again, and it reads the OCR index of that page (mk_ocr.c keeps it in the session until the document changes) instead of warning "0 found".
- * Nothing is written into the PDF. The SCANNED_PAGE warning stays: the position of a hit from a picture is the engine's. */
+/* ------------------------------------------------------------------ "글자 인식" (WP-2.5; 1.1: the whole document at once)
+ * Every page that is a scan or mostly a picture is read by text recognition, several at a time (mk_ocr_batch, core.h). The pictures are made on the doc thread, one page to a job, so pages are still
+ * drawn and scrolled in between; the readers work on threads of their own and say when a page is done (WM_MK_OCRNEWS). A step goes to the doc thread with the batch and comes back as WM_MK_OCR: at any
+ * time either the panel holds the batch (ocr_batch, nothing in flight) or the message does. At the end, and when the person stops it, the search runs again and reads what was recognised.
+ * Nothing is written into the PDF. The warning of a scanned page stays: a reader can miss a word, so the person is asked to look. */
+
+/* "1-12, 15, 18-20" of 0-based pages in rising order; "1-3, 5 외 20쪽" when the room is used up */
+void pii_page_ranges(const int *pages0, int n, wchar_t *out, size_t cap)
+{
+    int i, k;
+    size_t used = 0;
+    out[0] = 0;
+    for (i = 0; i < n; i = k) {
+        wchar_t one[48];
+        size_t l;
+        for (k = i + 1; k < n && pages0[k] == pages0[k - 1] + 1; k++) { }
+        if (k - i > 2) _snwprintf(one, 47, L"%ls%d-%d", i ? L", " : L"", pages0[i] + 1, pages0[k - 1] + 1);
+        else { k = i + 1; _snwprintf(one, 47, L"%ls%d", i ? L", " : L"", pages0[i] + 1); }
+        one[47] = 0;
+        l = wcslen(one);
+        if (used + l + 24 >= cap) { _snwprintf(out + used, cap - used - 1, rs(R_PAGES_MORE), n - i); out[cap - 1] = 0; return; }
+        wcscpy(out + used, one);
+        used += l;
+    }
+}
+
+static DWORD WINAPI batch_free_main(LPVOID b) { mk_ocr_batch_free((mk_ocr_batch *)b); return 0; }
+static void batch_drop(mk_ocr_batch *b)                              /* its readers stop within a word or so; nobody waits for them */
+{
+    if (!b) return;
+    mk_ocr_batch_stop(b);
+    if (!QueueUserWorkItem(batch_free_main, b, WT_EXECUTELONGFUNCTION)) mk_ocr_batch_free(b);
+}
+
+static void ocr_wake(void *user) { PostMessageW(pii_hwnd(), WM_MK_OCRNEWS, (WPARAM)(uintptr_t)user, 0); }
 
 static int ocr_job(mk_session *s, void *arg)
 {
     OcrMsg *a = (OcrMsg *)arg;
+    a->ok = 0; a->state = MK_OCR_DONE;
     if (!s || a->doc != dt_job_doc()) dt_no_doc(a->code, sizeof a->code, a->msg, sizeof a->msg);
-    else {
-        mk_ocr_stats st;
-        mk_status ms = mk_ocr_page(s, a->page, NULL, &st);
-        if (ms != MK_OK) err_split(mk_last_error(s), a->code, sizeof a->code, a->msg, sizeof a->msg);
-        else { a->ok = 1; a->words = st.words; a->lines = st.lines; a->dpi = st.dpi; a->ms = st.ms_total; }
-    }
-    if (!dt_post_to(pii_hwnd(), WM_MK_OCR, a)) free(a);
+    else if (!a->b && !(a->b = mk_ocr_batch_new(s, NULL, 0, NULL, ocr_wake, (void *)(uintptr_t)a->serial))) { snprintf(a->code, sizeof a->code, "INTERNAL"); snprintf(a->msg, sizeof a->msg, "out of memory"); }
+    else { a->ok = 1; a->state = mk_ocr_batch_step(s, a->b, &a->in); }
+    if (!dt_post_to(pii_hwnd(), WM_MK_OCR, a)) { batch_drop(a->b); free(a); }
     return 0;
 }
 
-static int ocr_enabled(void)
+/* The next step. Without memory for it the reading ends here; the pages read so far stay read. */
+static void ocr_push(void)
 {
-    int k, pg = canvas_page() - 1;
-    for (k = 0; k < pp.n_ocr_pages; k++) if (pp.ocr_pages[k] == pg) return 0;                 // this page was read already: its index is in the session and the last scan used it
-    return canvas_state() == 2 && !pp.scanning && !pp.ocr_busy && (pii_page_is_scan(pg) || pii_page_picture(pg));
+    OcrMsg *a = (OcrMsg *)calloc(1, sizeof *a);
+    if (!a) { ocr_drop(); refresh(); return; }
+    a->doc = frame_doc(); a->serial = pp.ocr_serial; a->b = pp.ocr_batch; a->in = pp.ocr_in;
+    pp.ocr_batch = NULL;
+    pp.ocr_flight = 1; pp.ocr_news = 0;
+    dt_job_read(ocr_job, a);
 }
 
+/* The document goes, or the reading is over: the batch is given up. The one that a step has with it comes back with an old serial and is dropped then. */
+static void ocr_drop(void)
+{
+    batch_drop(pp.ocr_batch);
+    pp.ocr_batch = NULL;
+    pp.ocr_busy = pp.ocr_flight = pp.ocr_news = pp.ocr_stop = 0;
+    ++pp.ocr_serial;
+}
+
+static int ocr_enabled(void) { return canvas_state() == 2 && !pp.scanning; }                                    /* while it runs the button stops it */
+
 int pii_ocr_busy(void) { return pp.ocr_busy; }
+int pii_ocr_read(void) { return pp.ocr_in.read; }
+
+static void ocr_progress(wchar_t *out, int cap)
+{
+    _snwprintf(out, (size_t)cap - 1, rs(R_N_OCR_BUSY), pp.ocr_in.seen, pp.ocr_in.total > 0 ? pp.ocr_in.total : canvas_pages());
+    out[cap - 1] = 0;
+}
 
 void pii_ocr_start(void)
 {
-    OcrMsg *a;
     wchar_t t[160];
-    if (!ocr_enabled() || frame_doc_busy()) return;
-    a = (OcrMsg *)calloc(1, sizeof *a);
-    if (!a) return;
-    a->doc = frame_doc(); a->serial = ++pp.ocr_serial; a->page = canvas_page() - 1;
-    pp.ocr_busy = 1;
+    if (!ocr_enabled() || pp.ocr_busy || frame_doc_busy()) return;
+    memset(&pp.ocr_in, 0, sizeof pp.ocr_in);
+    ++pp.ocr_serial;
+    pp.ocr_busy = 1; pp.ocr_stop = pp.ocr_tried = pp.ocr_none = 0; pp.again = 0;
+    pp.ocr_t0 = app_ms();
     pii_show(1);
-    _snwprintf(t, 160, rs(R_N_OCR_BUSY), a->page + 1);
+    ocr_progress(t, 160);
     frame_notice(t);
-    dt_job_read(ocr_job, a);
+    ocr_push();
     refresh();
+}
+
+void pii_ocr_stop(void)
+{
+    if (!pp.ocr_busy || pp.ocr_stop) return;
+    pp.ocr_stop = 1;
+    if (!pp.ocr_flight) { mk_ocr_batch_stop(pp.ocr_batch); ocr_push(); }                      /* a last step keeps what is finished */
 }
 
 static void pii_on_ocr(OcrMsg *m)
 {
+    wchar_t t[240];
+    int search;
     dt_result_handled();                                    // the doc thread counts every message it posted (dt_post_to)
-    if (m->doc != frame_doc() || m->serial != pp.ocr_serial) { free(m); return; }
-    pp.ocr_busy = 0;
-    if (!m->ok) {
-        err_show(m->code, m->msg, NULL, ERR_STATUS);
+    if (m->doc != frame_doc() || m->serial != pp.ocr_serial || !pp.ocr_busy) { batch_drop(m->b); free(m); return; }
+    pp.ocr_flight = 0;
+    pp.ocr_batch = m->b;
+    if (m->ok) pp.ocr_in = m->in;
+    if (m->state != MK_OCR_DONE) {
+        if (pp.ocr_stop) mk_ocr_batch_stop(pp.ocr_batch);
+        if (pp.ocr_stop || pp.ocr_news || m->state == MK_OCR_MORE) ocr_push();
+        ocr_progress(t, 240);
+        frame_notice(t);
         free(m);
-        refresh();
+        InvalidateRect(pp.hwnd, NULL, FALSE);
         return;
     }
-    {
-        int k, have = 0;
-        for (k = 0; k < pp.n_ocr_pages; k++) if (pp.ocr_pages[k] == m->page) have = 1;
-        if (!have) {
-            int *np = (int *)realloc(pp.ocr_pages, (size_t)(pp.n_ocr_pages + 1) * sizeof *np);
-            if (np) { pp.ocr_pages = np; pp.ocr_pages[pp.n_ocr_pages++] = m->page; }
-        }
-    }
-    pii_scan_start();                                       // reads the index just made; the notice of the scan follows this one
-    {
-        wchar_t t[240];
-        _snwprintf(t, 240, rs(R_N_OCR_DONE), m->page + 1, m->words, (int)m->ms);
+    search = pp.again || (m->ok && (pp.ocr_in.read > 0 || !pp.ocr_in.stopped));
+    if (m->ok && !pp.ocr_in.changed && !pp.ocr_in.stopped) { pp.ocr_tried = 1; pp.ocr_none = pp.ocr_in.to_read == 0; }
+    ocr_drop();
+    if (search) pii_scan_start();                           // reads what was recognised; the notice of the search follows this one
+    if (!m->ok) err_show(m->code, m->msg, NULL, ERR_STATUS);
+    else {
+        if (pp.ocr_in.changed) _snwprintf(t, 239, L"%ls", rs(R_N_OCR_CHANGED));
+        else if (pp.ocr_in.stopped) _snwprintf(t, 239, rs(R_N_OCR_STOPPED), pp.ocr_in.read);
+        else _snwprintf(t, 239, rs(R_N_OCR_DONE), pp.ocr_in.read, (int)((app_ms() - pp.ocr_t0) / 1000.0 + 0.5));
+        t[239] = 0;
         frame_notice(t);
     }
     free(m);
@@ -883,7 +978,9 @@ void pii_on_scan(RMsg *m)
     pp.list_types = pp.run_types; pp.list_numbering = m->numbering;
     hits_free(pp.h, pp.nh);
     pp.list_mask = pp.run_mask;
-    free(pp.scanned); free(pp.unrel);
+    free(pp.scanned); free(pp.unrel); free(pp.ocr_pages); free(pp.hard);
+    pp.ocr_pages = m->ocr; pp.n_ocr_pages = m->n_ocr; m->ocr = NULL;
+    pp.hard = m->hard; pp.n_hard = m->n_hard; m->hard = NULL;
     pp.h = m->h; pp.nh = m->nh; m->h = NULL; m->nh = 0;
     pp.scanned = m->scanned; pp.n_scanned = m->n_scanned; m->scanned = NULL;
     pp.unrel = m->unrel; pp.n_unrel = m->n_unrel; m->unrel = NULL;
@@ -897,57 +994,25 @@ void pii_on_scan(RMsg *m)
     for (i = 0; i < G__COUNT; i++) pp.collapsed[i] = i == G_MAYBE || i == G_NONPAGE;                    // the unchecked and the non-page groups start folded (design 5.3.7)
     warn_clear();
     {
-        wchar_t t[300], list[120] = L"";
-        int k, first = 0, nplain = 0, nocr = 0;
-        wchar_t olist[120] = L"";
-        int ofirst = 0;
-        for (k = 0; k < pp.n_scanned && k < 8; k++) {                                    /* C59: a scan that the person had read by text recognition is not told "mark by hand" any more */
-            wchar_t one[16];
-            int pg = pp.scanned[k];
-            if (pii_page_ocr(pg)) { _snwprintf(one, 16, L"%ls%d", nocr ? L", " : L"", pg + 1); wcscat(olist, one); if (!ofirst) ofirst = pg + 1; nocr++; }
-            else { _snwprintf(one, 16, L"%ls%d", nplain ? L", " : L"", pg + 1); wcscat(list, one); if (!first) first = pg + 1; nplain++; }
-        }
-        if (nplain > 0) {
-            char *u = app_w_to_utf8(list);
-            _snwprintf(t, 300, rs(R_C_SCANWARN), list);
-            warn_add("SCANNED_PAGE", t, first);
-            err_show("SCANNED_PAGE", "", u, ERR_STATUS);
-            free(u);
-        }
-        if (nocr > 0) {
-            char *u = app_w_to_utf8(olist);
-            _snwprintf(t, 300, rs(R_C_OCRWARN), olist);
-            warn_add("SCANNED_PAGE_OCR", t, ofirst);
-            err_show("SCANNED_PAGE_OCR", "", u, ERR_STATUS);
-            free(u);
-        }
-        list[0] = 0; first = 0;
-        for (k = 0; k < pp.n_picture && k < 8; k++) { wchar_t one[16]; _snwprintf(one, 16, L"%ls%d", k ? L", " : L"", pp.picture[k] + 1); wcscat(list, one); if (!first) first = pp.picture[k] + 1; }
-        if (pp.n_picture > 0) {                                                          /* C50: mostly picture, with some real text: not a scan, but what the picture says is not in the list */
-            char *u = app_w_to_utf8(list);
-            _snwprintf(t, 300, rs(R_C_PICWARN2), list);
-            warn_add("PICTURE_PAGE", t, first);
-            err_show("PICTURE_PAGE", "", u, ERR_STATUS);
-            free(u);
-        }
-        list[0] = 0; first = 0;
-        for (k = 0; k < pp.n_unrel && k < 8; k++) { wchar_t one[16]; _snwprintf(one, 16, L"%ls%d", k ? L", " : L"", pp.unrel[k] + 1); wcscat(list, one); if (!first) first = pp.unrel[k] + 1; }
-        if (pp.n_unrel > 0) {
-            char *u = app_w_to_utf8(list);
-            _snwprintf(t, 300, err_text("TEXT_UNRELIABLE"), list);
-            warn_add("TEXT_UNRELIABLE", t, first);
-            err_show("TEXT_UNRELIABLE", "", u, ERR_STATUS);
-            free(u);
-        }
+        int *unread = (int *)malloc((size_t)(pp.n_scanned + 1) * sizeof(int)), nu = 0, k;
+        for (k = 0; unread && k < pp.n_scanned; k++) if (!pii_page_ocr(pp.scanned[k])) unread[nu++] = pp.scanned[k];
+        if (unread) warn_pages(pp.ocr_tried ? "OCR_PAGES_FAILED" : "SCANNED_PAGE", pp.ocr_tried ? rs(R_C_OCRFAIL) : rs(R_C_SCANWARN), unread, nu);
+        free(unread);
+        warn_pages("SCANNED_PAGE_OCR", rs(R_C_OCRWARN), pp.ocr_pages, pp.n_ocr_pages);            /* C59: a scan that was read is not told "mark by hand" */
+        warn_pages("OCR_HARD", rs(R_C_OCRHARD), pp.hard, pp.n_hard);
+        warn_pages("PICTURE_PAGE", pp.ocr_tried ? rs(R_C_OCRFAIL) : rs(R_C_PICWARN2), pp.picture, pp.n_picture);      /* C50: mostly picture, with some real text: what the picture says is not in the list */
+        warn_pages("TEXT_UNRELIABLE", err_text("TEXT_UNRELIABLE"), pp.unrel, pp.n_unrel);
     }
     snprintf(pp.status, sizeof pp.status, "done");
     pp.cur = -1; pp.all_sel = 0; pp.scroll = 0;
     rmsg_free_scan(m);
     if (!(pp.nwarn > 0)) {
         wchar_t t[160];
-        _snwprintf(t, 160, rs(pp.nh ? R_SCAN_DONE : R_NONE_FOUND), pp.nh, (int)pp.scan_ms);
+        if (pp.ocr_none && pp.n_scanned + pp.n_picture == 0) _snwprintf(t, 160, L"%ls", rs(R_N_OCR_NONE));
+        else _snwprintf(t, 160, rs(pp.nh ? R_SCAN_DONE : R_NONE_FOUND), pp.nh, (int)pp.scan_ms);
         frame_notice(t);
     }
+    pp.ocr_none = 0;
     refresh();
     if (!st_active() && pp.hwnd && pii_visible()) app_set_focus(pp.hwnd);
     if (pp.again) pii_scan_start();
@@ -1090,7 +1155,7 @@ static const wchar_t *btn_text(int c)
     switch (c) {
     case C_FIND: return pp.scanning ? rs(R_SCANNING_BTN) : pp.have_scan ? rs(R_RESCAN) : rs(R_FIND);
     case C_AREA: return rs(R_AREA);
-    case C_OCR: return rs(R_OCR);
+    case C_OCR: return rs(pp.ocr_busy ? R_OCR_STOP : R_OCR);
     case C_APPLY: return rs(R_APPLY);
     default: return L"";
     }
@@ -1411,7 +1476,7 @@ static void paint_to(HDC dc, int w)
         if (pp.nrows == 0) {
             RECT m = {S(14), pp.list.top + S(18), w - S(14), pp.list.top + S(110)};
             SetTextColor(dc, K_DIM);
-            ui_drawtext(dc, pp.scanning ? rs(R_N_SCANNING_SHORT) : pp.have_scan ? rs(R_NONE_FOUND) : rs(R_EMPTY), -1, &m, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+            ui_drawtext(dc, pp.ocr_busy ? rs(R_N_OCR_SHORT) : pp.scanning ? rs(R_N_SCANNING_SHORT) : pp.have_scan ? rs(R_NONE_FOUND) : rs(R_EMPTY), -1, &m, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
         }
         RestoreDC(dc, saved);
         SelectObject(dc, frame_font());
@@ -1421,7 +1486,7 @@ static void paint_to(HDC dc, int w)
     { RECT b = {0, S(33), w, S(34)}; FillRect(dc, &b, line); }
     { RECT b = {0, 0, 1, pp.ch}; FillRect(dc, &b, line); }
     { RECT t = {pad, 0, pp.c[C_FIND].left - S(4), S(34)}; SelectObject(dc, bold_font()); SetTextColor(dc, K_TEXT); DrawTextW(dc, rs(R_TITLE), -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS); SelectObject(dc, frame_font()); }
-    button(dc, &pp.c[C_FIND], btn_text(C_FIND), 0, !pp.scanning);
+    button(dc, &pp.c[C_FIND], btn_text(C_FIND), 0, !pp.scanning && !pp.ocr_busy);
     button(dc, &pp.c[C_CLOSE], L"×", 0, 1);
     {
         static const int ids[4] = {R_T_NAME, R_T_RRN, R_T_PHONE, R_T_OTHER};
@@ -1477,7 +1542,8 @@ static void paint_to(HDC dc, int w)
     {
         int two = pp.have_scan && pp.propagated_names > 0 && !pp.scanning;
         RECT st = {pad, pp.list.top - S(22) - (two ? S(18) : 0), w - pad, pp.list.top - (two ? S(18) : 0)}, st2 = {pad, pp.list.top - S(22), w - pad, pp.list.top - S(2)};
-        if (pp.scanning && pp.prog) _snwprintf(buf, 200, rs(R_SCANNING), pp.prog->progress, pp.prog->progress_max);
+        if (pp.ocr_busy) ocr_progress(buf, 200);
+        else if (pp.scanning && pp.prog) _snwprintf(buf, 200, rs(R_SCANNING), pp.prog->progress, pp.prog->progress_max);
         else if (pp.have_scan) _snwprintf(buf, 200, rs(R_SCAN_DONE2), pp.nh);
         else buf[0] = 0;
         SetTextColor(dc, K_DIM);
@@ -1529,7 +1595,7 @@ static int row_at(int y)
 static void click_control(int c)
 {
     if (c == C_FIND) pii_scan_start();
-    else if (c == C_CLOSE) { if (pp.scanning) pii_scan_cancel(); pii_show(0); }
+    else if (c == C_CLOSE) { if (pp.scanning) pii_scan_cancel(); pii_ocr_stop(); pii_show(0); }
     else if (c == C_T_NAME) pp.t_name = !pp.t_name;
     else if (c == C_T_RRN) pp.t_rrn = !pp.t_rrn;
     else if (c == C_T_PHONE) pp.t_phone = !pp.t_phone;
@@ -1538,7 +1604,7 @@ static void click_control(int c)
     else if (c == C_REP) pp.rep = !pp.rep;
     else if (c == C_AREA) red_cmd(CMD_MARK_AREA);
     else if (c == C_APPLY) { if (red_en_apply() && !dlg_perm_gate(CMD_REDACT_APPLY)) red_cmd(CMD_REDACT_APPLY); }       /* WP-2.9 (C86): this button does not come through cmd_run */
-    else if (c == C_OCR) pii_ocr_start();
+    else if (c == C_OCR) { if (pp.ocr_busy) pii_ocr_stop(); else pii_ocr_start(); }
     else if (c >= C_CHIPX && c < C_CHIPX + MAX_NAMES) name_remove(c - C_CHIPX);
     InvalidateRect(pp.hwnd, NULL, FALSE);
 }
@@ -1653,6 +1719,7 @@ static LRESULT CALLBACK panel_proc_inner(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_CTLCOLOREDIT: case WM_CTLCOLORSTATIC: return th_ctlcolor((HDC)wp, 1);                      /* WP-2.7: a box you type in follows the palette */
     case WM_MK_RED: red_on_msg((RMsg *)lp); return 0;
     case WM_MK_OCR: pii_on_ocr((OcrMsg *)lp); return 0;
+    case WM_MK_OCRNEWS: if (pp.ocr_busy && (unsigned)wp == pp.ocr_serial) { if (pp.ocr_flight) pp.ocr_news = 1; else ocr_push(); } return 0;
     case WM_ERASEBKGND: return 1;
     case WM_SIZE: { RECT rc; GetClientRect(h, &rc); pp.cw = rc.right; pp.ch = rc.bottom; if (pp.visible) refresh(); return 0; }
     case WM_PAINT: {
@@ -1860,7 +1927,8 @@ void pii_doc_loading(void)
     index_rebuild();                                                                                  /* (no hits: the index is emptied) */
     cn.valid = 0;
     pp.have_scan = 0; pp.nwarn = 0; pp.cur = -1; pp.scroll = 0; pp.all_sel = 0; pp.propagated_names = 0;
-    free(pp.ocr_pages); pp.ocr_pages = NULL; pp.n_ocr_pages = 0; pp.ocr_busy = 0; ++pp.ocr_serial;                    /* WP-2.5: the OCR index belongs to the document as it was */
+    ocr_drop();
+    free(pp.ocr_pages); pp.ocr_pages = NULL; pp.n_ocr_pages = 0; free(pp.hard); pp.hard = NULL; pp.n_hard = 0; pp.ocr_tried = pp.ocr_none = 0;      /* WP-2.5: what was read belongs to the document as it was */
     pp.status[0] = 0;
     ++pp.serial;
     if (pp.visible) pii_show(0);
@@ -1970,7 +2038,8 @@ void pii_dump(mk_json_out *j)
           int nt = 1;
           if (have <= 0) continue;                                          /* no room: the button is left out (a very narrow panel) */
           tx[0] = btn_text(bt[i].c);                                        /* what is painted now ... */
-          if (bt[i].c == C_FIND) { tx[1] = rs(R_FIND); tx[2] = rs(R_RESCAN); tx[3] = rs(R_SCANNING_BTN); nt = 4; }       /* ... and, for the find button, each of the three texts it can have */
+          if (bt[i].c == C_FIND) { tx[1] = rs(R_FIND); tx[2] = rs(R_RESCAN); tx[3] = rs(R_SCANNING_BTN); nt = 4; }
+          if (bt[i].c == C_OCR) { tx[1] = rs(R_OCR); tx[2] = rs(R_OCR_STOP); nt = 3; }       /* ... and, for the find button, each of the three texts it can have */
           for (k = 0; k < nt; k++) { int w = text_w(dc, tx[k], (int)wcslen(tx[k])) + S(8); if (w > need) need = w; }
           if (need > have) bad++;
           u = app_w_to_utf8(btn_text(bt[i].c));
@@ -1996,6 +2065,15 @@ void pii_dump(mk_json_out *j)
       if (dc) { SelectObject(dc, old); ReleaseDC(pp.hwnd, dc); } }
     mk_json_kbool(j, "ocr_busy", pp.ocr_busy);
     mk_json_kbool(j, "ocr_enabled", ocr_enabled());
+    mk_json_key(j, "ocr");                                                            /* 1.1: the reading that runs, or the last one */
+    mk_json_begin_object(j);
+    mk_json_kint(j, "total", pp.ocr_in.total); mk_json_kint(j, "seen", pp.ocr_in.seen); mk_json_kint(j, "to_read", pp.ocr_in.to_read); mk_json_kint(j, "read", pp.ocr_in.read);
+    mk_json_kint(j, "failed", pp.ocr_in.failed); mk_json_kint(j, "unsure", pp.ocr_in.unsure); mk_json_kbool(j, "stopped", pp.ocr_in.stopped); mk_json_kbool(j, "changed", pp.ocr_in.changed);
+    mk_json_end_object(j);
+    mk_json_key(j, "hard_pages");
+    mk_json_begin_array(j);
+    for (i = 0; i < pp.n_hard; i++) mk_json_int(j, pp.hard[i] + 1);
+    mk_json_end_array(j);
     mk_json_key(j, "unreliable_pages");
     mk_json_begin_array(j);
     for (i = 0; i < pp.n_unrel; i++) mk_json_int(j, pp.unrel[i] + 1);
