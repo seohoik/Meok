@@ -178,6 +178,13 @@ def told(target, left=ALL, count=3, removed=0, button=True):
     return check
 
 
+def in_use(d, states):
+    """Another program holds one of the copies: the window says that it is still there, and the button works again."""
+    v = states["mid"]["redact"]["dialog"]
+    have = (v.get("old_backups"), v.get("backups_button"), v.get("backups_removed"))
+    return ([] if have == (1, True, 2) else ["with a copy in use the result speaks of %r old backup(s), button %r, %r deleted" % have]) + told("out.pdf", ["other.pdf", "their secret.pdf"], 0, 3, False)(d, states)
+
+
 def author_gone(d, states):
     c = content(d / "secret.pdf")
     bad = [] if states["mid"]["dialogs"]["fields"]["author"] == AUTHOR else ["the properties do not show the author"]
@@ -203,6 +210,8 @@ CASES = {
     "old_backups_told_over": (OPEN + EDIT + SAVE + OVER + END, told("secret.pdf")),
     "old_backups_closed": (OPEN + EDIT + SAVE + TO_COPY + "vd-click close\nsleep 500\n" + END, told("out.pdf", button=False)),
     "old_backups_deleted": (OPEN + EDIT + SAVE + TO_COPY + "vd-click backups\nsleep 500\nwait-idle 5000\nsleep 200\n" + END, told("out.pdf", ["other.pdf", "their secret.pdf"], 0, 3, False)),
+    "old_backups_in_use": (OPEN + EDIT + SAVE + TO_COPY + "lock-file prof/backup/PLANTED-2_secret.pdf\nvd-click backups\nsleep 500\nwait-idle 5000\nsleep 200\ndump-state mid\nunlock-file\n"
+                           "vd-click backups\nsleep 500\nwait-idle 5000\nsleep 200\n" + END, in_use),
     "old_backups_none": (OPEN + TO_COPY + END, told("out.pdf", ["other.pdf"], 0, 0, False)),
     "author": (OPEN + PROPS + SAVE + END, author_gone),
     "author_xmp_only": (OPEN + PROPS + SAVE + END, author_gone),
@@ -220,6 +229,7 @@ def run_case(name, exe, runner, work: Path):
         b.mkdir(parents=True)
         for n in ["_other.pdf"] if name.endswith("none") else ["_other.pdf", "_SECRET.pdf", "-2_secret.pdf", "_their secret.pdf"]:
             shutil.copyfile(d / "secret.pdf", b / (now + n))
+        script = script.replace("PLANTED", now)
     (d / "script.txt").write_text(script, encoding="utf-8")
     cmd = runner + [str(exe), "--selftest-ui", "script.txt", "--out", "out", "--base", ".", "--test-profile-dir", "prof"]
     try:
