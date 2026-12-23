@@ -584,6 +584,73 @@ static void t_reply(mk_test *t)
     mk_close(s);
 }
 
+/* 1.1: a picture that was a JPEG is one again after its pixels under a mark went, black there and all but the same elsewhere; any other picture keeps every other pixel to the bit. */
+static void t_jpeg(mk_test *t)
+{
+    int run;
+    for (run = 0; run < 2; run++) {
+        mk_session *s = open_doc(t, 0);
+        fz_context *ctx;
+        fz_pixmap *pix = NULL, *now = NULL, *was = NULL;
+        fz_image *img = NULL;
+        fz_buffer *buf = NULL;
+        pdf_page *page = NULL;
+        mk_quad q;
+        mk_mark m;
+        int x, y, k, far = 0, black = 0, in = 0, jpeg = -1;
+        if (!s) return;
+        ctx = s->ctx;
+        fz_var(pix); fz_var(now); fz_var(was); fz_var(img); fz_var(buf); fz_var(page);
+        fz_try(ctx) {
+            static const char op[] = "q 300 0 0 200 0 0 cm /Im Do Q\n";
+            pdf_obj *res, *xo, *io;
+            pix = fz_new_pixmap(ctx, fz_device_rgb(ctx), 600, 400, NULL, 0);
+            for (y = 0; y < 400; y++) for (x = 0; x < 600; x++) {
+                unsigned char *p = pix->samples + (size_t)y * (size_t)pix->stride + (size_t)x * 3;
+                p[0] = (unsigned char)(120 + x / 8); p[1] = (unsigned char)(200 - y / 5); p[2] = (unsigned char)((x / 20 + y / 20) % 2 ? 230 : 90);
+            }
+            if (run == 0) { buf = fz_new_buffer_from_pixmap_as_jpeg(ctx, pix, fz_default_color_params, 80, 0); img = fz_new_image_from_buffer(ctx, buf); }
+            else img = fz_new_image_from_pixmap(ctx, pix, NULL);
+            was = fz_get_pixmap_from_image(ctx, img, NULL, NULL, NULL, NULL);
+            pdf_begin_operation(ctx, s->pdf, "picture");
+            page = pdf_load_page(ctx, s->pdf, 0);
+            res = pdf_dict_put_dict(ctx, page->obj, PDF_NAME(Resources), 1);
+            xo = pdf_dict_put_dict(ctx, res, PDF_NAME(XObject), 1);
+            io = pdf_add_image(ctx, s->pdf, img);
+            pdf_dict_puts_drop(ctx, xo, "Im", io);
+            fz_drop_buffer(ctx, buf); buf = NULL;
+            buf = fz_new_buffer_from_copied_data(ctx, (const unsigned char *)op, sizeof op - 1);
+            pdf_dict_put_drop(ctx, page->obj, PDF_NAME(Contents), pdf_add_stream(ctx, s->pdf, buf, NULL, 0));
+            pdf_end_operation(ctx, s->pdf);
+        }
+        fz_always(ctx) { fz_drop_page(ctx, (fz_page *)page); fz_drop_image(ctx, img); fz_drop_buffer(ctx, buf); fz_drop_pixmap(ctx, pix); }
+        fz_catch(ctx) { MK_CHECK(t, 0 && "the picture could not be placed"); mk_close(s); return; }
+        page = NULL; img = NULL;
+        m = area(&q, 100, 60, 203, 81);
+        MK_CHECK_INT(t, mk_redact_apply_ex(s, &m, 1, NULL, NULL, NULL), MK_OK);
+        fz_try(ctx) {
+            pdf_obj *xo, *io;
+            page = pdf_load_page(ctx, s->pdf, 0);
+            xo = pdf_dict_getl(ctx, page->obj, PDF_NAME(Resources), PDF_NAME(XObject), NULL);
+            io = pdf_dict_get_val(ctx, xo, 0);
+            jpeg = pdf_name_eq(ctx, pdf_dict_get(ctx, io, PDF_NAME(Filter)), PDF_NAME(DCTDecode));
+            img = pdf_load_image(ctx, s->pdf, io);
+            now = fz_get_pixmap_from_image(ctx, img, NULL, NULL, NULL, NULL);
+            if (now->w == 600 && now->h == 400 && now->n == 3) for (y = 0; y < 400; y++) for (x = 0; x < 600; x++) {
+                const unsigned char *a = was->samples + (size_t)y * (size_t)was->stride + (size_t)x * 3, *b = now->samples + (size_t)y * (size_t)now->stride + (size_t)x * 3;
+                int inside = x >= 201 && x < 405 && y >= 121 && y < 161, outside = x < 192 || x >= 416 || y < 112 || y >= 172;      /* a block of 8 pixels around the mark may ring */
+                for (k = 0; k < 3; k++) { if (inside) { in++; black += b[k] <= 40; } else if (outside && abs((int)a[k] - (int)b[k]) > (run == 0 ? 12 : 0)) far++; }
+            }
+        }
+        fz_always(ctx) { fz_drop_pixmap(ctx, now); fz_drop_pixmap(ctx, was); fz_drop_image(ctx, img); fz_drop_page(ctx, (fz_page *)page); }
+        fz_catch(ctx) MK_CHECK(t, 0 && "the picture could not be read back");
+        MK_CHECK_INT(t, jpeg, run == 0);
+        MK_CHECK(t, in > 0 && black * 1000 >= in * 995);
+        MK_CHECK_INT(t, far, 0);
+        mk_close(s);
+    }
+}
+
 const mk_test_case mk_tests_redact[] = {
     { "redact.snap", t_snap },
     { "redact.apply", t_apply },
@@ -594,4 +661,5 @@ const mk_test_case mk_tests_redact[] = {
     { "redact.form.raster", t_form_raster },
     { "redact.form.verify", t_form_verify },
     { "redact.reply", t_reply },
+    { "redact.jpeg", t_jpeg },
     { NULL, NULL } };

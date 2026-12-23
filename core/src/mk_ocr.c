@@ -157,7 +157,8 @@ static int same_page(const ocr_print *was, const ocr_print *now)
 
 /* ================================================================ the cache of the session */
 
-typedef struct { int page, generation; ocr_print look; float pw, ph, cover; mk_ocr_result r; } ocr_entry;
+typedef struct { int beside; uint64_t pics[64]; } ocr_place;                  /* beside: a typed page with pictures on it; pics: where (mk_textpage) */
+typedef struct { int page, generation; ocr_print look; ocr_place at; float pw, ph, cover; mk_ocr_result r; } ocr_entry;
 typedef struct { ocr_entry *e; int n, cap; } ocr_cache;                       /* it stays when the entries go: mk_ocr_used */
 
 void mk_ocr_cache_free(mk_session *s)
@@ -242,11 +243,48 @@ int mk_ocr_pages(mk_session *s, int *pages, int max)
     return n;
 }
 
-mk_textpage *mk_ocr_cached_text(mk_session *s, int page, int k, const mk_textpage *real)
+static void place_of(ocr_place *o, const mk_textpage *t)
+{
+    o->beside = t->visible_chars >= 20 && t->image_cover < 0.5f && !t->drawn;
+    memcpy(o->pics, t->pics, sizeof o->pics);
+}
+
+/* The middle of a word lies in a picture of the page. */
+static int in_picture(const ocr_entry *e, const mk_ocr_word *w)
+{
+    float b[4];
+    int x, y;
+    mk_ocr_box(&e->r.map, w->x0, w->y0, w->x1, w->y1, b);
+    if (!(e->pw > 0) || !(e->ph > 0)) return 1;
+    x = (int)floorf((b[0] + b[2]) * 0.5f / e->pw * 64.0f); y = (int)floorf((b[1] + b[3]) * 0.5f / e->ph * 64.0f);
+    return x >= 0 && x < 64 && y >= 0 && y < 64 && (e->at.pics[y] >> x & 1);
+}
+
+int mk_ocr_no_text(mk_session *s, int page)
+{
+    ocr_entry *e = s ? entry_find(s, page) : NULL;
+    int k, i, chars = 0;
+    const char *p;
+    if (!e || !e->at.beside || e->r.st.partial) return 0;
+    for (k = 0; k < MK_OCR_READS; k++) for (i = 0; i < e->r.n[k]; i++) if (in_picture(e, &e->r.w[k][i])) for (p = e->r.w[k][i].text; *p; p++) chars += (*p & 0xC0) != 0x80;
+    return chars < 2;
+}
+
+mk_textpage *mk_ocr_cached_text(mk_session *s, int page, int k, const mk_textpage *real, int *bad)
 {
     ocr_entry *e;
-    if (!s || k < 0 || k >= MK_OCR_READS || !(e = entry_find(s, page)) || e->r.n[k] <= 0) return NULL;
-    return mk_text_from_ocr(e->r.w[k], e->r.n[k], page, &e->r.map, e->r.lw, e->r.lh, real ? real->width : e->pw, real ? real->height : e->ph, real ? real->image_cover : e->cover);
+    mk_textpage *t;
+    mk_ocr_word *in = NULL;
+    int i, n;
+    if (!s || k < 0 || k >= MK_OCR_READS || !(e = entry_find(s, page)) || (n = e->r.n[k]) <= 0) return NULL;
+    if (real && e->at.beside && !real->unreliable) {
+        if (!(in = (mk_ocr_word *)malloc((size_t)n * sizeof *in))) { if (bad) *bad = 1; return NULL; }
+        for (n = 0, i = 0; i < e->r.n[k]; i++) if (in_picture(e, &e->r.w[k][i])) in[n++] = e->r.w[k][i];
+    }
+    t = n > 0 ? mk_text_from_ocr(in ? in : e->r.w[k], n, page, &e->r.map, e->r.lw, e->r.lh, real ? real->width : e->pw, real ? real->height : e->ph, real ? real->image_cover : e->cover) : NULL;
+    free(in);
+    if (!t && n > 0 && bad) *bad = 1;
+    return t;
 }
 
 /* For the CLI: the caller gets the cache's own array (valid until the next change of the document). */
@@ -342,6 +380,7 @@ int mk_ocr_test_put(mk_session *s, int page, int k, const mk_ocr_map *map, const
     if (!(e = entry_find(s, page))) e = entry_new(s, page);
     if (!e) { mk_text_free(real); return -1; }
     e->pw = real->width; e->ph = real->height; e->cover = real->image_cover;
+    place_of(&e->at, real);
     page_print(s, page, &e->look);
     mk_text_free(real);
     e->r.map = map ? *map : same; e->r.lw = e->pw; e->r.lh = e->ph; e->r.st.engines |= k == MK_OCR_WIN ? MK_OCR_WINDOWS : MK_OCR_BUILTIN;
@@ -357,7 +396,7 @@ int mk_ocr_test_put(mk_session *s, int page, int k, const mk_ocr_map *map, const
 /* ================================================================ the batch */
 
 enum { J_NEW, J_QUEUED, J_RUNNING, J_READ, J_OVER };                         /* J_NEW: not looked at yet; J_READ: a worker is through with it; J_OVER: kept, given up or not in need of it */
-typedef struct { int page, state, generation, kept; size_t bytes; float pw, ph, cover; double ms_render; ocr_print look; mk_ocr_pic pic; mk_ocr_result r; mk_status st; char *why; } ocr_job;
+typedef struct { int page, state, generation, kept; size_t bytes; float pw, ph, cover; double ms_render; ocr_print look; ocr_place at; mk_ocr_pic pic; mk_ocr_result r; mk_status st; char *why; } ocr_job;
 
 struct mk_ocr_batch {
     CRITICAL_SECTION cs;                                                    /* guards state, r and st of the jobs while workers run */
@@ -484,6 +523,7 @@ static mk_status queue_page(mk_session *s, mk_ocr_batch *b, ocr_job *j, const mk
     free(px);
     if (rc < 0) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
     page_print(s, j->page, &j->look); j->generation = s->generation;
+    place_of(&j->at, t);
     j->pw = t->width; j->ph = t->height; j->cover = t->image_cover; j->ms_render = mk_os_now_ms() - t0;
     j->bytes = (size_t)w * (size_t)h * (j->pic.green ? 2 : 1);
     if (!more_readers(b)) { mk_ocr_pic_free(&j->pic); return mk_fail(s, MK_E_INTERNAL, "OCR_FAILED", "no thread could be started for recognition"); }
@@ -501,7 +541,7 @@ static void keep(mk_session *s, mk_ocr_batch *b, ocr_job *j)
     if (j->st != MK_OK) { give_up(b, j, j->r.code[0] ? j->r.code : "OCR_FAILED", j->r.why); mk_ocr_result_free(&j->r); return; }
     j->r.st.ms_render = j->ms_render; j->r.st.ms_total = j->ms_render + j->r.st.ms_ocr;
     if (!(e = entry_new(s, j->page))) { mk_ocr_result_free(&j->r); give_up(b, j, "INTERNAL", "out of memory"); return; }
-    e->pw = j->pw; e->ph = j->ph; e->cover = j->cover; e->r = j->r; e->look = j->look; e->generation = j->generation;          /* read as it was then: the next look at the entry compares */
+    e->pw = j->pw; e->ph = j->ph; e->cover = j->cover; e->r = j->r; e->look = j->look; e->at = j->at; e->generation = j->generation;          /* read as it was then: the next look at the entry compares */
     j->kept = 1;
     memset(&j->r, 0, sizeof j->r);
     b->info.read++; b->info.words += e->r.st.words; b->info.unsure += e->r.st.unsure; b->info.partial += e->r.st.partial != 0;

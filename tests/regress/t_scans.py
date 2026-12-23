@@ -26,18 +26,19 @@ ALL = ["letter", "table", "card", "form_tilted", "letter_turned", "table_fax"]
 # "name@ppi": the same picture on a page of another size. A telephone makes a page of one point for each pixel, and a card photographed from near is all large print.
 SIZES = ["letter@72", "letter@48", "letter@800", "card_close@200", "card_close@72", "card_close@12", "form_tilted@72", "noise"]
 NOISE = {"w": 1654, "h": 2339, "dpi": 200, "items": [], "filter": "FlateDecode", "colour": "DeviceGray", "bits": 8}      # nothing but dirt: it must not hold up the rest
+BAND = {"w": 60, "h": 32, "dpi": 200, "items": [], "filter": "FlateDecode", "colour": "DeviceGray", "bits": 8, "data": bytes([150]) * 1920}      # a coloured band: a picture that says nothing
 TEXT_NUMBER = "900101-1234568"                                      # made up, on the pages that have real text
 
 
 def scan(name):
-    name, _, ppi = name.partition("@")
-    if name == "noise":
-        return NOISE
+    name, _, ppi = name.lstrip("+").partition("@")
+    if name in ("noise", "band"):
+        return NOISE if name == "noise" else BAND
     return {**SCANS[name], **({"dpi": float(ppi)} if ppi else {})}
 
 
 def make_pdf(path: Path, pages):
-    """pages: names of scans, or lines of text ("=..." one page of Helvetica)."""
+    """pages: names of scans, lines of text ("=..." one page of Helvetica), or "+name": a typed page with the picture pasted into it, 85 mm wide."""
     objs = [b"", b"", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
     kids = []
 
@@ -57,9 +58,14 @@ def make_pdf(path: Path, pages):
         w, h = s["w"] * 72.0 / s["dpi"], s["h"] * 72.0 / s["dpi"]
         parms = b"/DecodeParms << /K -1 /Columns %d /Rows %d /BlackIs1 %s >>" % (s["w"], s["h"], b"true" if s["black1"] else b"false") if s["filter"] == "CCITTFaxDecode" else b""
         im = stream(b"/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /%s /BitsPerComponent %d /Filter /%s " % (s["w"], s["h"], s["colour"].encode(), s["bits"], s["filter"].encode()) + parms,
-                    (DATA / s["file"]).read_bytes() if "file" in s else zlib.compress(random.Random(5).randbytes(s["w"] * s["h"]), 1))
-        c = stream(b"", b"q %.3f 0 0 %.3f 0 0 cm /I Do Q" % (w, h))
-        kids.append(add(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Resources << /XObject << /I %d 0 R >> >> /Contents %d 0 R >>" % (w, h, im, c)))
+                    (DATA / s["file"]).read_bytes() if "file" in s else zlib.compress(s["data"]) if "data" in s else zlib.compress(random.Random(5).randbytes(s["w"] * s["h"]), 1))
+        c = b"q %.3f 0 0 %.3f 0 0 cm /I Do Q" % (w, h)
+        if p.startswith("+"):
+            c = b"q 241 0 0 %.3f 300 400 cm /I Do Q BT /F1 12 Tf 40 780 Td 16 TL " % (241 * h / w)
+            c += b"".join(b"(%s) Tj T* " % t.encode() for t in ["Resident %s end" % TEXT_NUMBER] + ["Line %d of an ordinary typed letter about nothing" % n for n in range(1, 9)]) + b"ET"
+            w, h = 595, 842
+        c = stream(b"", c)
+        kids.append(add(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Resources << /Font << /F1 3 0 R >> /XObject << /I %d 0 R >> >> /Contents %d 0 R >>" % (w, h, im, c)))
     objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
     objs[1] = b"<< /Type /Pages /Count %d /Kids [%s] >>" % (len(kids), b" ".join(b"%d 0 R" % k for k in kids))
     out, off = b"%PDF-1.7\n", []
@@ -246,6 +252,33 @@ def window_none(c):
     c.want(p["ocr"]["to_read"] == 0 and p["ocr"]["seen"] == 3 and p["hits"] == 3 and not codes(p), "%s, %d found, warnings %s" % (p["ocr"], p["hits"], codes(p)))
 
 
+def pasted(c):
+    """A typed letter with a copy of an identity card in it: a warning before it is read, and then the card is searched too. A picture without text raises no warning once it was read."""
+    w = lambda j: [(x["code"], x["page"]) for x in j.get("warnings", [])]
+    j = c.cli("pii-scan", "in.pdf", "--types", "name,rrn,phone")
+    c.want(w(j) == [("PICTURE_PAGE", 1), ("PICTURE_PAGE", 2)] and len(j.get("items", [])) == 2, "before: %s, %d found" % (w(j), len(j.get("items", []))))
+    j = c.cli("pii-scan", "in.pdf", "--types", "name,rrn,phone", "--ocr")
+    have = [(h["page"], flat(h.get("text"))) for h in j.get("items", [])]
+    c.want(w(j) == [("SCANNED_PAGE", 1)], "after: warnings %s" % w(j))
+    c.want(sorted(t for n, t in have if t == TEXT_NUMBER) == [TEXT_NUMBER] * 2 and all(x in have for x in c.truth("rrn") + c.truth("name")), "after: found %s" % have)
+    j = c.cli("redact", "in.pdf", "-o", "out.pdf", "--auto", "--ocr")
+    v = (j.get("save") or {}).get("verify") or {}
+    c.want(v.get("passed") and v.get("n_picture_pages") == 1, "the verifier: passed %s, %s pages with pictures" % (v.get("passed"), v.get("n_picture_pages")))
+    seen = c.readable("out.pdf")
+    c.want(all(t[-6:] not in seen.get(n, "") for n, t in c.truth("rrn")), "the number on the card is still readable")
+    c.want(all("Line8of" in flat(p.get("text")) and TEXT_NUMBER[-6:] not in flat(p.get("text")) for p in c.cli("text", "out.pdf").get("pages", [])), "the typed text was not redacted as it should")
+
+
+def window_pasted(c):
+    st = c.window(SCAN + "dump-state before\n" + READ + "dump-state read\n" + APPLY + "dump-state saved\n")
+    if c.bad:
+        return
+    b, r, d, card = st["before"]["panel"], st["read"]["panel"], st["saved"]["dialog"], c.pages[0] != "+band"
+    c.want(codes(b) == ["PICTURE_PAGE"] and b["hits"] == 2, "before: warnings %s, %d found" % (codes(b), b["hits"]))
+    c.want(codes(r) == (["SCANNED_PAGE_OCR"] if card else []) and r["hits"] >= 2 + 2 * card, "after: warnings %s, %d found" % (codes(r), r["hits"]))
+    c.want(d["passed"] is True and d["banner"] == ("pictures" if card else "pass"), "the result says %r, passed %r" % (d["banner"], d["passed"]))
+
+
 TEXT = "=Resident %s end" % TEXT_NUMBER
 # name: (case, pages)
 CASES = {
@@ -258,6 +291,9 @@ CASES = {
     "window_edit": (window_edit, ["letter", "card", "letter", "table_fax"]),
     "window_other": (window_other, ["letter", "table", "letter", "table_fax"]),
     "window_fix": (window_fix, ["letter", "form_tilted", "table"]),
+    "pasted": (pasted, ["+card_close", "+band"]),
+    "window_pasted": (window_pasted, ["+card_close", "+band"]),
+    "window_band": (window_pasted, ["+band", "+band"]),
     "window_none": (window_none, [TEXT, TEXT, TEXT]),
 }
 

@@ -1151,6 +1151,7 @@ static void t_pdf_pictures(mk_test *t)
         { "identity card", PIC(86, 54, 100, 70), "SCANNED_PAGE" },                                           /* 8 % */
         { "scan under a heading", HEAD PIC(240, 150, 30, 25), "PICTURE_PAGE" },
         { "full page with text", HEAD PIC(300, 200, 0, 0), "PICTURE_PAGE" },                                 /* the window said so already, the command line did not */
+        { "identity card in a typed letter", HEAD PIC(86, 54, 100, 70), "PICTURE_PAGE" },                    /* 1.1; nothing was said about it before */
         { "logo beside text", HEAD PIC(40, 20, 240, 170), NULL },
         { "small logo alone", PIC(20, 10, 20, 180), NULL },
         { "rules and boxes", "0 0 200 1 re f 0 20 200 1 re f 0 40 200 1 re f 10 60 m 200 60 l S 20 80 50 30 re S", NULL },

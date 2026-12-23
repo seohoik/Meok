@@ -1058,7 +1058,9 @@ static mk_status propagate_names(mk_session *s, const mk_pii_opts *o, mk_pii_run
         if ((ts = mk_text_page(s, pg, tflags, &t)) != MK_OK) { mk_name_ctx_free(nc2); free(pf); free(pt); proms_free(&pr); return ts; }
         from = pf[pg] < 0 ? 0 : pf[pg]; to = pf[pg] < 0 ? 0 : pt[pg];
         for (k = 0; k < MK_OCR_READS && !rc && t->scanned; k++) {                    /* WP-2.5: the same texts as the first pass */
-            mk_textpage *oc = mk_ocr_cached_text(s, pg, k, t);
+            int bad = 0;
+            mk_textpage *oc = mk_ocr_cached_text(s, pg, k, t, &bad);
+            if (bad) rc = -1;
             if (oc) { rc = promote_page(oc, &c2, L, &pr, from, to, base); mk_text_free(oc); }
         }
         if (!rc) rc = promote_page(t, &c2, L, &pr, from, to, base);
@@ -1175,7 +1177,7 @@ mk_status mk_pii_scan_ex(mk_session *s, const mk_pii_opts *o, mk_pii_run *run, m
                                                                                           * text that the scanner's own recognition left under the picture: either reading may have what the other misread */
             int b0 = L.n, b1, r, bad = 0;
             for (r = 0; r <= MK_OCR_READS && st == MK_OK && !bad; r++) {
-                mk_textpage *oc = r == MK_OCR_READS ? t : t->scanned ? mk_ocr_cached_text(s, pg, r, t) : NULL;
+                mk_textpage *oc = r == MK_OCR_READS ? t : t->scanned ? mk_ocr_cached_text(s, pg, r, t, &bad) : NULL;
                 if (!oc) continue;
                 b1 = L.n;
                 bad = page_items(oc, &cfg, p0, &L) < 0;

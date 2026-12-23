@@ -463,7 +463,7 @@ static mk_session *one_scan(mk_test *t, const char *const *lines, int n, int qua
 
 static int in_reading(mk_session *s, int page, int k, const char *what)
 {
-    mk_textpage *p = mk_ocr_cached_text(s, page, k, NULL);
+    mk_textpage *p = mk_ocr_cached_text(s, page, k, NULL, NULL);
     int n = p ? has(p, what) : 0;
     mk_text_free(p);
     return n;
@@ -634,6 +634,40 @@ static void test_two_readings(mk_test *t)
     mk_close(s);
 }
 
+/* two readings cut one number differently: the mark of the one (Windows' here) covers what sticks out in the other (up to 0.6 of the height), and the copy passes; a character further out is not this mark's */
+static void test_cut_apart(mk_test *t)
+{
+    static const float cuts[13] = { 27, 34, 41, 48, 55, 62, 69, 76, 83, 90, 97, 104, 111 };
+    unsigned char lvl[13];
+    int run;
+    memset(lvl, 2, sizeof lvl);
+    for (run = 0; run < 2; run++) {
+        mk_session *s = open_scan(t, NULL);
+        mk_ocr_word a, b;
+        mk_redact_opts o;
+        mk_verify_plan *pl = NULL;
+        mk_quad q = { 20, 30, 118, 30, 20, 42, 118, 42 };
+        mk_mark m;
+        float right = 0;
+        int i;
+        if (!s) return;
+        a = WC("901231-1234567", 20, 30, 118, 42, 0, cuts, lvl);
+        b = WC("901231-1234567", 20, 30, run == 0 ? 121.0f : 130.0f, 42, 0, cuts, lvl);
+        MK_CHECK_INT(t, mk_ocr_test_put(s, 0, 0, NULL, &b, 1), 0);
+        MK_CHECK_INT(t, mk_ocr_test_put(s, 0, MK_OCR_WIN, NULL, &a, 1), 0);
+        memset(&o, 0, sizeof o); memset(&m, 0, sizeof m);
+        o.plan_out = &pl;
+        m.page = 0; m.quads = &q; m.n_quads = 1; m.source_hit = 1; m.expect_gone = "9012311234567";
+        MK_CHECK_INT(t, mk_redact_apply_ex(s, &m, 1, &o, NULL, NULL), MK_OK);
+        MK_CHECK(t, pl != NULL && pl->n_area == 1);
+        for (i = 0; pl && pl->n_area == 1 && i < pl->area[0].n; i++) right = fmaxf(right, pl->area[0].q[i].urx);
+        MK_CHECK(t, run == 0 ? right > 120.5f && right < 122.0f : right < 119.0f);
+        mk_verify_plan_free(pl);
+        free(a.cb); free(a.bsure); free(b.cb); free(b.bsure);
+        mk_close(s);
+    }
+}
+
 const mk_test_case mk_tests_ocr[] = {
     { "ocr.words", test_words },
     { "ocr.scan_and_stale", test_scan_and_stale },
@@ -648,5 +682,6 @@ const mk_test_case mk_tests_ocr[] = {
     { "ocr.read_red", test_read_red },
     { "ocr.batch", test_batch },
     { "ocr.two_readings", test_two_readings },
+    { "ocr.cut_apart", test_cut_apart },
     { NULL, NULL },
 };

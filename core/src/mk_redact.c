@@ -237,6 +237,9 @@ typedef struct {
     struct { int page; float b[4]; } *seg;        /* WP-2.5 rework: ink boxes of the picture characters under the marks that come from hits (for V1) */
     int nseg, segcap;
     int invisible_words;                          /* WP-2.5: words of an invisible text layer taken whole because a mark touched them in part */
+    struct { int page, w, h, quality; fz_quad at; } *lossy;   /* 1.1: the JPEG and JPEG 2000 pictures under the marks as they were, for blacken_images */
+    int nlossy, lossycap;
+    unsigned char *no_text; int n_no_text;       /* 1.1: by page, before the marks go on: mk_ocr_no_text */
     int ocr_used;                                 /* WP-2.5: some page of this document was read by the OCR module before the marks went on (the index is stale afterwards): V10 runs */
 } rd_state;
 
@@ -252,7 +255,28 @@ static void free_state(rd_state *st)
     free(st->raster.v);
     free(st->form_pages.v);
     for (i = 0; i < st->nsh; i++) { free(st->sh[i].blanked.v); free(st->sh[i].other.v); }
-    free(st->sh);
+    free(st->sh); free(st->no_text); free(st->lossy);
+}
+
+/* 1.1: the readings of a page cut a word between two characters each in its own way, a point apart or so, and the mark has the cut of one of them. A character that sticks out of the mark by up
+ * to 0.6 of its height is covered as well: its box becomes one more quad. One that sticks out further is not this mark's, and the verifier says so (V1). -1 when out of memory. */
+static int cover_ink(rd_mark *d, const float *bx, int nb)
+{
+    int b, k, n = d->nq;
+    for (b = 0; b < nb; b++) {
+        const float *g = &bx[4 * b];
+        float most = 0.6f * (g[3] - g[1]), out = 1e9f;
+        mk_quad *nq;
+        for (k = 0; k < n; k++) {
+            fz_rect a = aabb(&d->q[k]);
+            out = fminf(out, fmaxf(fmaxf(a.x0 - g[0], g[2] - a.x1), fmaxf(a.y0 - g[1], g[3] - a.y1)));
+        }
+        if (out <= 0.3f || out > most) continue;
+        if (!(nq = (mk_quad *)realloc(d->q, (size_t)(d->nq + 1) * sizeof *nq))) return -1;
+        d->q = nq;
+        nq[d->nq++] = (mk_quad){ g[0], g[1], g[2], g[1], g[0], g[3], g[2], g[3] };
+    }
+    return 0;
 }
 
 /* warn: an open JSON array that receives the page warnings (TEXT_UNRELIABLE, SCANNED_PAGE, PICTURE_PAGE). Returns MK_OK or the failure of reading a page. */
@@ -317,7 +341,7 @@ static mk_status prepare(mk_session *s, const mk_mark *marks, int n, rd_state *s
         if (ms == MK_OK && !d->manual && !d->raster && d->nq > 0) {                                  /* WP-2.5 rework: the ink slices of the picture characters that this mark names, for V1 */
             float *bx = NULL;
             int nb = mk_ocr_char_boxes(s, d->page, d->q, d->nq, d->expect, &bx), b;
-            if (nb < 0) ms = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
+            if (nb < 0 || cover_ink(d, bx, nb) < 0) ms = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
             for (b = 0; b < nb && ms == MK_OK; b++) {
                 if (st->nseg == st->segcap) {
                     void *ns = realloc(st->seg, (size_t)(st->segcap ? st->segcap * 2 : 64) * sizeof *st->seg);
@@ -537,6 +561,127 @@ static void redact_page(fz_context *ctx, mk_session *s, rd_state *st, int pageno
  * want black in the picture ("burn black pixels"), so after the passes every image that still sits under a mark is made black in the same
  * region, with MuPDF's own arithmetic (so the two regions are identical) and written back as a new image object in this page's private
  * resources. Images with a mask, and colour spaces other than gray, RGB and CMYK, stay as MuPDF left them (counted in left_white). */
+/* 1.1: MuPDF writes a picture whose pixels it blanked without loss, and a colour scan of a page then takes 5 to 40 MB where its JPEG took one. A picture that was a JPEG is written as one again, on
+ * the same grid of blocks and at the quality it had (70 at least), so that the rest of it changes as little as the format allows. Its pixels under the marks are black before they are encoded. */
+
+/* The quality (libjpeg's 1 to 100) whose table for the brightness is as fine as the one in the file; 0 when there is none. */
+static int jpeg_quality(const unsigned char *b, size_t n)
+{
+    static const unsigned char std[64] = { 16, 11, 12, 14, 12, 10, 16, 14, 13, 14, 18, 17, 16, 19, 24, 40, 26, 24, 22, 22, 24, 49, 35, 37, 29, 40, 58, 51, 61, 60, 57, 51,
+                                           56, 55, 64, 72, 92, 78, 64, 68, 87, 69, 55, 56, 80, 109, 81, 87, 95, 98, 103, 104, 103, 62, 77, 113, 121, 112, 100, 120, 92, 101, 103, 99 };
+    size_t i = 2;
+    if (n < 4 || b[0] != 0xFF || b[1] != 0xD8) return 0;
+    while (i + 4 <= n) {
+        size_t len, k, e;
+        if (b[i] != 0xFF) return 0;
+        if (b[i + 1] == 0xFF) { i++; continue; }
+        if (b[i + 1] == 0xDA) return 0;                                          /* the scan begins */
+        len = ((size_t)b[i + 2] << 8) | b[i + 3]; e = i + 2 + len;
+        if (len < 2 || e > n) return 0;
+        for (k = i + 4; b[i + 1] == 0xDB && k < e; ) {
+            int wide = b[k] >> 4, id = b[k] & 15, j, q;
+            long sum = 0;
+            size_t size = wide ? 128 : 64;
+            if (k + 1 + size > e) return 0;
+            if (id == 0) {
+                for (j = 0; j < 64; j++) sum += wide ? ((long)b[k + 1 + 2 * j] << 8) | b[k + 2 + 2 * j] : b[k + 1 + j];
+                for (q = 1; q < 100; q++) {
+                    long scale = q < 50 ? 5000 / q : 200 - 2 * q, have = 0;
+                    for (j = 0; j < 64; j++) { long x = (std[j] * scale + 50) / 100; have += x < 1 ? 1 : x > 32767 ? 32767 : x; }
+                    if (have <= sum) return q;
+                }
+                return 100;
+            }
+            k += 1 + size;
+        }
+        i = e;
+    }
+    return 0;
+}
+
+/* Notes what the picture of object `xref` at `at` on page `pageno` is when it is a JPEG or a JPEG 2000 picture. */
+static void note_lossy(fz_context *ctx, mk_session *s, rd_state *st, int pageno, int xref, fz_quad at)
+{
+    pdf_obj *o = NULL;
+    fz_image *img = NULL;
+    fz_var(o); fz_var(img);
+    fz_try(ctx) {
+        fz_compressed_buffer *cb;
+        int q = 0;
+        o = pdf_new_indirect(ctx, s->pdf, xref, 0);
+        img = pdf_load_image(ctx, s->pdf, o);
+        cb = fz_compressed_image_buffer(ctx, img);
+        if (cb && cb->params.type == FZ_IMAGE_JPX) q = 90;
+        else if (cb && cb->params.type == FZ_IMAGE_JPEG && cb->buffer) { unsigned char *d; size_t n = fz_buffer_storage(ctx, cb->buffer, &d); q = jpeg_quality(d, n); if (q == 0) q = 90; }
+        if (q == 0) break;
+        if (st->nlossy == st->lossycap) {
+            int nc = st->lossycap ? st->lossycap * 2 : 32;
+            void *nl = realloc(st->lossy, (size_t)nc * sizeof *st->lossy);
+            if (!nl) fz_throw(ctx, FZ_ERROR_SYSTEM, "out of memory");
+            st->lossy = nl; st->lossycap = nc;
+        }
+        st->lossy[st->nlossy].page = pageno; st->lossy[st->nlossy].w = img->w; st->lossy[st->nlossy].h = img->h;
+        st->lossy[st->nlossy].quality = q < 70 ? 70 : q > 95 ? 95 : q; st->lossy[st->nlossy].at = at;
+        st->nlossy++;
+    }
+    fz_always(ctx) { fz_drop_image(ctx, img); pdf_drop_obj(ctx, o); }
+    fz_catch(ctx) { if (fz_caught(ctx) == FZ_ERROR_SYSTEM) fz_rethrow(ctx); fz_report_error(ctx); }      /* a picture that cannot be read is not our business here */
+}
+
+static int lossy_at(const rd_state *st, int pageno, int w, int h, const fz_quad *q)
+{
+    const float *a = &q->ul.x;
+    int i, k;
+    for (i = 0; i < st->nlossy; i++) {
+        const float *b = &st->lossy[i].at.ul.x;
+        if (st->lossy[i].page != pageno || st->lossy[i].w != w || st->lossy[i].h != h) continue;
+        for (k = 0; k < 8 && fabsf(a[k] - b[k]) < 0.5f; k++) { }
+        if (k == 8) return st->lossy[i].quality;
+    }
+    return 0;
+}
+
+/* `pix` as a JPEG picture, NULL when it cannot be one or when the black of the rectangles `r` does not come out black enough at any quality (the verifier takes 40 as black in 99 % of the pixels). */
+static fz_image *as_jpeg(fz_context *ctx, fz_pixmap *pix, const fz_irect *r, int nr, int quality)
+{
+    int tries[4], t, nc = pix->n - pix->alpha;
+    fz_image *out = NULL;
+    if (pix->alpha || pix->s || !pix->colorspace || (nc != 1 && nc != 3) || pix->w > 65000 || pix->h > 65000) return NULL;
+    tries[0] = quality; tries[1] = 85; tries[2] = 92; tries[3] = 97;
+    for (t = 0; t < 4 && !out; t++) {
+        fz_compressed_buffer *cb = NULL;
+        fz_output *o = NULL;
+        fz_pixmap *back = NULL;
+        fz_image *img = NULL;
+        if (t > 0 && tries[t] <= quality) continue;
+        fz_var(cb); fz_var(o); fz_var(back); fz_var(img);
+        fz_try(ctx) {
+            fz_compressed_buffer *mine;
+            long total = 0, bad = 0;
+            int i, x, y, k;
+            cb = fz_new_compressed_buffer(ctx);
+            cb->buffer = fz_new_buffer(ctx, 1u << 16);
+            cb->params.type = FZ_IMAGE_JPEG;
+            cb->params.u.jpeg.color_transform = -1; cb->params.u.jpeg.invert_cmyk = 0;
+            o = fz_new_output_with_buffer(ctx, cb->buffer);
+            fz_write_pixmap_as_jpeg(ctx, o, pix, tries[t], 0);
+            fz_close_output(ctx, o);
+            mine = cb; cb = NULL;                                                /* the image owns it, also when the call fails */
+            img = fz_new_image_from_compressed_buffer(ctx, pix->w, pix->h, 8, pix->colorspace, pix->xres, pix->yres, 0, 0, NULL, NULL, mine, NULL);
+            back = fz_get_pixmap_from_image(ctx, img, NULL, NULL, NULL, NULL);
+            if (back->w != pix->w || back->h != pix->h || back->n != pix->n) break;
+            for (i = 0; i < nr; i++) for (y = r[i].y0; y < r[i].y1; y++) {
+                const unsigned char *px = back->samples + (size_t)y * (size_t)back->stride + (size_t)r[i].x0 * (size_t)back->n;
+                for (x = r[i].x0; x < r[i].x1; x++, px += back->n) { total++; for (k = 0; k < nc; k++) if (px[k] > 36) { bad++; break; } }
+            }
+            if (bad * 400 <= total) { out = img; img = NULL; }
+        }
+        fz_always(ctx) { fz_drop_output(ctx, o); fz_drop_pixmap(ctx, back); fz_drop_image(ctx, img); fz_drop_compressed_buffer(ctx, cb); }
+        fz_catch(ctx) { if (fz_caught(ctx) == FZ_ERROR_SYSTEM || fz_caught(ctx) == FZ_ERROR_ABORT) fz_rethrow(ctx); fz_report_error(ctx); return NULL; }
+    }
+    return out;
+}
+
 static void blacken_images(fz_context *ctx, mk_session *s, rd_state *st, int pageno, int first, int last)
 {
     rd_scan *sc = rd_scan_new(ctx, s->pdf, 0, 1);
@@ -551,16 +696,19 @@ static void blacken_images(fz_context *ctx, mk_session *s, rd_state *st, int pag
             fz_image *img = NULL;
             fz_pixmap *pix = NULL, *orig = NULL;
             pdf_obj *obj;
-            int any = 0, skipped = 0;
+            fz_irect *done = NULL;
+            int any = 0, skipped = 0, ndone = 0, nmax = 0;
             if (!pl->xo || pl->xref == 0) continue;
             obj = pdf_dict_gets(ctx, pl->xo, pl->name);
-            fz_var(img); fz_var(pix); fz_var(orig);
+            fz_var(img); fz_var(pix); fz_var(orig); fz_var(done);
+            for (i = first; i < last; i++) nmax += st->m[i].nq;
             fz_try(ctx) {
                 fz_matrix inv;
                 int w, h;
                 img = pdf_load_image(ctx, s->pdf, obj);
                 if (img->mask || img->imagemask) { skipped = 1; break; }
                 orig = fz_get_pixmap_from_image(ctx, img, NULL, NULL, NULL, NULL);
+                done = (fz_irect *)fz_malloc(ctx, (size_t)(nmax > 0 ? nmax : 1) * sizeof *done);
                 w = orig->w; h = orig->h;
                 inv = fz_post_scale(fz_invert_matrix(pl->ctm), (float)w, (float)h);
                 for (i = first; i < last; i++) for (j = 0; j < st->m[i].nq; j++) {
@@ -584,10 +732,13 @@ static void blacken_images(fz_context *ctx, mk_session *s, rd_state *st, int pag
                         if (pix->alpha) px[n] = 255;
                         any = 1;
                     }
+                    done[ndone].x0 = r.x0; done[ndone].x1 = r.x1; done[ndone].y0 = r.y1; done[ndone].y1 = r.y0; ndone++;
                 }
                 if (skipped) break;
                 if (any) {
-                    fz_image *ni = fz_new_image_from_pixmap(ctx, pix, NULL);
+                    int quality = lossy_at(st, pageno, w, h, &pl->q);
+                    fz_image *ni = quality > 0 ? as_jpeg(ctx, pix, done, ndone, quality) : NULL;
+                    if (!ni) ni = fz_new_image_from_pixmap(ctx, pix, NULL);
                     pdf_obj *no = NULL;
                     fz_var(no);
                     fz_try(ctx) { no = pdf_add_image(ctx, s->pdf, ni); pdf_dict_puts(ctx, pl->xo, pl->name, no); st->blackened++; }
@@ -595,7 +746,7 @@ static void blacken_images(fz_context *ctx, mk_session *s, rd_state *st, int pag
                     fz_catch(ctx) fz_rethrow(ctx);
                 }
             }
-            fz_always(ctx) { fz_drop_pixmap(ctx, pix); fz_drop_pixmap(ctx, orig); fz_drop_image(ctx, img); }
+            fz_always(ctx) { fz_drop_pixmap(ctx, pix); fz_drop_pixmap(ctx, orig); fz_drop_image(ctx, img); fz_free(ctx, done); }
             fz_catch(ctx) fz_rethrow(ctx);
             if (skipped) st->left_white++;
         }
@@ -864,6 +1015,7 @@ static void rd_op(fz_context *ctx, mk_session *s, void *arg)
                 if (before->ip[k].xref == 0) continue;
                 for (m = first; m < last && !hit; m++) for (j = 0; j < st->m[m].nq; j++) if (overlap(pr, aabb(&st->m[m].q[j]), 0.0f)) { hit = 1; break; }
                 if (!hit) continue;
+                note_lossy(ctx, s, st, pageno, before->ip[k].xref, before->ip[k].q);
                 for (j = 0; j < st->nsh; j++) if (st->sh[j].xref == before->ip[k].xref) sidx = j;
                 if (sidx < 0) {
                     rd_shared *ns = (rd_shared *)realloc(st->sh, (size_t)(st->nsh + 1) * sizeof *ns);
@@ -1078,6 +1230,12 @@ static mk_status build_plan(mk_session *s, const rd_state *st, const mk_sanitize
     if (mk_vp_from_sanitize(pl, san) != 0) goto oom;
     mk_verify_plan_options(pl, mk_page_count(s), 1);
     if (st->ocr_used) mk_verify_plan_set_ocr(pl, 1);
+    if (st->no_text && pl->n_no_text != st->n_no_text) {
+        free(pl->no_text); pl->n_no_text = 0;
+        if (!(pl->no_text = (unsigned char *)calloc((size_t)st->n_no_text, 1))) goto oom;
+        pl->n_no_text = st->n_no_text;
+    }
+    for (i = 0; i < st->n_no_text && st->no_text; i++) pl->no_text[i] |= st->no_text[i];
     *out = pl;
     return MK_OK;
 oom:
@@ -1100,6 +1258,11 @@ mk_status mk_redact_apply_ex(mk_session *s, const mk_mark *marks, int n, const m
     if (o && o->san && !(st.san = mk_san_new(o->san))) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
     st.failed0 = s->diag.fonts.cjk_failed;
     st.ocr_used = mk_ocr_used(s);                                /* 1.1: also when a later change made what was read stale: the marks came from it */
+    if (st.ocr_used && (st.no_text = (unsigned char *)calloc((size_t)mk_page_count(s) + 1, 1)) != NULL) {
+        int pg;
+        st.n_no_text = mk_page_count(s);
+        for (pg = 0; pg < st.n_no_text; pg++) st.no_text[pg] = mk_ocr_no_text(s, pg) != 0;
+    }
     mk_json_init(&warn);
     mk_json_begin_array(&warn);
     ms = prepare(s, marks, n, &st, &warn);

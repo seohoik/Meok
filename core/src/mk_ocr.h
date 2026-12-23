@@ -44,8 +44,12 @@ int  mk_ocr_char_boxes(mk_session *s, int page, const mk_quad *q, int nq, const 
 mk_textpage *mk_text_from_ocr(const mk_ocr_word *w, int n, int page, const mk_ocr_map *map, float lw, float lh, float pw, float ph, float image_cover);
 
 /* mk_ocr.c: the index of reading k (0 to MK_OCR_READS - 1) of a page, if the page was read and still shows what it showed then (mk_ocr.c, page_print), and that reading has words: a new
- * mk_textpage the caller frees with mk_text_free(), or NULL. `real` is the page's own index (its image_cover and size are kept). */
-mk_textpage *mk_ocr_cached_text(mk_session *s, int page, int k, const mk_textpage *real);
+ * mk_textpage the caller frees with mk_text_free(), or NULL. `real` is the page's own index (its image_cover and size are kept). *bad (may be NULL) becomes 1 when
+ * memory ran out: NULL then does not mean that nothing was read. */
+mk_textpage *mk_ocr_cached_text(mk_session *s, int page, int k, const mk_textpage *real, int *bad);
+/* 1.1: a typed page with pictures on it (mk_textpage.picture, less than half of the page), read to the end, and no words in the pictures. The search of such a page takes from the readings only
+ * the words that lie in its pictures: the rest is text that the page's own index has without a misreading. */
+int  mk_ocr_no_text(mk_session *s, int page);
 /* 1 when some page was read since the document was opened (or since mk_ocr_forget), also when it has changed since: marks may come from it, so the verifier reads the pictures too (V10). */
 int  mk_ocr_used(mk_session *s);
 /* Frees the session's cache (mk_close). */

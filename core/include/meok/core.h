@@ -445,7 +445,7 @@ typedef struct mk_pii_run {
     int     no_name_propagate;               /* in (decision 0008): 1 switches the promotion of confirmed names off (the setting NamePropagate = 0); 0 = on, the default */
     int     propagated_names;                /* out (decision 0008): how many distinct confirmed names were looked for everywhere */
     double  ms_propagate;                    /* out (decision 0008): the time of that second pass over the pages and the non-page locations */
-    int    *picture;    int n_picture;       /* out (WP-2.7, C50): 0-based pages that are mostly picture (image cover 85 % or more) with 20 or more real characters: not scans, but the picture's own text is not in the index (free with mk_pii_run_free) */
+    int    *picture;    int n_picture;       /* out (WP-2.7, C50): 0-based pages with 20 or more real characters and a picture on them (5 % of the page or more; it took 85 % before 1.0.1 and half before 1.1): not scans, but the picture's own text is not in the index (free with mk_pii_run_free) */
 } mk_pii_run;
 
 void        mk_pii_opts_init(mk_pii_opts *o);
@@ -822,7 +822,7 @@ enum { MK_SEL_COPY = 0x100 };
  *                  Failure is MK_E_UNSUPPORTED (OCR_UNAVAILABLE, OCR_NO_LANGUAGE: only when o->engines asks for Windows' reader alone) or MK_E_INTERNAL (OCR_FAILED) and leaves no entry.
  * mk_ocr_batch     many pages at a time. Pages are rendered and results are kept on the doc thread, in mk_ocr_batch_step; between the steps the thread is free for other work. The reading itself
  *                  runs on threads of the batch, below normal priority. `wake` (may be NULL) is called on one of them whenever a page is finished or given up: it must only pass the word on.
- *                  pages NULL: the whole document. Every page of the list is looked at, and those that are scans or mostly picture and are not cached are read; o->force: every page is read again.
+ *                  pages NULL: the whole document. Every page of the list is looked at, and those that are scans or have a picture on them and are not cached are read; o->force: every page is read again.
  *                    step     keeps what has been read and renders at most one page. MK_OCR_MORE: call again when convenient, there is room for another page; MK_OCR_WAIT: nothing to do until
  *                             the next wake; MK_OCR_DONE: all pages are through, or the batch was stopped (info->stopped) or a page that was
  *                             read has changed since, or pages came or went (info->changed).

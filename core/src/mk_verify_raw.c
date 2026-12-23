@@ -97,8 +97,16 @@ typedef struct {
     size_t eof_pos[64]; int n_eof;                              /* %%EOF offsets, for "earlier revision" */
     struct { int target, object, rev; } seen[600]; int nseen;
     unsigned char *kept_used;
+    size_t pix_end;                                             /* 1.1: the stream being scanned is a picture that a page paints, and its first `pix_end` decoded bytes are its pixels (0 = it is not) */
+    int pixels;                                                 /* the bytes being scanned are such pixels: only long matches count (PIX_DIGITS, PIX_BYTES) */
     int in_obj;                                                 /* WP-4.F: the object, inside an object stream, whose bytes are being scanned (0 = the bytes belong to the container or to no stream) */
 } rawc;
+
+/* 1.1: the grey of dark ink is 48 to 57 in many pixels, which are the codes of the digits, and a colour scan of a page is 26 MB of them: the six digits of a resident number turned up in one by
+ * chance, and the save was refused. In the pixels of a picture that a page paints a match has to be this long to be anything but chance. What such a stream holds after its last pixel, one that
+ * is shorter than its pixels, and a stream that says it is a picture but that no page paints, are read like any other. */
+#define PIX_DIGITS 10
+#define PIX_BYTES 8
 
 static int add_form(rawc *c, const unsigned char *d, int len, int target, const char *form)
 {
@@ -242,7 +250,7 @@ static void match_digits(rawc *c, const char *cd, const unsigned char *sepb, int
         if (cd[p] < '0' || cd[p] > '9' || cd[p + 1] < '0' || cd[p + 1] > '9' || cd[p + 2] < '0' || cd[p + 2] > '9' || cd[p + 3] < '0' || cd[p + 3] > '9') continue;
         h = (cd[p] - '0') * 1000 + (cd[p + 1] - '0') * 100 + (cd[p + 2] - '0') * 10 + (cd[p + 3] - '0');
         for (a = c->dfirst[h]; a >= 0; a = c->dnext[a])
-            if (p + c->dlen[a] <= len && memcmp(cd + p, c->digs[a], (size_t)c->dlen[a]) == 0 && digit_ok(cd, sepb, len, p, c->dlen[a])) hit_obj(c, img, imgn, at, explicit_obj, c->dtarget[a], inflated, "digits");
+            if ((!c->pixels || c->dlen[a] >= PIX_DIGITS) && p + c->dlen[a] <= len && memcmp(cd + p, c->digs[a], (size_t)c->dlen[a]) == 0 && digit_ok(cd, sepb, len, p, c->dlen[a])) hit_obj(c, img, imgn, at, explicit_obj, c->dtarget[a], inflated, "digits");
     }
 }
 
@@ -437,7 +445,7 @@ static void scan_forms_ex(rawc *c, const unsigned char *b, size_t n, const unsig
         if (!(c->pair[pre >> 5] & (1u << (pre & 31)))) continue;
         for (k = c->slot[slot_of(c, b + i)]; k >= 0; k = c->next[k]) {
             const rform *f = &c->f[k];
-            if (i + (size_t)f->len <= n && memcmp(b + i, f->d, (size_t)f->len) == 0) hit_obj(c, img, imgn, inflated ? off : off + i, explicit_obj, f->target, inflated, f->form);
+            if ((!c->pixels || f->len >= PIX_BYTES) && i + (size_t)f->len <= n && memcmp(b + i, f->d, (size_t)f->len) == 0) hit_obj(c, img, imgn, inflated ? off : off + i, explicit_obj, f->target, inflated, f->form);
         }
     }
 }
@@ -468,6 +476,15 @@ static void scan_buf_ex(rawc *c, const unsigned char *b, size_t n, const unsigne
     scan_forms_ex(c, b, n, img, imgn, off, inflated, explicit_obj);
     if (plain) scan_digit_plain(c, b, n, img, imgn, off, inflated, explicit_obj);
     scan_pdf_tokens(c, b, n, img, imgn, off, inflated, explicit_obj, digits_ok || plain);
+}
+
+/* The same for `n` bytes that start at byte `at` of a decoded stream: the pixels of a picture (c->pix_end) and what follows them are told apart. */
+static void scan_part(rawc *c, const unsigned char *b, size_t n, size_t at, const unsigned char *img, size_t imgn, size_t off, int explicit_obj, int plain)
+{
+    size_t k = c->pix_end > at ? c->pix_end - at : 0;
+    if (k > n) k = n;
+    if (k > 0) { c->pixels = 1; scan_buf_ex(c, b, k, img, imgn, off, 1, explicit_obj, text_like(b, k), plain); c->pixels = 0; }
+    if (k < n) scan_buf_ex(c, b + k, n - k, img, imgn, off, 1, explicit_obj, text_like(b + k, n - k), plain);
 }
 
 static void scan_buf(rawc *c, const unsigned char *b, size_t n, const unsigned char *img, size_t imgn, size_t off, int inflated, int digits_ok, int plain)
@@ -580,7 +597,7 @@ static void scan_rest(rawc *c, fz_context *ctx, fz_stream *s, const unsigned cha
         }
         fz_catch(ctx) eof = 1;                                           /* what was decoded before the error is still searched */
         total += got;
-        if (got > 0) scan_buf_ex(c, buf, have + got, img, imgn, off, 1, explicit_obj, text_like(buf, have + got), plain);
+        if (got > 0) scan_part(c, buf, have + got, total - got - have, img, imgn, off, explicit_obj, plain);
         if (eof) break;
         if (total >= SCAN_LIMIT) { vk_cannot(c->v, V8, "a stream is more than 2 GiB once decoded and was not read to its end"); break; }
         memmove(buf, buf + have + got - SCAN_OVERLAP, SCAN_OVERLAP);
@@ -669,7 +686,7 @@ void vk_raw(vctx *v)
         de = e ? (size_t)(e - img) : n;
         scan_buf(c, img + last, (size_t)(s - img) + 6 - last, img, n, last, 0, 1, 0);
         {
-            int plain = c->ndig > 0 ? vk_object_plain(v, obj_at(img, n, (size_t)(s - img))) : 0;     /* only the digit scans read it: with no digit target the role map of the document is not built for V8's sake (V8 on scenario B: 85 ms before, 76 to 80 after, within the noise) */
+            int num = obj_at(img, n, (size_t)(s - img)), plain = c->ndig > 0 ? vk_object_plain(v, num) : 0;     /* only the digit scans read it: with no digit target the role map of the document is not built for V8's sake (V8 on scenario B: 85 ms before, 76 to 80 after, within the noise) */
             const unsigned char *d = img + ds;
             size_t dn = de - ds;
             long os_n = 0, os_first = 0;
@@ -679,9 +696,10 @@ void vk_raw(vctx *v)
                 fz_stream *rest = NULL;
                 unsigned char *u = inflate_span(ctx, d, dn, &un, &rest);
                 if (u) {
-                    if (!is_os || !scan_objstm_parts(c, u, un, img, n, ds, 1, 0, text_like(u, un), os_n, os_first)) scan_buf(c, u, un, img, n, ds, 1, text_like(u, un), plain);
+                    if (!is_os || !scan_objstm_parts(c, u, un, img, n, ds, 1, 0, text_like(u, un), os_n, os_first)) { c->pix_end = vk_object_pixels(v, num, 1); if (!rest && un < c->pix_end) c->pix_end = 0; scan_part(c, u, un, 0, img, n, ds, 0, plain); }
                     if (rest) scan_rest(c, ctx, rest, u, un, img, n, ds, 0, plain, un);          /* WP-4.G (RR-2): a stream longer than SCAN_WHOLE is read to its end */
                     fz_free(ctx, u);
+                    c->pix_end = 0;
                 }
                 fz_drop_stream(ctx, rest);
             } else {
@@ -742,7 +760,7 @@ void vk_raw(vctx *v)
                     long os_n = 0, os_first = 0;
                     pdf_obj *ty2 = pdf_dict_get(sctx, o, PDF_NAME(Type));
                     if (ty2 && pdf_name_eq(sctx, ty2, PDF_NAME(ObjStm))) { os_n = pdf_dict_get_int(sctx, o, PDF_NAME(N)); os_first = pdf_dict_get_int(sctx, o, PDF_NAME(First)); }
-                    if (os_n <= 0 || !scan_objstm_parts(c, u, ulen, img, n, 0, 1, num, text_like(u, ulen), os_n, os_first)) scan_buf_ex(c, u, ulen, img, n, 0, 1, num, text_like(u, ulen), plain);
+                    if (os_n <= 0 || !scan_objstm_parts(c, u, ulen, img, n, 0, 1, num, text_like(u, ulen), os_n, os_first)) { c->pix_end = is_img ? vk_object_pixels(v, num, 0) : 0; scan_part(c, u, ulen, 0, img, n, 0, num, plain); }
                     scan_rest(c, sctx, stm, u, ulen, img, n, 0, num, plain, ulen);
                     ulen = 0;
                 }
@@ -758,8 +776,9 @@ void vk_raw(vctx *v)
                     pdf_drop_obj(sctx, od);
                 }
                 fz_catch(sctx) { os_n = 0; os_first = 0; }
-                if (os_n <= 0 || !scan_objstm_parts(c, u, ulen, img, n, 0, 1, num, text_like(u, ulen), os_n, os_first)) scan_buf_ex(c, u, ulen, img, n, 0, 1, num, text_like(u, ulen), plain);
+                if (os_n <= 0 || !scan_objstm_parts(c, u, ulen, img, n, 0, 1, num, text_like(u, ulen), os_n, os_first)) { c->pix_end = is_img ? vk_object_pixels(v, num, 0) : 0; if (ulen < c->pix_end) c->pix_end = 0; scan_part(c, u, ulen, 0, img, n, 0, num, plain); }
             }
+            c->pix_end = 0;
             fz_free(sctx, u);
         }
     }

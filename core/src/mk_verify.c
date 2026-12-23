@@ -67,7 +67,7 @@ void mk_verify_plan_free(mk_verify_plan *p)
     for (i = 0; i < p->n_expect; i++) { free(p->expect[i]); free(p->etype[i]); }
     for (i = 0; i < p->n_kept; i++) { free(p->kept[i].q); free(p->kept[i].where); free(p->kept[i].text); }
     for (i = 0; i < p->n_shared; i++) { free(p->shared[i].blanked); free(p->shared[i].other); }
-    free(p->area); free(p->expect); free(p->etype); free(p->eglobal); free(p->kept); free(p->shared); free(p->seg);
+    free(p->area); free(p->expect); free(p->etype); free(p->eglobal); free(p->kept); free(p->shared); free(p->seg); free(p->no_text);
     free(p);
 }
 
@@ -730,7 +730,7 @@ static void v10_run(vctx *v, mk_session *s, int np)
         for (k = 0; k < MK_OCR_READS; k++) {
             mk_textpage *t;
             if (mk_ocr_words(s, pg, k, NULL, NULL) == 0) continue;
-            if (!(t = mk_ocr_cached_text(s, pg, k, NULL))) { free(pages); vk_cannot(v, V10, "out of memory while reading a page by OCR"); return; }
+            if (!(t = mk_ocr_cached_text(s, pg, k, NULL, NULL))) { free(pages); vk_cannot(v, V10, "out of memory while reading a page by OCR"); return; }
             v10_page(v, pg, t);
             mk_text_free(t);
         }
@@ -952,7 +952,7 @@ static void run_checks(vctx *v, mk_session *s, const mk_verify_plan *plan, int n
                 continue;
             }
             v->pages_checked++;
-            if (t->scanned || t->picture) { if (v->n_pics < 64) v->pics[v->n_pics] = pg; v->n_pics++; }
+            if (t->scanned || (t->picture && !(pg < plan->n_no_text && plan->no_text[pg]))) { if (v->n_pics < 64) v->pics[v->n_pics] = pg; v->n_pics++; }
             if (t->unreliable) {                                                          /* WP-4.G (RR-3): the text layer may differ from what is drawn: "0 remaining" is then no proof for this page */
                 char en[200], ko[220];
                 snprintf(en, sizeof en, "the text of page %d cannot be trusted (it may not read as it is drawn): this page was not verified by its text, check it by eye", pg + 1);

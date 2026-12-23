@@ -61,14 +61,14 @@
     X(R_C_OVER, L"원본 덮어쓰기", L"Overwrite the original") \
     X(R_C_OVERWARN, L"원본을 덮어쓰면 지운 내용을 되돌릴 수 없고 백업도 남기지 않습니다. 계속할까요?", L"Overwriting is irreversible and keeps no backup.") \
     X(R_C_SCANWARN, L"%ls쪽은 스캔이나 그림이라 글자를 아직 찾지 못했습니다. [글자 인식]을 누르면 모두 읽어서 찾습니다. 읽지 않으려면 영역을 직접 지정하세요.", L"Not searched yet: page %ls (a scan or a picture). Press Read text to read and search them all, or mark areas by hand.") \
-    X(R_C_OCRWARN, L"%ls쪽은 스캔이나 그림이라 글자 인식으로 읽어서 찾았습니다. 흐리거나 도장에 덮인 글자는 놓칠 수 있습니다. 표시한 자리와 나머지를 눈으로 직접 확인하세요.", L"Read by text recognition: page %ls (a scan or a picture). Text that is faint or under a stamp can be missed. Check the marks and the rest of each page by eye.") \
+    X(R_C_OCRWARN, L"%ls쪽의 스캔이나 그림은 글자 인식으로 읽어서 찾았습니다. 흐리거나 도장에 덮인 글자는 놓칠 수 있습니다. 표시한 자리와 나머지를 눈으로 직접 확인하세요.", L"Read by text recognition: page %ls (a scan or a picture). Text that is faint or under a stamp can be missed. Check the marks and the rest of each page by eye.") \
     X(R_C_PICWARN, L"그림 위의 가림 상자는 글자 수보다 조금 더 넓게 덮일 수 있습니다. 옆 글자가 함께 가려져도 안전한 쪽입니다.", L"A mask on a picture may cover a little more than the characters. It errs on the side of hiding too much.") \
     X(R_C_LAYERWARN, L"스캔 쪽의 보이지 않는 글자 층은 가림 영역에 닿은 낱말 전체가 지워집니다. 영역보다 넓게 지워질 수 있습니다.", L"On a scanned page the hidden text layer loses every word that a marked area touches, so more than the area itself may go.") \
     X(R_C_PICNOTE, L"가림 영역에 닿은 보이지 않는 글자 층의 낱말 %d개를 통째로 지웠습니다.", L"%d words of the hidden text layer that a marked area touched were removed whole.") \
     X(R_C_PICNOTE_W, L"보이지 않는 글자 층: 낱말 %d개를 통째로 지움", L"Hidden text layer: %d words removed whole") \
     X(R_B_REFNO, L"참고번호 가능", L"Ref. no.?") \
     X(R_N_PICTURE, L"%ls쪽은 대부분 그림입니다. 그림 속 글자는 찾지 못했을 수 있으니 [글자 인식]을 누르세요.", L"Page %ls is mostly a picture. Text inside it may be missed: press Read text.") \
-    X(R_C_PICWARN2, L"%ls쪽은 대부분 그림입니다. 그림 속 글자는 아직 찾지 못했을 수 있습니다. [글자 인식]을 누르면 함께 읽어서 찾습니다.", L"Mostly a picture: page %ls. Text inside it may not have been found yet. Press Read text to read and search it too.") \
+    X(R_C_PICWARN2, L"%ls쪽에는 그림이 있습니다. 그림 속 글자는 아직 찾지 못했습니다. [글자 인식]을 누르면 함께 읽어서 찾습니다.", L"There is a picture on page %ls. Text inside it has not been searched yet. Press Read text to read and search it too.") \
     X(R_N_STOPNAME, L"앞으로 찾지 않을 이름에 넣었습니다: %ls (설정 ▸ 가림 ▸ 항상 제외할 이름에서 뺄 수 있습니다)", L"This name is skipped from now on: %ls (undo in Settings, Redaction, Names to always skip)") \
     X(R_N_STOPNAME_NONE, L"이름 항목에서만 \u201C항상 제외\u201D를 쓸 수 있습니다.", L"\u201CAlways skip\u201D works on a name item only.") \
     X(R_N_LATIN_AUTO, L"영문 표기를 자동으로 채웠습니다. 고칠 수 있습니다.", L"The Latin spelling was filled in. You can change it.") \

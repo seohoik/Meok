@@ -199,6 +199,36 @@ int vk_object_plain(vctx *v, int num)
     return 0;
 }
 
+/* 1.1: how many bytes the pixels of picture `num` take once decoded, 0 when it is not a picture in the resources of a page (or of a form a page uses) or does not say its size. inflated: only
+ * the Flate layer is undone, so a PNG predictor still has one byte in front of each row. */
+size_t vk_object_pixels(vctx *v, int num, int inflated)
+{
+    roles *r = roles_of(v);
+    mk_session *s = vk_session(v);
+    size_t out = 0;
+    if (!r || !s || !s->pdf || num <= 0 || num >= r->n || r->role[num] != R_IMAGE) return 0;
+    fz_try(s->ctx) {
+        fz_context *ctx = s->ctx;
+        pdf_obj *o = pdf_new_indirect(ctx, s->pdf, num, 0), *cs = NULL, *dp;
+        fz_colorspace *sp = NULL;
+        fz_var(sp);
+        fz_try(ctx) {
+            int64_t w = pdf_dict_get_int(ctx, o, PDF_NAME(Width)), h = pdf_dict_get_int(ctx, o, PDF_NAME(Height)), bpc = pdf_dict_get_int(ctx, o, PDF_NAME(BitsPerComponent)), nc = 1;
+            if (!pdf_name_eq(ctx, pdf_dict_get(ctx, o, PDF_NAME(Subtype)), PDF_NAME(Image)) || w <= 0 || h <= 0 || w > 1000000 || h > 1000000) break;
+            if (pdf_dict_get_bool(ctx, o, PDF_NAME(ImageMask))) bpc = 1;
+            else if ((cs = pdf_dict_get(ctx, o, PDF_NAME(ColorSpace))) != NULL) { sp = pdf_load_colorspace(ctx, cs); nc = fz_colorspace_n(ctx, sp); }
+            if (bpc < 1 || bpc > 16 || nc < 1 || nc > 32) break;
+            dp = pdf_dict_get(ctx, o, PDF_NAME(DecodeParms));
+            if (pdf_is_array(ctx, dp)) dp = pdf_array_get(ctx, dp, 0);
+            out = (size_t)((w * nc * bpc + 7) / 8 + (inflated && dp && pdf_dict_get_int(ctx, dp, PDF_NAME(Predictor)) >= 10)) * (size_t)h;
+        }
+        fz_always(ctx) { fz_drop_colorspace(ctx, sp); pdf_drop_obj(ctx, o); }
+        fz_catch(ctx) out = 0;
+    }
+    fz_catch(s->ctx) out = 0;
+    return out;
+}
+
 void vk_object_place(vctx *v, int num, char *en, size_t cen, char *ko, size_t cko, int *page)
 {
     roles *r = roles_of(v);

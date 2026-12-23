@@ -268,6 +268,7 @@ typedef struct {
     seg_t *seg; int nseg, segcap;
     char **fonts; void **fontp; int nfonts;
     float x0, y0, w, h, image_cover, image_ppi;
+    uint64_t pics[64];
     int drawn;
     int oom;
 } raw_t;
@@ -476,7 +477,8 @@ static void raw_collect(fz_context *ctx, fz_stext_page *st, raw_t *r)
             if (g->n > 0) { fix_reversed_digit_runs(r, g); fix_actualtext_quads(r, g); seg_extent(r, g); r->nseg++; }
         }
     }
-    for (gi = 0; gi < 64 * 64; gi++) marked += grid[gi];
+    memset(r->pics, 0, sizeof r->pics);
+    for (gi = 0; gi < 64 * 64; gi++) if (grid[gi]) { marked++; r->pics[gi / 64] |= 1ull << (gi % 64); }
     r->image_cover = (float)marked / (64.0f * 64.0f);
 }
 
@@ -888,6 +890,7 @@ static mk_textpage *index_build(raw_t *r, int pageno)
     mk_norm_init(&nm);
     if (!t) return NULL;
     t->page = pageno; t->width = r->w; t->height = r->h; t->image_cover = r->image_cover; t->image_ppi = r->image_ppi; t->drawn = r->drawn;
+    memcpy(t->pics, r->pics, sizeof t->pics);
     ord = (skey *)malloc((size_t)(r->nseg ? r->nseg : 1) * sizeof *ord);
     rowof = (int *)malloc((size_t)(r->nseg ? r->nseg : 1) * sizeof *rowof);
     t->ch = (mk_char *)malloc((size_t)(r->n ? r->n : 1) * sizeof *t->ch);
@@ -1048,7 +1051,7 @@ static mk_textpage *index_build(raw_t *r, int pageno)
     }
     if (t->visible_chars >= SPARSE_CHARS) t->drawn = 0;
     t->scanned = t->visible_chars < SPARSE_CHARS && (t->image_cover >= 0.05f || t->drawn);      /* 5 %: a copy of an identity card is 7 % of an A4 page, a letterhead's logo about 1 % */
-    t->picture = t->visible_chars >= SPARSE_CHARS && t->image_cover >= 0.50f;
+    t->picture = t->visible_chars >= SPARSE_CHARS && t->image_cover >= 0.05f;
     t->n_norm = nm.n; t->norm = nm.cp; t->norm_lc = nm.lc; t->norm_src = nm.src; t->norm_len = nm.len;
     nm.cp = nm.lc = NULL; nm.src = nm.len = NULL;
     t->n_fonts = r->nfonts; t->font_names = r->fonts;
@@ -1451,7 +1454,8 @@ mk_status mk_text_page(mk_session *s, int page, int flags, mk_textpage **out)
     t->extract_ms = t1 - t0; t->index_ms = t2 - t1;
     t->alt_ran = alt_ran;
     if (tampered_tu) { t->unreliable = 1; t->unreliable_why |= MK_UNREL_TOUNICODE; if (t->alt) { t->alt->unreliable = 1; t->alt->unreliable_why |= MK_UNREL_TOUNICODE; } }
-    if (t->picture && mk_ocr_have(s, page)) t->scanned = 1;             /* WP-2.7 (C50): a picture page that the person had read by OCR is searched and scanned through its OCR index, as a scan is */
+    if (t->picture && mk_ocr_have(s, page) && mk_ocr_no_text(s, page)) t->picture = 0;                 /* 1.1: a typed page whose pictures were read and say nothing: a photograph, a coloured band */
+    else if (t->picture && mk_ocr_have(s, page)) t->scanned = 1;        /* WP-2.7 (C50): a picture page that the person had read by OCR is searched and scanned through its OCR index, as a scan is */
     t->layers_forced = forced;
     t->loader_failed = mk_fonts_unavailable(s) > fonts0;
     if (t->alt) { t->alt->layers_forced = forced; t->alt->loader_failed = t->loader_failed; }
@@ -1626,8 +1630,8 @@ int mk_text_warnings_json(const mk_textpage *t, mk_json_out *j)
         mk_json_end_object(j);
         n++;
     } else if (t->picture) {                                                /* 1.0.1: only the window said this */
-        snprintf(en, sizeof en, "Page %d is mostly a picture. Text inside the picture may have been missed: read it by OCR or mark areas by hand.", t->page + 1);
-        snprintf(ko, sizeof ko, "%d쪽은 대부분 그림입니다. 그림 속 글자는 찾지 못했을 수 있습니다. 글자 인식으로 읽거나 영역을 직접 지정하세요.", t->page + 1);
+        snprintf(en, sizeof en, "Page %d has a picture. Text inside the picture may have been missed: read it by OCR or mark areas by hand.", t->page + 1);
+        snprintf(ko, sizeof ko, "%d쪽에는 그림이 있습니다. 그림 속 글자는 찾지 못했을 수 있습니다. 글자 인식으로 읽거나 영역을 직접 지정하세요.", t->page + 1);
         mk_json_begin_object(j);
         mk_json_kstr(j, "code", "PICTURE_PAGE");
         mk_json_kint(j, "page", t->page + 1);
@@ -1827,8 +1831,8 @@ int mk_text_find_on(mk_session *s, int page, const mk_textpage *t, const char *n
 {
     int k, base = *n, bad = 0;
     for (k = 0; k < MK_OCR_READS && !bad && t->scanned; k++) {                    /* WP-2.5: a scan that was recognised is searched through its OCR index (1.1: through every reading of it); 1.0.1: and through the text that lies under the picture */
-        mk_textpage *oc = mk_ocr_cached_text(s, page, k, t);
-        bad = oc && find_in_page(oc, needle, flags, hits, n, cap, base) < 0;
+        mk_textpage *oc = mk_ocr_cached_text(s, page, k, t, &bad);
+        bad |= oc && find_in_page(oc, needle, flags, hits, n, cap, base) < 0;
         mk_text_free(oc);
     }
     return bad || find_in_page(t, needle, flags, hits, n, cap, base) < 0 ? -1 : 0;

@@ -907,6 +907,44 @@ static void t_v8_hardening(mk_test *t)
 }
 
 
+/* 1.1: the pixels of a picture that a page paints may spell six digits by chance; what is longer, what follows the pixels, a stream shorter than its pixels and a picture that no page paints
+ * are read as before. */
+static void t_v8_pixels(mk_test *t)
+{
+    static const struct { const char *text; int at, len, painted, hits; } k[] = {
+        { "(234567)", 100, 512, 1, 0 }, { "(234567)", 512, 520, 1, 1 }, { "(234567)", 100, 500, 1, 1 }, { "(234567)", 100, 512, 0, 1 }, { "(9012311234567)", 100, 512, 1, 1 } };
+    fz_context *ctx = mk_new_context(0, NULL);
+    int c;
+    MK_CHECK(t, ctx != NULL);
+    for (c = 0; ctx && c < (int)(sizeof k / sizeof *k); c++) {
+        ldoc d;
+        unsigned char px[600];
+        mk_verify_plan *pl = mk_verify_plan_new();
+        mk_json_out jo;
+        int passed = 0;
+        memset(&d, 0, sizeof d);
+        d.ctx = ctx;
+        memset(px, 200, sizeof px);
+        memcpy(px + k[c].at, k[c].text, strlen(k[c].text));
+        mk_json_init(&jo);
+        lb_str(&d.b, "%PDF-1.7\n");
+        ld_obj(&d, 1, k[c].painted ? "<< /Type /Catalog /Pages 2 0 R >>" : "<< /Type /Catalog /Pages 2 0 R /MkBlob 5 0 R >>");
+        ld_obj(&d, 2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+        ld_obj(&d, 3, k[c].painted ? "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>" : "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R >>");
+        ld_stream(&d, 4, "", k[c].painted ? "q 100 0 0 100 0 0 cm /I Do Q\n" : "BT ET\n", k[c].painted ? 29 : 6, 0);
+        ld_stream(&d, 5, "/Type /XObject /Subtype /Image /Width 32 /Height 16 /BitsPerComponent 8 /ColorSpace /DeviceGray", px, (size_t)k[c].len, 1);
+        ld_xref(&d, 1, NULL);
+        mk_vp_add_expect(pl, k[c].text[1] == '2' ? "234567" : k_items[1], "rrn");
+        MK_CHECK_INT(t, mk_verify_image(d.b.d, d.b.n, NULL, pl, NULL, &jo, NULL, &passed), MK_OK);
+        MK_CHECK_INT(t, count_v8(mk_json_cstr(&jo)), k[c].hits);
+        MK_CHECK_INT(t, passed, k[c].hits == 0);
+        mk_json_free(&jo);
+        mk_verify_plan_free(pl);
+        free(d.b.d);
+    }
+    if (ctx) fz_drop_context(ctx);
+}
+
 /* ================================================================ the hidden command: the same comparison on any file */
 
 #define TRIAL_MAX 400
@@ -1000,5 +1038,6 @@ int mk_cmd_v8_trial(mk_cli *cli, int argc, char **argv)
 const mk_test_case mk_tests_v8[] = {
     { "v8.same_leaks", t_same_leaks },
     { "v8.hardening", t_v8_hardening },
+    { "v8.pixels", t_v8_pixels },
     { NULL, NULL }
 };

@@ -34,6 +34,7 @@ int  vk_is_digits_target(const vctx *v, int target);
 /* the place of an object, from what points to it: "annotation on page 3", "tiling pattern on page 1" ... (English and Korean); the page (0-based) or -1 */
 void vk_object_place(vctx *v, int num, char *en, size_t cen, char *ko, size_t cko, int *page);
 int  vk_object_plain(vctx *v, int num);   /* an attachment, XMP or XFA stream: plain text that no page paints */
+size_t vk_object_pixels(vctx *v, int num, int inflated);      /* 1.1: the bytes of the pixels of a picture that a page uses, 0 for anything else */
 void *vk_cache_get(vctx *v);
 void  vk_cache_set(vctx *v, void *p);
 void  vk_roles_free(void *p);

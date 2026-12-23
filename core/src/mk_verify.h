@@ -22,6 +22,7 @@ struct mk_verify_plan {
     int  cleanup;                                                               /* V7 also checks thumbnails, structure tree and private data */
     int  expect_pages;                                                          /* V9: the page count the file must have, 0 = not checked */
     int  ocr;                                                                   /* WP-2.5, V10: read the marked image pages with the OCR module and look for the targets (set when OCR was used on the document) */
+    unsigned char *no_text; int n_no_text;                                      /* 1.1: by page: a typed page whose pictures were read before the redaction and hold no text (mk_ocr_no_text) */
     unsigned second;                                                            /* 1.0.1, V11: the types (1 << MK_PII_RRN, 1 << MK_PII_PHONE) that the second search looks for */
     char count_key[12][24]; int count_val[12]; int n_count;                     /* the report's "counts by type" */
 };

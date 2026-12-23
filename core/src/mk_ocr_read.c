@@ -396,10 +396,34 @@ void mk_ocr_result_free(mk_ocr_result *r)
     for (k = 0; k < MK_OCR_READS; k++) { for (i = 0; i < r->n[k]; i++) mk_ocr_word_free(&r->w[k][i]); free(r->w[k]); r->w[k] = NULL; r->n[k] = 0; }
 }
 
+/* Two lines can lie in one place: a colon or the ring of a letter left over beside the word it belongs to, a number and the same number with its label, letters inside a stamp that was itself
+ * taken for a line. In one index their characters would mix, and neither would be found. Of two words of different lines, one at least 70 % inside the other, the larger one stays, unless the
+ * smaller is no mere speck in it and much surer. */
+static void drop_doubles(mk_tess_words *o)
+{
+    int i, k, m = 0;
+    for (i = 0; i < o->n; i++) {
+        mk_tess_word *a = &o->w[i];
+        float sa = (a->x1 - a->x0) * (a->y1 - a->y0);
+        for (k = i + 1; k < o->n && a->text; k++) {
+            mk_tess_word *b = &o->w[k], *small, *large;
+            float sb = (b->x1 - b->x0) * (b->y1 - b->y0), ix, iy, ss, sl;
+            if (!b->text || b->line == a->line) continue;
+            ix = fminf(a->x1, b->x1) - fmaxf(a->x0, b->x0); iy = fminf(a->y1, b->y1) - fmaxf(a->y0, b->y0);
+            if (ix <= 0 || iy <= 0 || ix * iy < 0.7f * fminf(sa, sb)) continue;
+            small = sa < sb ? a : b; large = small == a ? b : a; ss = fminf(sa, sb); sl = fmaxf(sa, sb);
+            if (ss > 0.25f * sl && small->conf > large->conf + 15.0f) { free(large->text); large->text = NULL; } else { free(small->text); small->text = NULL; }
+        }
+    }
+    for (i = 0; i < o->n; i++) if (o->w[i].text) { mk_tess_word t = o->w[m]; o->w[m++] = o->w[i]; if (m - 1 != i) o->w[i] = t; }
+    o->n = m;
+}
+
 /* Takes the words of the engine into l (their text moves); line numbers start at `line0`. -1 when out of memory. */
 static int take(mk_ocr_wlist *l, mk_tess_words *o, int line0)
 {
     int i;
+    drop_doubles(o);
     mk_ocr_word *w = (mk_ocr_word *)realloc(l->w, (size_t)(l->n + o->n + 1) * sizeof *w);
     if (!w) return -1;
     l->w = w; l->cap = l->n + o->n + 1;

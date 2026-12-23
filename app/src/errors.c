@@ -116,10 +116,10 @@ static const ErrRow k_err[] = {
     {"RECOVERY_ORIGINAL_UNREADABLE", L"원본 파일을 읽을 수 없어 복구하지 못했습니다. 읽기 권한을 확인한 뒤 다시 여세요.", L"The original file could not be read, so nothing was recovered. Check your access to it and open it again."},
     /* WP-2.7 (polish): a valid file that this version cannot read is not damaged; a scan that was read by text recognition; a picture page with some real text */
     {"COMPRESSION_UNSUPPORTED", L"이 파일은 Meok이 읽지 못하는 압축(Brotli)을 쓰고 있습니다. 파일은 손상되지 않았으니 다른 PDF 프로그램에서 열거나 원본 프로그램에서 PDF 1.7로 다시 내보내세요.", L"This file uses a compression (Brotli) that Meok cannot read. The file is not damaged: open it in another PDF viewer, or export it again as PDF 1.7."},
-    {"SCANNED_PAGE_OCR", L"%ls쪽은 스캔이나 그림이라 글자 인식으로 읽어서 찾았습니다. 흐리거나 도장에 덮인 글자는 놓칠 수 있습니다. 표시한 자리와 나머지를 눈으로 직접 확인하세요.", L"Read by text recognition: page %ls (a scan or a picture). Text that is faint or under a stamp can be missed. Check the marks and the rest of each page by eye."},
+    {"SCANNED_PAGE_OCR", L"%ls쪽의 스캔이나 그림은 글자 인식으로 읽어서 찾았습니다. 흐리거나 도장에 덮인 글자는 놓칠 수 있습니다. 표시한 자리와 나머지를 눈으로 직접 확인하세요.", L"Read by text recognition: page %ls (a scan or a picture). Text that is faint or under a stamp can be missed. Check the marks and the rest of each page by eye."},
     {"SOURCE_RESTRICTED", L"이 파일은 편집이 제한되어 있어 다른 문서에 넣을 수 없습니다. 소유자 암호로 제한을 푼 뒤 넣으세요.", L"This file restricts editing, so its pages cannot be put into another document. Lift the restriction with the owner password, then add it."},      /* WP-2.9 (C85) */
     {"STAMP_UNKNOWN_TOKEN", L"알 수 없는 표시가 있습니다: %ls. 쓸 수 있는 표시: {page}, {pages}, {date}, {file}, {bates}. 고치거나 지운 뒤 다시 넣으세요.", L"Unknown token: %ls. Valid tokens: {page}, {pages}, {date}, {file}, {bates}. Correct or remove it, then apply again."},      /* WP-2.9 (C70) */
-    {"PICTURE_PAGE", L"%ls쪽은 대부분 그림입니다. 그림 속 글자는 아직 찾지 못했을 수 있습니다. [글자 인식]을 누르면 함께 읽어서 찾습니다.", L"Mostly a picture: page %ls. Text inside it may not have been found yet. Press Read text to read and search it too."},
+    {"PICTURE_PAGE", L"%ls쪽에는 그림이 있습니다. 그림 속 글자는 아직 찾지 못했습니다. [글자 인식]을 누르면 함께 읽어서 찾습니다.", L"There is a picture on page %ls. Text inside it has not been searched yet. Press Read text to read and search it too."},
 };
 #define NROWS ((int)(sizeof k_err / sizeof k_err[0]))
 
