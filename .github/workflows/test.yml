@@ -123,6 +123,43 @@ jobs:
           build/out/release/meok-cli.exe ocr --probe
           python tests/regress/t_scans.py --exe build/out/release/Meok.exe
 
+  # Scanned pages once more on a Windows that has its own Korean recogniser: it is then the second reader of every page.
+  windows-ocr:
+    name: Test with Windows' Korean recognition
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: programs
+          path: build/out/release
+
+      - name: Korean text recognition
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          Set-Service wuauserv -StartupType Manual
+          Start-Service wuauserv
+          foreach ($n in 'Language.Basic~~~ko-KR~0.0.1.0', 'Language.OCR~~~ko-KR~0.0.1.0') {
+            $t = Get-Date
+            Add-WindowsCapability -Online -Name $n | Format-List
+            '{0}: {1:n0} s' -f $n, ((Get-Date) - $t).TotalSeconds
+          }
+          build/out/release/meok-cli.exe ocr --probe
+
+      - name: What it reads
+        run: python tests/regress/t_scans.py --exe build/out/release/Meok.exe --only windows_reader
+
+      - name: Scanned documents, both readers
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_scans.py --exe build/out/release/Meok.exe
+
   # The installer as an update: over the last published version, while Meok runs and after it was closed.
   update:
     name: Update on Windows

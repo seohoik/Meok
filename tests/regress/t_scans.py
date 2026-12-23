@@ -6,6 +6,7 @@
 The pages are pictures (tests/regress/data): a letter, tables, copies of identity cards under a red seal, a form that lies askew, a letter that lies on its side and a few narrow rows, with their text
 in scans.json. Every name and number in them is made up. The cases of the command line read them, remove what is found and read the result again; the cases of the window press the one button
 that reads the whole document, stop it, change the document under it, open another one, and save the redacted file. --runner: a command in front of the program (`wine` on Linux).
+windows_reader runs only when --only names it: few machines have Windows' Korean recogniser.
 Standard library only. Exit status 0: every case passed."""
 import argparse
 import concurrent.futures
@@ -151,6 +152,22 @@ def scan_finds(c):
         t = c.truth(kind)
         c.share(kind + " found", sum((flat(x) in seen.get(n, "")) or (kind != "name" and re.sub(r"\D", "", x) in digits.get(n, "")) for n, x in t), len(t), least)
     c.want("SCANNED_PAGE" in [w.get("code") for w in j.get("warnings", [])], "the warning about scanned pages is missing")
+
+
+def windows_reader(c):
+    """Windows' own Korean recogniser alone, where it is installed (Settings > Time & language; on a test machine: Language.OCR~~~ko-KR). It reads less than the built-in engine; it is the second look."""
+    p = c.cli("ocr", "--probe")
+    if not c.want("ko" in (p.get("languages") or ""), "no Korean recogniser on this PC: %s" % (p.get("languages") or p.get("why"))):
+        return
+    j = c.cli("ocr", "in.pdf", "--force", "--engine", "windows")
+    by = {r.get("by") for q in j.get("pages", []) for r in q.get("readings", [])}
+    c.want(by == {"windows"}, "read by " + ", ".join(sorted(map(str, by))))
+    seen = {q["page"]: flat("".join(r["text"] for r in q.get("readings", []))) for q in j.get("pages", [])}
+    for kind, least in (("rrn", 0.5), ("phone", 0.5), ("name", 0.5)):
+        t = c.truth(kind)
+        n = sum(flat(x) in seen.get(n, "") for n, x in t)
+        print("  read by Windows: %s %d of %d" % (kind, n, len(t)), flush=True)
+        c.share(kind + " read", n, len(t), least)
 
 
 def redact_gone(c):
@@ -316,6 +333,7 @@ CASES = {
     "window_pasted": (window_pasted, ["+card_close", "+band"]),
     "window_band": (window_pasted, ["+band", "+band"]),
     "window_none": (window_none, [TEXT, TEXT, TEXT]),
+    "windows_reader": (windows_reader, ALL),
 }
 
 
@@ -347,7 +365,7 @@ def main():
     failed = 0
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:                  # each case reads with several threads already
-            for name, bad in ex.map(lambda n: run_case(a, n), a.only.split(",") if a.only else CASES):
+            for name, bad in ex.map(lambda n: run_case(a, n), a.only.split(",") if a.only else [n for n in CASES if n != "windows_reader"]):
                 failed += bool(bad)
                 print("%-24s %s" % (name, "ok" if not bad else "FAILED: " + "; ".join(bad)), flush=True)
     finally:
