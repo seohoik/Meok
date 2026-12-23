@@ -1,4 +1,4 @@
-# Building Meok 1.0.2 from this source
+# Building Meok 1.0.3 from this source
 
 This repository is the Corresponding Source of `Meok.exe` and `meok-cli.exe` (GNU AGPL 3 or later; the texts are in the `LICENSES` folder of the release). It holds Meok's own
 source, the build scripts, and the three patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
