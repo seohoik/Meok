@@ -671,6 +671,123 @@ static void t_stop(mk_test *t)
     mk_name_ctx_free(c); mk_name_ctx_free(x);
 }
 
+/* 1.1: words of legal language that a tester found in the list of names (손해, 하여금, 사사건 of a wrapped 형사사건); both layers on, as in the program */
+static void t_legal(mk_test *t)
+{
+    static const char *const own[] = { "조세" };
+    static const char *const nouns[] = { "조세는", "조세가", "조세도", "조세의", "조세를", "조세와" };
+    static const char *const names[] = { "조세은", "고소은", "전세은", "기소은", "여지은", "손해은", "원고은", "이송이", "이용자" };       /* real names that begin like a noun: swept as before */
+    mk_name_ctx *both = ctx(NULL, 0, 1, 1, 0, NULL, 0), *x = ctx(NULL, 0, 1, 1, 0, own, 1);
+    size_t i;
+    /* 배상 closes a letter, so 손해 before it was read through the honorific rule */
+    want(t, both, "손해배상", "");
+    want(t, both, "손해배상을 청구한다", "");
+    want(t, both, "손해 배상", "");
+    want(t, both, "손해 배상 청구", "");
+    want(t, both, "손해를 입었다", "");
+    want(t, both, "손해가 발생", "");
+    want(t, both, "손해도 크다", "");
+    want(t, both, "피해배상", "");
+    want(t, both, "국가배상", "");
+    want(t, both, "피해자", "");
+    want(t, both, "원고는", "");
+    want(t, both, "원고가 주장한다", "");
+    want(t, both, "피고인", "");
+    want(t, both, "조세가 부과된다", "");
+    want(t, both, "위약금 배상 책임을 진다", "");
+    /* a surname syllable and two common given-name syllables: the sweep */
+    want(t, both, "갑으로 하여금 이행하게 한다", "");
+    want(t, both, "형사사건", "");                                                    /* control: the whole word is no name */
+    /* agreement entries ("조세~"): a noun that ends in a vowel takes no 은, so 조세은 is judged as a name; every other particle leaves the noun stopped */
+    for (i = 0; i < sizeof nouns / sizeof *nouns; i++) {
+        uint32_t w[8];
+        const char *p = nouns[i];
+        int n = 0;
+        while (n < 8 && (w[n] = mk_utf8_next(&p)) != 0) n++;
+        MK_CHECK_INT(t, mk_name_stopped(both, w, n), 1);
+    }
+    for (i = 0; i < sizeof names / sizeof *names; i++) {
+        char expect[64];
+        snprintf(expect, sizeof expect, "%s|L|c|sweep", names[i]);
+        want(t, both, names[i], expect);
+    }
+    want(t, both, "성명: 진실", "진실|M|b|label");
+    want(t, both, "성명: 이용자", "이용자|H|b|label");
+    /* the same with what may follow a name behind the 은 이 을 */
+    want(t, both, "조세은이", "조세은|L|c|sweep");
+    want(t, both, "조세은에게", "조세은|L|c|sweep");
+    want(t, both, "조세은을", "조세은|L|c|sweep");
+    want(t, both, "고소은에게", "고소은|L|c|sweep");
+    want(t, both, "전세은이", "전세은|L|c|sweep");
+    want(t, both, "원고은을", "원고은|L|c|sweep");
+    /* ... but not an ending of the noun or another noun */
+    want(t, both, "조세이다", "");
+    want(t, both, "경우이므로", "");
+    want(t, both, "피해은행", "");
+    want(t, both, "조세이론", "");
+    /* words that were stop words already, as labels of a form, keep that: no agreement rule for them */
+    want(t, both, "감사은", "");
+    want(t, both, "사회은", "");
+    want(t, both, "심의은", "");
+    want(t, x, "조세은", "");                                                          /* the person's own "항상 제외" word still applies */
+    mk_name_ctx_free(both); mk_name_ctx_free(x);
+}
+
+/* 1.1: 배상 closes a letter (홍길동 배상) and is also the word for damages. It is an honorific only at the end of its line, and then a word of two syllables before it is shown, Low, unchecked, when nothing else says that it is a name */
+static void t_damages(mk_test *t)
+{
+    mk_name_ctx *b = ctx(NULL, 0, 1, 0, 0, NULL, 0), *both = ctx(NULL, 0, 1, 1, 0, NULL, 0);
+    want(t, b, "홍길동 배상", "홍길동|M|b|honorific");
+    want(t, b, "홍길동 배상\n다음", "홍길동|M|b|honorific");
+    want(t, b, "홍길동 배상 (인)", "홍길동|M|b|honorific");
+    want(t, b, "허준 배상", "허준|L|b|honorific");
+    want(t, b, "허준 배상\n다음", "허준|L|b|honorific");
+    want(t, b, "허준 배상\t2024", "허준|L|b|honorific");                                 /* a cell gap ends the line too */
+    want(t, b, "허준 배상 (인)", "허준|L|b|honorific");
+    want(t, b, "허준배상", "허준|L|b|honorific");                                      /* glued to the word */
+    want(t, b, "허준 님", "허준|M|b|honorific");
+    want(t, b, "허준 귀하", "허준|M|b|honorific");
+    want(t, b, "허준님 배상", "허준|M|b|honorific");                                    /* another honorific beside it */
+    want(t, b, "허준님 배상 책임", "허준|M|b|honorific");
+    want(t, b, "허준 (인)", "허준|M|b|honorific");
+    want(t, b, "성명: 허준 배상", "허준|M|b|label");                                    /* a label is evidence of its own */
+    want(t, b, "참석: 김지영, 허준 배상", "김지영|H|b|label;허준|M|b|honorific");       /* and so is a list */
+    /* one full stop may follow the closing */
+    want(t, b, "홍길동 배상.", "홍길동|M|b|honorific");
+    want(t, b, "허준 배상.", "허준|L|b|honorific");
+    /* 배상 that goes on into its sentence names nobody */
+    want(t, b, "위약금 배상. 다음 조항", "");
+    want(t, b, "허준 배상. 다음 조항", "");
+    want(t, b, "허준 배상을 청구", "");
+    want(t, b, "허준배상을 청구", "");
+    want(t, b, "허준 배상 책임을 진다", "");
+    want(t, b, "(허준) 배상 책임", "");
+    want(t, b, "김민수 배상 책임을 진다", "");
+    want(t, both, "김민수 배상 책임을 진다", "김민수|L|c|sweep");                        /* listed as the sweep lists any bare name */
+    mk_name_ctx_free(b); mk_name_ctx_free(both);
+}
+
+/* 1.1: Korean lines wrap at any syllable. A word of legal language that a line break cut (형 | 사사건) is not swept */
+static void t_wrap(mk_test *t)
+{
+    mk_name_ctx *both = ctx(NULL, 0, 1, 1, 0, NULL, 0);
+    want(t, both, "형\n사사건의 경우", "");
+    want(t, both, "형\n사사건", "");
+    want(t, both, "지체\n상금은", "");                                                 /* 지체상금: a first piece of two syllables */
+    /* controls: no stop word runs across the break */
+    want(t, both, "금 1,000,000 원\n장민호에게 지급한다", "장민호|L|c|sweep");           /* 원장 does, but 민호 is no ending */
+    want(t, both, "금 1,000,000 원\n장하은에게 지급한다", "장하은|L|c|sweep");           /* 원장 takes one syllable of the second line only, though 하 and 은 pass as endings */
+    want(t, both, "손해\n이가은", "이가은|L|c|sweep");                                  /* 손해 ends at the break; 이 가 은 would each pass as a particle */
+    want(t, both, "형,\n사사건", "사사건|L|c|sweep");                                   /* the line does not end in the word */
+    want(t, both, "형\t사사건", "사사건|L|c|sweep");                                    /* a cell gap is no line break */
+    /* controls: layer (b) is not touched */
+    want(t, both, "신청인\n이도은", "이도은|M|b|label_above");
+    want(t, both, "채무자는\n홍길동은 다음과 같이", "홍길동|L|c|sweep");                  /* (the sweep's, and kept: nothing runs across) */
+    want(t, both, "형\n사사건 귀하", "사사건|M|b|honorific");
+    want(t, both, "형\n사사건 대표", "사사건|M|b|title");
+    mk_name_ctx_free(both);
+}
+
 /* the generated tables: what the matcher relies on */
 static void t_tables(mk_test *t)
 {
@@ -986,6 +1103,9 @@ const mk_test_case mk_tests_name[] = {
     { "name.column", t_column },
     { "name.sweep", t_sweep },
     { "name.stop", t_stop },
+    { "name.legal", t_legal },
+    { "name.damages", t_damages },
+    { "name.wrap", t_wrap },
     { "name.tables", t_tables },
     { "name.fuzz", t_fuzz },
     { "name.grid", t_grid },

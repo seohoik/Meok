@@ -12,7 +12,7 @@ enum { MK_NM_HON = 1, MK_NM_TITLE = 2, MK_NM_PART = 4, MK_NM_VERB = 8, MK_NM_NOU
 
 typedef struct { uint8_t n, cls; uint16_t s[6]; } mk_nm_tail;     /* a suffix or particle of Hangul syllables */
 typedef struct { uint8_t n, cls; uint32_t cp[8]; } mk_nm_closer;  /* a closing mark such as (인): code points */
-typedef struct { uint8_t n, open; uint16_t s[8]; } mk_nm_stop;    /* a stop word; open (WP-2.3, written "기준*" in the data, 1): the stem also stops when a noun-forming suffix follows (기준일); 2 ("수원+"): when a place suffix follows (수원시) */
+typedef struct { uint8_t n, open; uint16_t s[8]; } mk_nm_stop;    /* a stop word; open (WP-2.3, written "기준*" in the data, 1): the stem also stops when a noun-forming suffix follows (기준일); 2 ("수원+"): when a place suffix follows (수원시); 3 (1.1, "조세~"): a noun that ends in a vowel does not stop the word when 은 이 을 과 follows it, alone or before what may follow a name */
 typedef struct { const char *text; const uint32_t *cp; uint8_t n, latin; } mk_nm_label;   /* cp: lower case, spaces removed */
 typedef struct { uint16_t syl; const char *v; } mk_nm_rom;        /* a syllable and its spellings, separated by spaces */
 typedef struct { uint16_t a, b; const char *v; } mk_nm_rom2;      /* a compound surname */

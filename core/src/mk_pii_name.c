@@ -182,7 +182,7 @@ static int cmp_stop(const mk_nm_stop *s, const uint32_t *w, int n)
     return s->n == n ? 0 : s->n < n ? -1 : 1;
 }
 
-/* 0: not a stop word, 1: a stop word, 2: an open stem (a noun-forming suffix may follow it), 3: a place name (a place suffix may follow it) */
+/* 0: not a stop word, 1: a stop word, 2: an open stem (a noun-forming suffix may follow it), 3: a place name (a place suffix may follow it), 4: an agreement entry (1.1, see stop_kind_from) */
 static int stop_find(const mk_nm_stop *t, int nt, const uint32_t *w, int n)
 {
     int lo = 0, hi = nt - 1;
@@ -201,15 +201,20 @@ static int is_org_end(uint32_t c) { return c == 0xC0ACu || c == 0xB2E8u || c == 
 /* The same, and the syllables that end an amount, a cost or a charge (비 액 료 금 증 점 물 량: 고정비, 한도액, 지급금): after a stop word they make a common noun, whatever follows, and a name never ends in one. */
 static int is_cost_end(uint32_t c) { return is_org_end(c) || c == 0xBE44u || c == 0xC561u || c == 0xB8CCu || c == 0xAE08u || c == 0xC99Du || c == 0xC810u || c == 0xBB3Cu || c == 0xB7C9u; }
 
+/* 1.1: 은 이 을 과, the particles that need a final consonant on the noun before them */
+static int needs_final(uint32_t c) { return c == 0xC740u || c == 0xC774u || c == 0xC744u || c == 0xACFCu; }
+
 /* A word is stopped when a prefix of two or more syllables is a stop word and the rest is a chain of suffixes, particles and verb endings; after an open stem the chain
  * may also hold noun-forming suffixes (기준일, 서명란, 연락처: WP-2.3). Returns 0 (not stopped), 1 (stopped), or 2 (stopped only as a two-syllable stop word plus ONE particle syllable that
- * is also a given-name syllable: 이하은 = 이하 + 은, 이상은, 정기은: a real name as often as a noun with its particle, so a form or an honorific may still read it; follow-up). */
-static int stop_kind(const mk_name_ctx *c, const uint32_t *cp, int ws, int we)
+ * is also a given-name syllable: 이하은 = 이하 + 은, 이상은, 정기은: a real name as often as a noun with its particle, so a form or an honorific may still read it; follow-up).
+ * 1.1: only prefixes of kmin syllables or more are looked up: 2 for every one (stop_kind), more for a word joined across a line break (stopped_across_break). */
+static int stop_kind_from(const mk_name_ctx *c, const uint32_t *cp, int ws, int we, int kmin)
 {
     int k, kind = 0;
-    for (k = 2; k <= we - ws && k <= 8; k++) {
+    for (k = kmin; k <= we - ws && k <= 8; k++) {
         unsigned cls = 0, cls3 = 0;
         int user = 0, f = stop_find(mk_nm_stops, mk_nm_n_stops, cp + ws, k);
+        if (f == 4 && we - ws > k && needs_final(cp[ws + k]) && tail_chain(cp, ws + k + 1, we, 0, &cls3)) f = 0;      /* 1.1: an agreement entry: 조세은(에게) is not 조세 + 은, the noun ends in a vowel; the person's own words below still apply */
         if (!f && c) { f = stop_find(c->xs, c->nxs, cp + ws, k); user = 1; }
         if (!f) continue;
         if (!tail_chain_m(cp, ws + k, we, 0, &cls, TAILS_ALL | (f == 2 ? MK_NM_NOUN : f == 3 ? MK_NM_PLACE : 0u)) &&
@@ -220,7 +225,24 @@ static int stop_kind(const mk_name_ctx *c, const uint32_t *cp, int ws, int we)
     return kind;
 }
 
+static int stop_kind(const mk_name_ctx *c, const uint32_t *cp, int ws, int we) { return stop_kind_from(c, cp, ws, we, 2); }
 static int stopped(const mk_name_ctx *c, const uint32_t *cp, int ws, int we) { return stop_kind(c, cp, ws, we) != 0; }
+
+/* 1.1: Korean lines wrap at any syllable, and a word of legal language cut in two (형 | 사사건 of 형사사건, 지체 | 상금은) leaves a second half that looks like a name. For the sweep only: 1 when the word [ws, we) begins right after a line
+ * break, the line before ends in a Hangul word, and the two together are stopped by a stop word that runs across the break and takes two syllables or more of the second half (원 | 장하은 is not 원장 and a tail). A pair of more than
+ * 16 syllables is left alone. */
+static int stopped_across_break(const mk_pii_stream *st, const mk_name_ctx *c, int ws, int we)
+{
+    uint32_t joined[16];
+    int a, head, tail = we - ws;
+    if (AT(ws - 1) != MK_TOK_LB || !HS(AT(ws - 2))) return 0;
+    for (a = ws - 2; HS(AT(a - 1)); a--) { }
+    head = ws - 1 - a;
+    if (head + tail > 16) return 0;
+    memcpy(joined, st->cp + a, (size_t)head * sizeof joined[0]);
+    memcpy(joined + head, st->cp + ws, (size_t)tail * sizeof joined[0]);
+    return stop_kind_from(c, joined, 0, head + tail, head + 2) != 0;
+}
 
 /* WP-2.3c rework: is the word [ws, we) a word of the classes of ko_name_nonperson.txt (a contact channel, a change marker, a post of the building, a place), or one of them with a particle, a title or
  * (a place) its suffix? The rules that read a name from its place ask this; a label with a colon does not. */
@@ -1084,10 +1106,35 @@ static int grid_row(const mk_pii_stream *st, int ws, const char **text, int *nro
     return 0;
 }
 
-/* honorifics, closing words and job titles after the name: attached, or in the next word after one space */
-static unsigned after_classes(const mk_pii_stream *st, const nm_word *w, int we)
+/* 1.1: 배상 at stream position p closes its line: it ends its word, and after it come at most one full stop, then only spaces and then the end of the stream, the line or the page, a cell gap or a bracket ("(인)") */
+static int baesang_closes(const mk_pii_stream *st, int p)
 {
-    unsigned cls = w->tcls;
+    int q;
+    if (AT(p) != 0xBC30u || AT(p + 1) != 0xC0C1u || HS(AT(p + 2))) return 0;
+    q = p + 2;
+    if (AT(q) == '.') q++;
+    while (AT(q) == ' ') q++;
+    return q >= st->n || AT(q) == MK_TOK_LB || AT(q) == MK_TOK_PAGE_END || AT(q) == MK_TOK_GAP || AT(q) == '(';
+}
+
+/* 1.1: "배상" closes a letter (홍길동 배상) and is also the word for damages (배상 책임): it is an honorific only where it closes its line. cls: the classes of the chain of suffixes [a, b) at the end of a word; they are returned without
+ * an honorific that only a 배상 elsewhere gave */
+static unsigned baesang_cls(const mk_pii_stream *st, int a, int b, unsigned cls)
+{
+    uint32_t rest[24];
+    unsigned other = 0;
+    int i, p, n = 0;
+    for (p = a; p + 1 < b && !(AT(p) == 0xBC30u && AT(p + 1) == 0xC0C1u); p++) { }
+    if (p + 1 >= b || baesang_closes(st, p)) return cls;
+    for (i = a; i < b && n < 24; i++) if (i != p && i != p + 1) rest[n++] = st->cp[i];
+    tail_chain(rest, 0, n, 0, &other);
+    return (cls & ~(unsigned)MK_NM_HON) | (other & MK_NM_HON);
+}
+
+/* honorifics, closing words and job titles after the name: attached (from se, the end of the name), or in the next word after one space */
+static unsigned after_classes(const mk_pii_stream *st, const nm_word *w, int se, int we)
+{
+    unsigned cls = baesang_cls(st, se, we, w->tcls);
     int p = we, q;
     cls |= (unsigned)closer_at(st, p, NULL);
     if (AT(p) == ' ') {
@@ -1096,7 +1143,7 @@ static unsigned after_classes(const mk_pii_stream *st, const nm_word *w, int we)
         if (HS(AT(p))) {
             unsigned c2 = 0;
             for (q = p; q < st->n && HS(st->cp[q]); q++) { }
-            if (tail_chain(st->cp, p, q, 0, &c2)) cls |= c2;
+            if (tail_chain(st->cp, p, q, 0, &c2)) cls |= baesang_cls(st, p, q, c2);
         }
     }
     return cls & (MK_NM_HON | MK_NM_TITLE);
@@ -1158,7 +1205,7 @@ static int bracket_evidence(const mk_pii_stream *st, const uint32_t *wp, const n
         if (HS(AT(p))) {                                                             /* a title or an honorific after the bracket */
             unsigned cls = 0;
             for (q = p; q < st->n && HS(st->cp[q]); q++) { }
-            if (tail_chain(st->cp, p, q, 0, &cls) && (cls & (MK_NM_HON | MK_NM_TITLE))) return 1;
+            if (tail_chain(st->cp, p, q, 0, &cls) && (baesang_cls(st, p, q, cls) & (MK_NM_HON | MK_NM_TITLE))) return 1;
         }
         for (p = ws - 2; p >= 0 && AT(p) == ' '; p--) { }                              /* Latin words just before the bracket */
         if (p >= 0 && IS_ALPHA(AT(p))) {
@@ -1177,7 +1224,7 @@ static int bracket_evidence(const mk_pii_stream *st, const uint32_t *wp, const n
     if (HS(AT(p))) {                                                                 /* "박정훈 (Latin) 이사" */
         unsigned cls = 0;
         for (q = p; q < st->n && HS(st->cp[q]); q++) { }
-        if (tail_chain(st->cp, p, q, 0, &cls) && (cls & (MK_NM_HON | MK_NM_TITLE))) return 1;
+        if (tail_chain(st->cp, p, q, 0, &cls) && (baesang_cls(st, p, q, cls) & (MK_NM_HON | MK_NM_TITLE))) return 1;
     }
     return 0;
 }
@@ -1322,8 +1369,12 @@ static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *o
         if (lab && (strong || (w.nsyl >= 3 && all_giv && !modifier))) { conf = given_ok && !role ? MK_CONF_HIGH : MK_CONF_MEDIUM; var = VB_LABEL; }
         else if (gridlike && (label_above(st, ws, we, 1, &label, &gn) || grid_row(st, ws, &label, &gn))) { conf = (w.nsyl >= 3 || gn < 2 || row_has_long_name(st, ws)) ? MK_CONF_MEDIUM : MK_CONF_LOW; var = VB_ABOVE; }      /* a word of two syllables in a row of roles with no name of three beside it: shown, Low, unchecked */
         else if (w.nsyl >= 2) {                                                       /* an honorific or a closing mark names a person whatever the length of the name (WP-2.3: 강영님); the rest needs three syllables */
-            unsigned cls = after_classes(st, &w, we);
-            if (cls & MK_NM_HON) { conf = MK_CONF_MEDIUM; var = VB_HONOR; }
+            unsigned cls = after_classes(st, &w, se, we);
+            if (cls & MK_NM_HON) {
+                conf = MK_CONF_MEDIUM; var = VB_HONOR;
+                /* 1.1: "배상" closes a letter (홍길동 배상) and is also the word for damages (피해 배상): where it is the honorific, glued or the next word, a word of two syllables that no list vouches for is shown, Low, unchecked */
+                if (w.nsyl == 2 && ((w.tcls & MK_NM_HON) ? baesang_closes(st, se) : AT(we) == ' ' && baesang_closes(st, we + 1)) && !(namelike && list_before(st, out, a1, ws))) conf = MK_CONF_LOW;
+            }
             else if (w.nsyl >= 3 && (cls & MK_NM_TITLE) && (given_ok || (map && namelike))) { conf = MK_CONF_MEDIUM; var = VB_TITLE; }
             else if (namelike && list_before(st, out, a1, ws)) { conf = MK_CONF_MEDIUM; var = VB_LIST; }
             else if (namelike && bracket_evidence(st, wp, &w, ws, we)) { conf = MK_CONF_MEDIUM; var = VB_BRACKET; }
@@ -1337,7 +1388,7 @@ static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *o
         }
     }
     if (!conf && c->context && lab && w.nsyl >= 3 && last_giv && !modifier) { conf = MK_CONF_LOW; var = VB_LABEL; }
-    if (!conf && allow_sweep && c->sweep && !modifier && (given_ok || (w.comp && w.nsyl == 4)) && !address_word(st, ws, we, wp, n)) { conf = MK_CONF_LOW; var = VC_SWEEP; }
+    if (!conf && allow_sweep && c->sweep && !modifier && (given_ok || (w.comp && w.nsyl == 4)) && !address_word(st, ws, we, wp, n) && !stopped_across_break(st, c, ws, we)) { conf = MK_CONF_LOW; var = VC_SWEEP; }      /* 1.1: not the second half of a stop word that the line break cut */
     if (!conf) return 0;
     if (sk == 2 && !(given_ok && ((var == VB_LABEL && strong && conf >= MK_CONF_MEDIUM) || var == VB_HONOR || var == VB_ABOVE || var == VB_LIST || var == VB_BRACKET || var == VB_NUMBER))) return 0;
     if (is_org_end(wp[w.ne - 1]) && !(var == VB_LABEL && strong)) return 0;                  /* 차주사 대표, 채권단 귀하: a company or a group, a person only after a label with a colon (WP-2.3b) */
@@ -1413,7 +1464,7 @@ static void scan_spaced(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml
                 else {
                     unsigned cls;
                     memset(&w0, 0, sizeof w0);
-                    cls = after_classes(st, &w0, we2);
+                    cls = after_classes(st, &w0, we2, we2);
                     if (j == 0 && ((cls & MK_NM_HON) || (len >= 3 && (cls & MK_NM_TITLE)))) { conf = MK_CONF_MEDIUM; var = VB_SPACED; }       /* a mark after: the run must start with the name (김 이 박 최 정 귀하 is no person) */
                 }
                 if (!conf) continue;

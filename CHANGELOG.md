@@ -29,6 +29,7 @@ This version also corrects four faults that left private data behind on the comp
 
 - Six digits that turn up in the raw data of a picture by chance no longer stop a save.
 - Everyday words, parts of addresses and names of cities and districts are listed less often as possible names.
+- Words of legal language such as 손해배상, 하여금 and 형사사건 are no longer listed as possible names, also where a line break splits such a word. 배상 counts as a letter closing only at the end of a line, and a two-syllable word before it is listed unticked.
 - The warnings of a result are grouped: one sentence for each kind, with its pages.
 
 ### Private data

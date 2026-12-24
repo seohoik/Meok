@@ -3,6 +3,8 @@
 # [seed]  the list printed in design 5.3.3, copied unchanged.
 # [added] words added by WP-1.5 on general vocabulary (finance and office language), chosen before any measurement on names-prose.pdf.
 # The user's own "항상 제외" words come from settings.ini and are merged at run time (mk_pii_run.stop_words); they are not stored here.
+# A tilde marks an agreement entry (1.1): a noun of two syllables that ends in a vowel. It stops like any word, except when 은, 이, 을 or 과 follows it, alone or before what may follow a name (a particle, a title, an honorific):
+# these particles follow a final consonant, so the word is not that noun with a particle and is judged as any other word (조세은 and 조세은에게 can be a name; 조세는, 조세를 and 조세이다 stay stopped).
 # Regenerate the C tables with: python3 tools/gen_tables.py
 [seed]
 이사 이사회 이사장 이자 이자율 이익 이상 이하 이후 이전 이번 이용 이메일
@@ -127,3 +129,21 @@
 
 # [1.1] words that the reading of a scan leaves standing alone: the label of a serial number, the first half of 부산광역시 and 전자우편, districts of Seoul that are nobody's name (강동구 and 강남구 could be).
 시리얼 부산광 전자우 마포구 노원구 양천구 은평구 구로구 금천구 도봉구 성북구 용산구 서초구 송파구
+
+# [legal] added 2026-12-24 after a tester's report (손해, 하여금 and a wrapped 형사사건 were listed as names): words of legal and litigation language that begin with a surname syllable.
+하여금 가압류 가처분 가해자 가집행 가등기 감정인 강제집행 고소인 고발인 고등법원 공무원 기판력 민사소송 민사사건 반드시
+변호인 부당이득 사해행위 상대방 소외인 손해배상 피해배상 국가배상 신의칙 신빙성 연대보증 원상회복 위자료 위약금 인과관계 임대차
+주위적 지체상금 피해자 피해액 피고인 피의자 피상속인 하급심 형사사건 형사소송 형사처벌 형사책임 형사재판 형사절차 형사고소 형사고발
+사건 사실 사법 사망 사업 사안 판결 판단 변론 공판 공탁 공증 공범 공익 구속 구형
+기일 기망 금전 금원 도달 도급 도산 민법 반환 반면 배임 배척 범행 부당 부칙 부본
+상속 상법 서증 성년 성질 소멸 소급 소득 소환 승낙 시점 신문 신병 심판 심급 심문
+양형 오인 원심 원물 위법 위헌 위증 위약 유책 유언 유증 유족 은닉 은행 이혼 인낙
+장물 전속 전심 정본 정황 제척 조문 주장 지목 진술 추심 추완 추인 추징 표현 현존
+형벌 형법 형량 형식 형평
+# agreement entries (the tilde, see the top of the file)
+가해~ 강제~ 경과~ 경고~ 경우~ 경위~ 경매~ 경제~ 고소~ 공소~ 구제~ 구체~ 국가~ 국내~ 국세~ 국제~
+국회~ 권고~ 금지~ 기소~ 문제~ 민사~ 반소~ 방해~ 방어~ 방조~ 범위~ 범죄~ 변제~ 부과~ 사기~ 사유~
+사해~ 상계~ 상고~ 상소~ 상해~ 선고~ 소외~ 손해~ 승계~ 승소~ 시가~ 시기~ 시효~ 심리~ 여기~ 여지~
+연대~ 연유~ 예고~ 예비~ 예외~ 원고~ 위조~ 유죄~ 유추~ 유치~ 인도~ 인지~ 임대~ 전부~ 전세~ 제기~
+제소~ 제재~ 조서~ 조세~ 주거~ 지위~ 지체~ 판사~ 판시~ 판례~ 편취~ 표시~ 피고~ 피해~ 형사~ 호소~
+화해~

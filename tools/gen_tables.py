@@ -142,9 +142,16 @@ def build() -> str:
                 tails[key] = tails.get(key, 0) | cls_of[sec]
     # ---- stop list: "기준*" is an open stem (WP-2.3): it also stops when a noun-forming suffix follows (기준일) ----
     stopset: set[tuple[int, ...]] = set()
-    opens: dict[tuple[int, ...], int] = {}     # 1: a noun-forming suffix may follow ("기준*"), 2: a place suffix may follow (WP-2.3c rework: "수원+" stops 수원시, 강남구)
+    opens: dict[tuple[int, ...], int] = {}     # 1: a noun-forming suffix may follow ("기준*"), 2: a place suffix may follow (WP-2.3c rework: "수원+" stops 수원시, 강남구), 3: an agreement entry (1.1: "조세~")
     for _, toks, where in lines("ko_name_stop.txt"):
         for t in toks:
+            if t.endswith("~"):     # 1.1: a noun of two syllables that ends in a vowel: the matcher does not let it stop a word when 은 이 을 과 follows it, alone or before what may follow a name
+                key = tuple(seq(t[:-1], where, MAX_STOP))
+                if len(key) != 2 or key[1] % 28 != 0:
+                    die(f"{where}: {t!r}: an agreement entry has two syllables and ends in a vowel")
+                stopset.add(key)
+                opens[key] = 3
+                continue
             key = tuple(seq(t.rstrip("*+"), where, MAX_STOP))
             stopset.add(key)
             if t.endswith("*"):
@@ -216,7 +223,7 @@ def build() -> str:
     w("")
     w(f"const mk_nm_stop mk_nm_stops[{len(stops)}] = {{")
     for k in stops:
-        w(f"    {{ {len(k)}, {opens.get(k, 0)}, {{ " + ", ".join(str(x) for x in k) + " } },  /* " + "".join(chr(S0 + x) for x in k) + (" open" if k in opens else "") + " */")
+        w(f"    {{ {len(k)}, {opens.get(k, 0)}, {{ " + ", ".join(str(x) for x in k) + " } },  /* " + "".join(chr(S0 + x) for x in k) + (" agreement" if opens.get(k) == 3 else " open" if k in opens else "") + " */")
     w("};")
     w(f"const int mk_nm_n_stops = {len(stops)};")
     w("")
