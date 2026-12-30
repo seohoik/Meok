@@ -555,9 +555,15 @@ void canvas_on_boxes(dt_boxes *b)
             if (!cv.known[p]) { cv.known[p] = 1; cv.nknown++; }
         }
         if (changed) {
+            /* 1.1: the page that the person looks at stays where it is. A page that was gone to is gone to again (its place may have been cut off at the end of the estimated document); otherwise
+             * the first page below the top edge holds the view, and the gap above it is counted in pixels. The page before it was the anchor, and its own change of size moved the view away. */
             Anchor a = anchor_at(cv.cw / 2, 0);
+            int p = cv.page_override >= 0 && cv.page_override < cv.npages ? cv.page_override : page_at_y(cv.sy + cv.pad), gap = cv.sy - cv.ytop[p];
             layout();
             anchor_apply(&a);
+            if (cv.page_override >= 0) cv.sy = cv.ytop[p] - cv.pad;
+            else if (gap <= 0) cv.sy = cv.ytop[p] + gap;
+            clamp_scroll();
             after_view_change();
         }
     }

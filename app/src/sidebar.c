@@ -432,8 +432,15 @@ void sidebar_page_changed(void)
 
 void sidebar_pages_changed(void)
 {
+    int row = -1, was = 0;
     if (sb.npages != canvas_pages()) sb.npages = canvas_pages();
+    else if (sb.ytop && sb.npages > 0) {                   /* 1.1: the sizes of the pages change the height of the rows: the row of the current page (or, when it is not in view, the first one that is) stays where it is */
+        row = sb.cur;
+        if (row < 0 || row >= sb.npages || sb.ytop[row + 1] <= sb.sy || sb.ytop[row] >= sb.sy + view_h()) row = page_row_at(tab_h());
+        if (row >= 0) was = sb.ytop[row];
+    }
     relayout();
+    if (row >= 0 && sb.ytop) sb.sy += sb.ytop[row] - was;
     if (sb.visible) changed();
 }
 
