@@ -1075,8 +1075,8 @@ static void make_inside(mk_pii_item *it, int from_uid)
 /* Any unchecked Low-confidence name hit (whether layer (b) weak context or layer (c) sweep) is upgraded when confirmed elsewhere (WP-4.7, R11). */
 static int upgradable(const mk_pii_item *it) { return it->h.type == MK_PII_NAME && !it->h.checked && it->h.conf == MK_CONF_LOW; }
 
-/* 1.1: is the item a name that may stand for the match with these tags? The letters of one name inside other words do not stand for another name that begins there ("정하나 은행" where 정하나 and 하나은 are confirmed: the
- * hit "하나 은" was ticked, and 정 stayed). */
+/* 1.1: is the item a name that may stand for the match with these tags? The letters of one name inside other words do not stand for another name that they share a syllable with ("정하 나라" where 하나 and 정하
+ * are confirmed: the hit "하 나" was ticked, and 정 stayed). */
 static int same_place(const mk_pii_item *it, unsigned tags) { return it->h.type == MK_PII_NAME && ((tags & MK_TAG_INSIDE_WORD) || !(it->x.tags & MK_TAG_INSIDE_WORD)); }
 
 /* base: where the hits that this pass adds for the page begin (a page has two texts when it was recognised: 1.0.1). */

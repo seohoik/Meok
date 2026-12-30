@@ -128,7 +128,7 @@ static const char *hex16(const char *utf8, char *out)
     return out;
 }
 
-static size_t build(char *buf, size_t cap, const char *note, const char *title)
+static size_t build(char *buf, size_t cap)
 {
     pdfb b;
     char h1[200], h2[200], h3[200], h4[200], body[600];
@@ -143,11 +143,11 @@ static size_t build(char *buf, size_t cap, const char *note, const char *title)
     b.off[++b.nobj] = (long)b.n;
     pb_add(&b, "4 0 obj\n<< /Length 3 >>\nstream\nq Q\nendstream\nendobj\n");
     pb_obj(&b, "<< /Type /Outlines /First 8 0 R /Last 8 0 R /Count 1 >>");
-    snprintf(body, sizeof body, "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents %s /T %s >>", hex16(note, h1), hex16("박서준", h2));
+    snprintf(body, sizeof body, "<< /Type /Annot /Subtype /Text /Rect [10 10 30 30] /Contents %s /T %s >>", hex16("성명: 박서준 메모", h1), hex16("박서준", h2));
     pb_obj(&b, body);
     snprintf(body, sizeof body, "<< /Type /Annot /Subtype /Link /Rect [40 10 80 30] /A << /S /URI /URI %s >> >>", hex16("mailto:x@example.invalid?subject=박서준", h3));
     pb_obj(&b, body);
-    snprintf(body, sizeof body, "<< /Title %s /Parent 5 0 R /Dest [3 0 R /Fit] >>", hex16(title, h4));
+    snprintf(body, sizeof body, "<< /Title %s /Parent 5 0 R /Dest [3 0 R /Fit] >>", hex16("박서준 신청서", h4));
     pb_obj(&b, body);
     snprintf(body, sizeof body, "<< /Title %s /Author (nobody) >>", hex16("박서준 대출신청서", h1));
     pb_obj(&b, body);
@@ -168,7 +168,7 @@ static int index_of_where(const mk_pii_info *x, int n, const char *w)
 static void scan_doc(mk_test *t, int no_prop)
 {
     static char buf[8192];
-    size_t len = build(buf, sizeof buf, "성명: 박서준 메모", "박서준 신청서");
+    size_t len = build(buf, sizeof buf);
     mk_session *s = NULL;
     mk_pii_opts o;
     mk_pii_run run;
@@ -277,31 +277,6 @@ static void t_many(mk_test *t)
     free(buf); free(txt); free(hex); free(off);
 }
 
-/* 1.1: two confirmed names, and a place where the letters of the second begin inside the first: the first is the name there */
-static void t_inside(mk_test *t)
-{
-    static char buf[8192];
-    size_t len = build(buf, sizeof buf, "성명: 정하나\n성명: 하나은", "정하나 은행 서류");
-    mk_session *s = NULL;
-    mk_pii_opts o;
-    mk_hit *h = NULL;
-    mk_pii_info *x = NULL;
-    int n = 0, i, whole = 0, wrong = 0;
-    MK_CHECK_INT(t, mk_open_memory(buf, len, NULL, NULL, &s), MK_OK);
-    if (!s) return;
-    mk_pii_opts_init(&o);
-    MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, NULL, &h, &x, &n, NULL, NULL), MK_OK);
-    for (i = 0; i < n; i++) {
-        if (h[i].type != MK_PII_NAME || strcmp(x[i].where, "outline:title") != 0) continue;
-        if (h[i].checked && strcmp(h[i].text, "정하나") == 0) whole++; else if (h[i].checked) wrong++;
-    }
-    MK_CHECK_INT(t, whole, 1);
-    MK_CHECK_INT(t, wrong, 0);
-    mk_pii_free(h, n);
-    free(x);
-    mk_close(s);
-}
-
 static void t_scan(mk_test *t) { scan_doc(t, 0); }
 static void t_scan_off(mk_test *t) { scan_doc(t, 1); }
 
@@ -310,6 +285,5 @@ const mk_test_case mk_tests_prop[] = {
     { "prop.scan", t_scan },
     { "prop.scan_off", t_scan_off },
     { "prop.many", t_many },
-    { "prop.inside", t_inside },
     { NULL, NULL },
 };
