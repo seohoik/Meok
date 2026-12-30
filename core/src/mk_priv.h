@@ -93,6 +93,10 @@ mk_status mk_open_owned_stamped(unsigned char *bytes, size_t len, const char *pa
 int mk_recovery_forced_dirty(mk_session *s);
 void mk_recovery_force_dirty(mk_session *s);       /* 1.0.3: the journal cannot be trusted to say so any more */
 
+/* 1.1 (mk_pages_graft.c): to be called before pdf_bake_document(ctx, pdf, annots, widgets), in the same journal operation. The engine forgets the layer of an annotation that it paints into its
+ * page, so a comment or a field on a layer that is off appeared: the layer goes to what is painted. And it named the pictures of two annotations alike in some files. */
+void mk_before_bake(fz_context *ctx, pdf_document *pdf, int annots, int widgets);
+
 /* 1.0.1: the objects a walk has met, by number (mk_objset.c). A file can chain its bookmarks in a circle or hang one branch under several entries; a walk that asks here first
  * meets every object once, whatever the links say. mk_objset_new_obj: 1 the first time (and for a direct object, which cannot be part of a circle), 0 when it was met before.
  * mk_objset_drop accepts a set that was never used. */

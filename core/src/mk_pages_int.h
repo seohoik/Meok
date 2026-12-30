@@ -33,5 +33,6 @@ int  mk_gone_cut(fz_context *ctx, mk_gone *g, const mk_numset *alive);          
 /* ---- mk_pages_graft.c: what a page of another file brings along */
 void     mk_append_page(fz_context *ctx, pdf_document *pdf, pdf_obj *ref);
 pdf_obj *mk_graft_page(fz_context *ctx, pdf_graft_map *map, pdf_document *dst, pdf_document *src, int page);
+void     mk_graft_layers(fz_context *ctx, pdf_graft_map *map, pdf_document *dst, pdf_document *src);
 
 #endif

@@ -377,6 +377,36 @@ static void t_gone(mk_test *t)
     mk_close(s);
 }
 
+/* 1.1: the layer of an added page is off in the window too, before the file is saved, and again after a step back and forth. */
+static void t_layers(mk_test *t)
+{
+    static const char *const o[] = { "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Properties << /L 5 0 R >> >> /Contents 4 0 R >>", "<< /Length 25 >>\nstream\n/OC /L BDC % PG-0009\nEMC \nendstream",
+        "<< /Type /OCG /Name (Draft) >>" };
+    char dir[1024], other[1100], buf[8192];
+    const char *const names[] = { "layer.pdf" };
+    mk_session *s = open_doc(t, 2, 1, 0);
+    mk_plan_entry plan[3];
+    int src = 0, round;
+    if (!s) return;
+    scratch(dir, sizeof dir);
+    snprintf(other, sizeof other, "%s\\layer.pdf", dir);
+    MK_CHECK_INT(t, mk_os_write_file(other, buf, build_objs(buf, sizeof buf, o, 5), NULL), 0);
+    MK_CHECK_INT(t, mk_pages_attach(s, other, NULL, &src), MK_OK);
+    MK_CHECK_INT(t, pdf_count_layers(s->ctx, s->pdf), 0);                                         /* the engine has read the list of layers, as after a page was drawn */
+    plan[0] = E(0, 0, 0); plan[1] = E(1, 0, 0); plan[2] = E(0, 1, 0);
+    MK_CHECK_INT(t, mk_pages_apply(s, plan, 3, MK_PAGES_BM_KEEP, NULL), MK_OK);
+    for (round = 0; round < 2; round++) {
+        pdf_obj *g = pdf_dict_getp(s->ctx, pdf_lookup_page_obj(s->ctx, s->pdf, 1), "Resources/Properties/L");
+        MK_CHECK_INT(t, pdf_is_ocg_hidden(s->ctx, s->pdf, NULL, "View", g), 1);
+        MK_CHECK_INT(t, mk_undo(s), MK_OK);
+        MK_CHECK_INT(t, pdf_count_layers(s->ctx, s->pdf), 0);
+        MK_CHECK_INT(t, mk_redo(s), MK_OK);
+    }
+    mk_close(s);
+    rm_scratch(dir, names, 1);
+}
+
 static void t_blank_foreign_extract(mk_test *t)
 {
     char dir[1024], other[1100], target[1100], img[16384];
@@ -813,6 +843,7 @@ const mk_test_case mk_tests_pages[] = {
     { "pages.apply.blank_foreign_extract", t_blank_foreign_extract },
     { "pages.extract.plan", t_extract_plan },
     { "pages.apply.gone", t_gone },
+    { "pages.apply.layers", t_layers },
     { "pages.attach.not_pdf", t_attach_not_pdf },
     { "pages.source.read_detach", t_source_read_detach },
     { NULL, NULL }

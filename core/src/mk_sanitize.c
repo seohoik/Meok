@@ -720,6 +720,7 @@ void mk_san_run(fz_context *ctx, mk_session *s, mk_san *z, const mk_cleanup *pri
     if (o->comments == MK_SAN_COMMENTS_FLATTEN || ff) {                                  /* the flatten of 5.5: pdf_bake_document (it swallows its own errors, so check) */
         int fa = o->comments == MK_SAN_COMMENTS_FLATTEN;
         if ((fa && z->cm_n > 0) || (ff && z->fm_n > 0)) {
+            mk_before_bake(ctx, doc, fa, ff);
             pdf_bake_document(ctx, doc, fa, ff);
             bake_check(ctx, doc, fa, ff);
             if (fa) z->cm_flat = z->cm_n;

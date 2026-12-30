@@ -586,12 +586,20 @@ int mk_can_redo(mk_session *s)
     return v;
 }
 
+/* 1.1: the engine reads the list of layers when it first draws a page and keeps it. An operation can bring layers (pages of another file), so it is read anew after a step back or forth: a layer
+ * that the engine does not know is shown, also when the document has it switched off. */
+static void forget_layers(mk_session *s)
+{
+    pdf_drop_ocg(s->ctx, s->pdf);
+    s->pdf->ocg = NULL;
+}
+
 mk_status mk_undo(mk_session *s)
 {
     mk_status st = MK_OK;
     if (!s) return MK_E_ARG;
     if (moves_content(mk_undo_title(s))) s->contents++;                    /* the step that is taken back */
-    fz_try(s->ctx) { pdf_undo(s->ctx, s->pdf); s->generation++; mk_mark_all_changed(s); mk_forget_resources(s); }
+    fz_try(s->ctx) { pdf_undo(s->ctx, s->pdf); forget_layers(s); s->generation++; mk_mark_all_changed(s); mk_forget_resources(s); }
     fz_catch(s->ctx) st = mk_fail_fz(s, s->ctx, MK_E_ARG, "NOTHING_TO_UNDO", "undo failed");
     return st;
 }
@@ -600,7 +608,7 @@ mk_status mk_redo(mk_session *s)
 {
     mk_status st = MK_OK;
     if (!s) return MK_E_ARG;
-    fz_try(s->ctx) { pdf_redo(s->ctx, s->pdf); s->generation++; mk_mark_all_changed(s); mk_forget_resources(s); }
+    fz_try(s->ctx) { pdf_redo(s->ctx, s->pdf); forget_layers(s); s->generation++; mk_mark_all_changed(s); mk_forget_resources(s); }
     fz_catch(s->ctx) st = mk_fail_fz(s, s->ctx, MK_E_ARG, "NOTHING_TO_REDO", "redo failed");
     if (st != MK_OK || moves_content(mk_undo_title(s))) s->contents++;     /* the step that was done again */
     return st;

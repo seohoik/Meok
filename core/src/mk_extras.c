@@ -28,6 +28,7 @@ static void op_flatten(fz_context *ctx, mk_session *s, void *p)
 {
     const int *w = (const int *)p;
     int i, n = pdf_count_pages(ctx, s->pdf);
+    mk_before_bake(ctx, s->pdf, w[0], w[1]);
     pdf_bake_document(ctx, s->pdf, w[0], w[1]);
     for (i = 0; i < n; i++) {                                           /* the check: nothing that should be gone is left */
         pdf_obj *arr = pdf_dict_get(ctx, pdf_lookup_page_obj(ctx, s->pdf, i), PDF_NAME(Annots));
