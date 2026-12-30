@@ -390,7 +390,7 @@ def main():
         return "bookmarks", bad
 
     def shared_content():
-        """Content that a page which stays has in common with the removed one stays, also in a damaged file where the removed page is that content itself."""
+        """What a page which stays has in common with the removed one stays: content, also in a damaged file where the removed page is that content itself, and a form field that both show."""
         bad = []
         for name in ("shared", "double"):
             d = Pdf()
@@ -403,6 +403,13 @@ def main():
             d.save(work / (name + ".pdf"))
             run(bad, "pages", name + ".pdf", "--delete", "1", "-o", name + ".out.pdf")
             look(bad, name + ".out.pdf", there=["common line", "second page"])
+        d = three("/Annots [@w]", "/Annots [@w]")
+        d.put("f", "<< /FT /Tx /T (both) /V (KEPTVALUE) /Kids [@w] >>")
+        d.put("w", "<< /Type /Annot /Subtype /Widget /Rect [40 40 200 60] /Parent @f /F 4 >>")
+        d.cat = "/AcroForm << /Fields [@f] >>"
+        d.save(work / "widget.pdf")
+        run(bad, "pages", "widget.pdf", "--delete", "2", "-o", "widget.out.pdf")
+        look(bad, "widget.out.pdf", gone=("SECRET", "/Kids[]"), there=["KEPTVALUE", "/AcroForm"])
         return "shared_content", bad
 
     def field_circle():

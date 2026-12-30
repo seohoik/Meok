@@ -463,12 +463,13 @@ static int prune_form(fz_context *ctx, pdf_document *pdf, pdf_obj *form, mk_gone
 
 /* pdf_rearrange_pages strips from every field's /Kids the widgets whose /P (the page they sit on) is not a retained page, and a
  * widget without /P counts as "not retained": an optional entry that many producers leave out. So before it runs, every widget
- * that is a kid of a field gets its page written into /P (the page whose /Annots lists it; harmless and standard). */
-static void set_widget_pages(fz_context *ctx, pdf_obj **pages, int npages)
+ * that is a kid of a field gets its page written into /P (the page whose /Annots lists it; harmless and standard).
+ * 1.1: only the pages that stay are asked. A widget that a removed page lists as well got that page, and the field lost its widget. */
+static void set_widget_pages(fz_context *ctx, pdf_obj **pages, const unsigned char *stays, int npages)
 {
     int i, j;
     for (i = 0; i < npages; i++) {
-        pdf_obj *page = pages[i], *an = pdf_dict_get(ctx, page, PDF_NAME(Annots));
+        pdf_obj *page = pages[i], *an = stays[i] ? pdf_dict_get(ctx, page, PDF_NAME(Annots)) : NULL;
         int na = pdf_array_len(ctx, an);
         for (j = 0; j < na; j++) {
             pdf_obj *a = pdf_array_get(ctx, an, j);
@@ -1099,7 +1100,7 @@ static void apply_body(fz_context *ctx, mk_session *s, void *vp)
         }
         for (k = 1; k <= ns; k++) if (w.map[k]) mk_graft_layers(ctx, w.map[k], pdf, s->sources[k]->pdf);          /* 1.1: a layer that is off in its file stays off */
 
-        if (w.st.acroform) set_widget_pages(ctx, w.opage, n0);
+        if (w.st.acroform) set_widget_pages(ctx, w.opage, w.gone.stays, n0);
         explicit_nonascii_dests(ctx, pdf, w.opage, n0, w.st.outlines, w.st.openaction);
 
         /* 6 MuPDF builds the new page tree and prunes bookmarks, links and named destinations that name removed pages */
