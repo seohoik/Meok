@@ -22,6 +22,7 @@
  *     (the mouse as real messages to the canvas; -pt takes a point on a page in points from its top left)
  *   thumb-click <page>   thumb-rclick <page>   outline-click <row>   sidebar-wheel <delta>        (sidebar)
  *   dt-fault <kind>  (1.0.3: the next job of this kind on the doc thread, J_* in docthread.c, meets an engine error that nothing catches)
+ *   dt-hold <ms>     (1.1: a job on the doc thread that takes this long and cannot be stopped, as an edit or a save of a large file)
  *   clear            (empties the text box that has the keyboard)
  *   find <text>      (the text goes into the search box in one piece, as a paste)
  *   ime <text>   ime-end        (simulates the Korean IME's composition in the search box: the last character of text is still composing)
@@ -200,6 +201,8 @@ static int tokenise(char *s, char **tok, int max)
     }
     return n;
 }
+
+static int hold_job(mk_session *s, void *ms) { (void)s; Sleep((DWORD)(INT_PTR)ms); return 0; }              /* dt-hold */
 
 static int is_idle(void)
 {
@@ -612,6 +615,7 @@ static void run_command(char *line)
     else if (!strcmp(t[0], "shot") && n >= 2) do_shot(t[1]);
     else if (!strcmp(t[0], "dump-state") && n >= 2) do_dump(t[1]);
     else if (!strcmp(t[0], "dt-fault") && n >= 2) dt_test_fault(atoi(t[1]));                      /* 1.0.3: the next job of this kind (docthread.c, J_*) meets an engine error that nothing catches */
+    else if (!strcmp(t[0], "dt-hold") && n >= 2) dt_job(hold_job, (void *)(INT_PTR)atoi(t[1]));
     else if (!strcmp(t[0], "quit")) finish();
     else if (!strcmp(t[0], "open-private") && n >= 2) { resolve(t[1], path, 1040); frame_open_file_ex(path, 0, 1); }
     else if (!strcmp(t[0], "hist-flush")) frame_view_flush();

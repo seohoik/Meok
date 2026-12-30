@@ -1225,6 +1225,7 @@ static void dt_open_ex(const char *path_utf8, unsigned doc, int recover, const c
     snprintf(dt.open_rdir, sizeof dt.open_rdir, "%s", rdir ? rdir : "");
     dt.open_doc = doc;
     dt.has_open = 1;
+    dt.has_close = 0;                                      /* 1.1: a close that is still waiting is done by the open itself; carried out after it, it closed the new document (a blank window until the program was started again) */
     dt.doc_shared = doc;
     dt.nwant = dt.ntwant = dt.ntq = 0;
     oq_clear();
