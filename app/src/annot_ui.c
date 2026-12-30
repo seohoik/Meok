@@ -52,6 +52,7 @@ typedef struct {
     int      known;                       /* 1.0.3: the job had a session: the next four and the list say what is in the document */
     int      dirty, can_undo, can_redo, expect;
     int      redacted;                    /* 1.1: a redaction is in the document and not in a file yet */
+    int      before, state, contents;     /* 1.1: mk_change_count before the job and after it, mk_content_count after it */
     char     undo_title[48], done_title[48];
     int      sel_page, sel_id, sel_kind;  /* an annotation just made: select it (page 1-based) */
     char     path[1040];
@@ -245,6 +246,7 @@ static int job_run(mk_session *s, void *arg)
         goto post;
     }
     mk_annot_set_default_author(j->author);
+    r->before = mk_change_count(s);
     title = mk_undo_title(s);
     snprintf(r->done_title, sizeof r->done_title, "%s", title ? title : "");
     switch (j->op) {
@@ -308,6 +310,7 @@ static int job_run(mk_session *s, void *arg)
     if (j->op != AJ_EXPORT) {
         r->known = 1;
         r->redacted = red_plan_pending();
+        r->state = mk_change_count(s); r->contents = mk_content_count(s);
         r->dirty = mk_is_dirty(s); r->can_undo = mk_can_undo(s); r->can_redo = mk_can_redo(s);
         title = mk_undo_title(s);
         snprintf(r->undo_title, sizeof r->undo_title, "%s", title && r->can_undo ? title : "");
@@ -427,14 +430,6 @@ static void error_notice(const AResult *r)
     err_show(r->code, r->msg, r->path, ERR_STATUS);               /* WP-1.20: the one place (errors.c) */
 }
 
-/* 1.1: did this change what the pages say, or only the comments that lie on them? An annotation leaves the text, the selection and the places of what was found as they are; a dialog's job
- * (stamps, flattening) and the undo or redo of anything else do not. */
-static int content_moved(const AResult *r)
-{
-    if (r->op == AJ_SYNC) return 1;
-    return r->ok && (r->op == AJ_UNDO || r->op == AJ_REDO) && strncmp(r->done_title, "annot.", 6) && strcmp(r->done_title, "properties.set");
-}
-
 void annot_on_result(void *p)
 {
     AResult *r = (AResult *)p;
@@ -464,6 +459,7 @@ void annot_on_result(void *p)
         free(w);
         items_free(r->items, r->n);
         free(r);
+        red_settled();
         return;
     }
     if (!r->ok) {
@@ -473,6 +469,7 @@ void annot_on_result(void *p)
     ua.njob++; if (r->ms > ua.job_ms[r->op & 15]) ua.job_ms[r->op & 15] = r->ms;       /* the longest job of each kind (the doc thread never stalls the UI; the figure says what a render waits) */
     if (r->more) { ua.scanning = 1; ua.scan_open = r->op == AJ_LIST; }
     else if (r->op == AJ_SAVE && r->list_page == 0) ua.scanning = 0;
+    if (!r->known) red_want_off();
     if (!r->known) {                                                /* 1.0.3: the job could not say: what was unsaved is unsaved. After an engine error the state and the list are read again */
         if (r->op != AJ_LIST && r->op != AJ_SYNC) annot_sync(-1, -1, 0);
         items_free(r->items, r->n);
@@ -503,16 +500,17 @@ void annot_on_result(void *p)
         else if (r->op == AJ_SET) frame_notice(ui_w(US_AN_CHANGED));
         else if (r->op != AJ_LIST && r->op != AJ_SYNC) notice(US_AN_ADDED, annot_type_label(r->op == AJ_MARKUP ? ua.lm_kind : r->sel_kind));
     }
-    if (content_moved(r)) sel_pages_changed(r->first, r->first < 0 ? -1 : r->last);
+    if (red_contents() >= 0 && r->contents != red_contents()) sel_pages_changed(r->first <= r->last ? r->first : -1, r->last);      /* 1.1: the pages say something else (not: a comment was added) */
     if (r->op == AJ_SAVE && ed.h && ed.end_later) annot_editor_end(1);
     if (r->first <= r->last || (r->first == -1 && r->last == -1)) { canvas_pages_changed(r->first, r->last); sidebar_pages_edited(r->first, r->last); te_pages_edited(); }
     frame_title_refresh();
     frame_status_changed();
     annot_panel_changed();
     canvas_invalidate();
+    red_doc_state(r->before, r->state, r->contents, r->ok && r->op == AJ_SAVE);
     if (r->ok && r->op == AJ_SAVE && r->path[0]) {                  /* WP-1.20, Save As: the session now continues from the new file; the window follows it (nothing is unsaved: no question) */
         wchar_t *w = app_utf8_to_w(r->path);
-        if (w && _wcsicmp(w, frame_path())) { int pg = canvas_page(); items_free(r->items, r->n); free(r); frame_saved_as(w, pg); free(w); return; }
+        if (w && _wcsicmp(w, frame_path())) { int pg = canvas_page(); items_free(r->items, r->n); free(r); red_park(NULL); frame_saved_as(w, pg); red_park_done(); free(w); return; }
         free(w);
     }
     items_free(r->items, r->n);

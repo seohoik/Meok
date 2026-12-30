@@ -927,6 +927,27 @@ static void save_error_text(const dt_osaved *r, wchar_t *out, size_t n)
     }
 }
 
+/* 1.1: the document comes back with its pages in the order of the plan: what was found and marked goes with its page, turned as the page was (red_park). It was thrown away. */
+static void park_marks(void)
+{
+    RPark p;
+    int i, k = 0, n = op_kept(&og.plan);
+    memset(&p, 0, sizeof p);
+    p.from = (int *)malloc((size_t)(n + 1) * sizeof(int)); p.turn = (int *)calloc((size_t)n + 1, sizeof(int));
+    p.w = (float *)calloc((size_t)n + 1, sizeof(float)); p.h = (float *)calloc((size_t)n + 1, sizeof(float));
+    if (!p.from || !p.turn || !p.w || !p.h) { free(p.from); free(p.turn); free(p.w); free(p.h); return; }
+    for (i = 0; i < og.plan.n; i++) {
+        const OEnt *e = &og.plan.e[i];
+        if (e->removed) continue;
+        p.from[k] = e->blank || e->src != 0 ? -1 : e->page;
+        p.turn[k] = (e->rot % 360 + 360) % 360;
+        if (p.from[k] >= 0 && !canvas_page_size(e->page, &p.w[k], &p.h[k])) p.from[k] = -1;
+        k++;
+    }
+    p.n = k;
+    red_park(&p);
+}
+
 static void on_saved(dt_osaved *r)
 {
     wchar_t *target = app_utf8_to_w(r->target), m[420];
@@ -943,7 +964,7 @@ static void on_saved(dt_osaved *r)
             say(m, 0);
             annot_mark_saved();                                                   /* WP-1.20 (C22): the save wrote the annotations too; the reopen must not ask to discard them */
             og.reloading = 1;
-            if (target) { int pg = canvas_page(); frame_reopen(target, pg > r->pages ? r->pages : pg); }
+            if (target) { int pg = canvas_page(); park_marks(); frame_reopen(target, pg > r->pages ? r->pages : pg); red_park_done(); }
         } else {
             save_error_text(r, m, 420);
             say(m, 1);

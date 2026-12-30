@@ -285,6 +285,19 @@ def window_edit(c):
     c.want(len(p["ocr_pages"]) == len(c.pages) and p["hits"] == r["hits"], "after another note: pages %s, %d found, not %d" % (p["ocr_pages"], p["hits"], r["hits"]))
 
 
+def window_change(c):
+    """1.1: a stamp on a page that was read: the page is read again by itself, the list is made again, and what had been unticked stays unticked. Apply waits for that."""
+    st = c.window(SCAN + READ + "pii-row 3\nsleep 100\ndump-state read\nred-test-leak 1 \"Tel 010-7777-5678\"\ncmd CmdRedactApply\n" + WAIT + "dump-state after\n")
+    if c.bad:
+        return
+    r, p, x = st["read"]["panel"], st["after"]["panel"], st["after"]
+    off = lambda q: sorted((h["text"], h["page"]) for h in q["rows"] if h.get("kind") == "hit" and not h["checked"])
+    c.want(p["hits"] == r["hits"] + 1 and p["selected"] == r["selected"] + 1, "%d found and %d ticked, then %d and %d" % (r["hits"], r["selected"], p["hits"], p["selected"]))
+    c.want(len(off(r)) == 1 and off(p) == off(r), "unticked: %s, then %s" % (off(r), off(p)))
+    c.want(len(p["ocr_pages"]) == len(c.pages) and codes(p) == codes(r), "read: %s, warnings %s" % (p["ocr_pages"], codes(p)))
+    c.want(not x["applying"] and not x["dialog"]["title"] and x["waited"] == 1, "Apply did not wait for the new list")
+
+
 def window_other(c):
     """Another document is opened, and then the window is closed, while the pages are read."""
     make_pdf(c.d / "other.pdf", ["card", "=Resident %s end" % TEXT_NUMBER])
@@ -370,6 +383,7 @@ CASES = {
     "window_whole": (window_whole, [TEXT] + ALL),
     "window_stop": (window_stop, ["letter", "table", "form_tilted", "card", "letter", "table_fax", "letter", "card"]),
     "window_edit": (window_edit, ["letter", "card", "letter", "table_fax"]),
+    "window_change": (window_change, ["letter", "card"]),
     "window_other": (window_other, ["letter", "table", "letter", "table_fax"]),
     "window_fix": (window_fix, ["letter", "form_tilted", "table"]),
     "pasted": (pasted, ["+card_close", "+band"]),

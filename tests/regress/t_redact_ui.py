@@ -176,6 +176,67 @@ def passed(d, state):
     return [] if v["banner"] == "pass" and v["passed"] else ["the result is %r: %r" % (v["banner"], v.get("banner_text"))]
 
 
+def words(state):
+    """The text of the document that the window shows at the end (READ_ALL), without its line breaks."""
+    return " ".join(state["selection"]["text"].split())
+
+
+def reads(*want, gone=(), marks=None):
+    """After the save the window is on the new file: what it says, and what it must not say any more. marks: how many marks were ticked when the confirmation was open."""
+    def check(d, state):
+        t = words(state)
+        bad = ["%r is not in %r" % (w, t) for w in want if w not in t] + ["%r is still in %r" % (w, t) for w in gone if w in t] + passed(d, state)
+        n = dump(d, "asked")["redact"]["panel"]["selected"]
+        return bad + (["%d marks were applied, not %d" % (n, marks)] if marks is not None and n != marks else [])
+    return check
+
+
+def mark_lost(d, state):
+    """The words under a mark were written over: the mark is unticked, and the panel says so. Ctrl+Z brings the words back, and the mark with its tick."""
+    p, q = dump(d, "gone")["redact"], dump(d, "back")["redact"]
+    bad = [] if p["panel"]["selected"] == 0 and p["panel"]["warnings"] and p["marks"][0]["lost"] else ["the mark still stands where its words were: %r, warnings %r" % (p["marks"], p["panel"]["warnings"])]
+    return bad + ([] if q["panel"]["selected"] == 1 and not q["panel"]["warnings"] and not q["marks"][0]["lost"] else ["Ctrl+Z did not bring the mark back: %r" % q["marks"]])
+
+
+def list_follows(d, state):
+    """One of two was unticked. The other one is written over, then Ctrl+Z, then a stamp with a third number: the list is that of the page each time, and the tick that was taken away stays away."""
+    bad = []
+    for name, want in (("less", {B: True}), ("again", {A: False, B: True}), ("more", {A: False, B: True, "010-1234-5678": True})):
+        have = {r["text"]: r["checked"] for r in dump(d, name)["redact"]["panel"]["rows"] if r.get("kind") == "hit"}
+        if have != want:
+            bad.append("%s: the list is %r, not %r" % (name, have, want))
+    return bad
+
+
+def list_stays(d, state):
+    """What was reviewed is still there after the cleaning: one of two unticked, and a mark."""
+    p = state["redact"]["panel"]
+    return [] if (p["hits"], p["selected"], len(state["redact"]["marks"])) == (2, 2, 1) else ["%d found, %d ticked, %d marks" % (p["hits"], p["selected"], len(state["redact"]["marks"]))]
+
+
+def pages_went_along(d, state):
+    """Page 1 taken out, page 2 turned, a page put in: the ticks and the mark (the name on the second page) are on the pages that they were made on. Two of the four numbers were unticked."""
+    c = content(d / "out.pdf")
+    bad = ["%r is not in the file" % w for w in (b"P2 " + B.encode(), b"P3 900101-", b"P4 " + B.encode()) if w not in c] + ["%r is still in the file" % w for w in (b"Alice", b"234568", b"P1") if w in c]
+    n = dump(d, "asked")["redact"]["panel"]["selected"]
+    return bad + passed(d, state) + ([] if n == 2 else ["%d marks were applied, not 2" % n])
+
+
+def form_goes(d, state):
+    return reads("Name:", gone=("1234568",))(d, state) + (["the number is in the file"] if b"1234568" in content(d / "out.pdf") else [])
+
+
+def form(path):
+    """A form with a number in a field, drawn by the field's own picture."""
+    look = "/Tx BMC q BT /F1 12 Tf 2 5 Td (%s) Tj ET Q EMC" % A
+    page = "BT /F1 12 Tf 40 700 Td (Name: Alice Example) Tj ET"
+    write_objects(path, ["<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (/F1 12 Tf 0 g) /DR << /Font << /F1 5 0 R >> >> >> >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>",
+                         "<< /Length %d >>\nstream\n%s\nendstream" % (len(page), page), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (number) /V (%s) /DA (/F1 12 Tf 0 g) /F 4 /Rect [40 640 240 660] /P 3 0 R /AP << /N 7 0 R >> >>" % A,
+                         "<< /Type /XObject /Subtype /Form /BBox [0 0 200 20] /Resources << /Font << /F1 5 0 R >> >> /Length %d >>\nstream\n%s\nendstream" % (len(look), look)])
+
+
 TWO = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Resident %s end" % B), (40, 620, 12, "Signed by Alice Example today")]
 TABLE = [(30 + 70 * (i % COLS), 760 - 18 * (i // COLS), 8, "C%03d" % i) for i in range(ROWS * COLS)]
 ODD_MARK = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Other 900101 # 1234567 end")]                # a number sign is no mark of the search
@@ -185,12 +246,31 @@ EDIT = "cmd CmdEditText\nclick-pt 1 60 88\nsleep 200\nwait-idle 5000\nclear\ntyp
 HOLD = "red-hold-save 1\ncmd CmdRedactApply\nsleep 300\nred-confirm ok\nsleep 500\nwait-idle 10000\nsleep 300\nred-hold-save 0\n"
 UNDO, REDO = ("cmd %s\nsleep 300\nwait-idle 5000\n" % c for c in ("CmdUndo", "CmdRedo"))
 SAVE = "cmd CmdSave\nsleep 1200\nwait-idle 10000\nsleep 500\n"
-# name: (page, script, check); page: the lines of one page, a list of such pages, or a function that writes the file
+# 1.1: the page changes after the search or under a mark. SELECT_NAME marks "Alice Example" of the line at 700, AREA_NAME draws a mark over it; APPLY_READ applies and reads what is left
+AGENT = [(40, 700, 12, "Agent Alice Example left"), (40, 660, 12, "Other line here")]
+FIT = "zoom fit-page\nwait-idle 5000\n"
+SELECT_NAME = "drag-pt 1 73 88 150 88\nwait-idle 3000\ncmd CmdMarkSelection\nsleep 100\nwait-idle 3000\n"
+AREA_NAME = "cmd CmdMarkArea\ndrag-pt 1 74 80 146 95\nkey Esc\nsleep 100\nwait-idle 3000\n"
+APPLY_READ = APPLY.replace("red-confirm-set", "dump-state asked\nred-confirm-set") + "cmd CmdSelectAll\nsleep 200\nwait-idle 5000\ncmd CmdCopy\nsleep 100\n"
+PAGES = [[(40, 700, 12, "P1 %s end" % A)], [(40, 700, 12, "P2 %s end" % B), (40, 400, 12, "Alice Example")], [(40, 700, 12, "P3 %s end" % A)], [(40, 700, 12, "P4 %s end" % B)]]
+# name: (page, script, check); page: the lines of one page, a list of such pages, or what writes the file
 CASES = {
     "click_is_for_the_tool": (TWO, OPEN + "zoom fit-page\n" + SCAN + "pii-button close\nsleep 200\ncmd CmdEditText\nclick-pt 1 150 88\nsleep 300\nwait-idle 5000\ndump-state edit\nkey Esc\nsleep 100\nkey Esc\n"
                               "sleep 100\ncmd CmdNote\nclick-pt 1 150 128\nsleep 300\ndump-state note\n" + END, tool_takes_the_click),
     "copy_after_edit": ([(40, 700, 12, "Seoul Phone 010-1234-5678 end")], OPEN + "zoom 100\nwait-idle 5000\ndrag-pt 1 41 88 300 88\nwait-idle 5000\n" + EDIT % "Busan Phone 010-9999-0000 end" +
                         "drag-pt 1 41 88 300 88\nsleep 200\nwait-idle 5000\ncmd CmdCopy\nsleep 100\n" + END, new_text_copied),
+    "edit_then_apply": (TWO, OPEN + FIT + SCAN + "pii-row 2\nsleep 100\n" + EDIT % ("The late resident %s end" % A) + APPLY_READ + END, reads("The late resident 900101-", B, gone=("234568",), marks=1)),
+    "edit_moves_selection": (AGENT, OPEN + FIT + SELECT_NAME + EDIT % "The secret Agent Alice Example left" + APPLY_READ + END, reads("The secret Agent left", gone=("Alice", "Example"), marks=1)),
+    "edit_moves_area": (AGENT, OPEN + FIT + AREA_NAME + EDIT % "The secret Agent Alice Example left" + APPLY_READ + END, reads("The secret Agent left", gone=("Alice", "Example"), marks=1)),
+    "edit_loses_mark": (AGENT, OPEN + FIT + SELECT_NAME + EDIT % "Nobody was here" + "dump-state gone\n" + UNDO + "dump-state back\n" + END, mark_lost),
+    "edit_during_apply": (TWO, OPEN + FIT + SCAN + EDIT.split("sleep 300")[0] % ("No. resident %s end" % A) + APPLY_READ.replace("sleep 300", "sleep 900\nwait-idle 5000", 1) + END, reads("No. resident 900101-", gone=("234568", "345674"), marks=2)),
+    "list_follows_the_page": (TWO, OPEN + FIT + SCAN + "pii-row 1\nsleep 100\n" + EDIT % "Nothing" + "dump-state less\n" + UNDO + "dump-state again\nred-test-leak 1 \"Tel 010-1234-5678\"\nsleep 500\nwait-idle 5000\ndump-state more\n" + END, list_follows),
+    "pages_moved": (PAGES, OPEN + SCAN + "pii-row 2\nsleep 100\npii-row 4\nsleep 100\ngoto 2\nwait-idle 3000\n" + FIT + "drag-pt 2 41 388 75 388\nwait-idle 3000\ncmd CmdMarkSelection\nsleep 100\nwait-idle 3000\n"
+                    "org-open\nwait-idle 10000\norg-click 1\norg-cmd delete\norg-click 2\norg-cmd rotate-right\norg-cmd blank\norg-save\nsleep 1500\nwait-idle 20000\norg-close\nsleep 300\nwait-idle 5000\n" + APPLY_READ + END,
+                    pages_went_along),
+    "form_becomes_text": (form, OPEN + SCAN + "cmd CmdFlatten\nsleep 500\nwait-idle 5000\n" + APPLY_READ + END, form_goes),
+    "clean_keeps_the_list": (TWO, OPEN + FIT + SCAN + "pii-row 1\nsleep 100\ndrag-pt 1 41 168 75 168\nwait-idle 3000\ncmd CmdMarkSelection\nsleep 100\nwait-idle 3000\nred-open-confirm san\nsleep 300\n"
+                             "red-confirm-set target clean.pdf\nred-confirm ok\nsleep 1200\nwait-idle 10000\nsleep 500\n" + END, list_stays),
     "mask_after_search": (TWO, OPEN + SCAN + "pii-button rrn7\nsleep 300\nwait-idle 10000\n" + APPLY + END, digits_gone),
     "mask_during_search": (TWO, OPEN + "pii-delay 1200\ncmd CmdPiiScan\nsleep 200\npii-button rrn7\npii-delay 0\nsleep 1800\nwait-idle 10000\n" + APPLY + END, digits_gone),
     "mask_keeps_ticks": (TWO, OPEN + SCAN + "pii-row 1\nsleep 100\npii-button rrn7\nsleep 300\nwait-idle 10000\n" + APPLY + END, one_left),
@@ -212,7 +292,10 @@ def run_case(name, exe, runner, work: Path):
     page, script, check = CASES[name]
     d = work / name
     d.mkdir(parents=True)
-    page(d / "in.pdf") if callable(page) else make_pages(d / "in.pdf", page if isinstance(page[0], list) else [page])
+    if callable(page):
+        page(d / "in.pdf")
+    else:
+        make_pages(d / "in.pdf", page if isinstance(page[0], list) else [page])
     make_pdf(d / "other.pdf", [(40, 700, 12, "Resident %s end" % C)])
     (d / "script.txt").write_text(script, encoding="utf-8")
     cmd = runner + [str(exe), "--selftest-ui", "script.txt", "--out", "out", "--base", ".", "--test-profile-dir", "prof"]
@@ -227,7 +310,10 @@ def run_case(name, exe, runner, work: Path):
         return name, ["no state file"]
     if "out.pdf" in script and not (d / "out.pdf").exists():
         return name, ["the redacted file was not written"]
-    return name, check(d, json.loads(st.read_text("utf-8")))
+    try:
+        return name, check(d, json.loads(st.read_text("utf-8")))
+    except (KeyError, IndexError, FileNotFoundError) as e:
+        return name, ["the state has no %r" % (e,)]
 
 
 def main():

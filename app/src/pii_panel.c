@@ -35,6 +35,10 @@ enum { C_FIND, C_CLOSE, C_T_NAME, C_T_RRN, C_T_PHONE, C_T_OTHER, C_PLUS, C_RRN6,
 enum { PR_GROUP = 1, PR_CHIPS, PR_HIT, PR_MARK, PR_WARN };
 typedef struct { int kind, g, idx, y, h; } PRow;
 typedef struct { char name[64], latin[64]; } RName;
+/* 1.1: who starts a search. The program, because the document changed: it says nothing unless something was lost. One that follows something else (a name was added, the mask was changed, pages were read):
+ * it says what it found. The person, with the button or the command: the list is shown from its top and takes the keyboard. */
+enum { HOW_QUIET = 1, HOW_FOLLOW, HOW_PERSON };
+#define QUICK_MS 1500.0                              /* 1.1: a list that was made in this time is made again after every change of the document; one that took longer waits for Apply or for the person */
 typedef struct { char code[40]; wchar_t text[300]; int page; } Warn;
 typedef struct { unsigned doc, serial; char names[MAX_NAMES][2][64]; int nn; unsigned types; int rrn_mask, rep, ctx, sweep, propagate, delay; char allow[1100], stop[1100]; mk_progress *prog; } ScanArg;
 /* 1.1: one step of the reading of the scanned pages, sent to the doc thread and back to the panel as WM_MK_OCR. b: the batch (NULL: this step makes it); whoever holds the message holds b */
@@ -55,13 +59,20 @@ static struct {
     int      run_mask, list_mask;                  /* 1.0.1: the mask that the search in flight and the list were made with; the marks and what the verifier looks for go by the list's */
     RName    names[MAX_NAMES];
     int      nnames;
+    int      names_rev, run_names, list_names;     /* 1.1: goes up when a name is added or removed; the same of the search in flight and of the list */
+    int      run_how;                              /* 1.1: HOW_* of the search in flight */
+    HWND     run_focus;                            /* 1.1: where the keyboard was when the person started it */
+    int      list_state, list_contents;            /* 1.1: RMsg.state and .contents of the list; -2: made in the document as it was before it was opened again */
+    int      rev, fresh;                           /* 1.1: pii_rev, pii_fresh */
+    RHit    *past;                                 /* 1.1: items that the person had ticked or cleared and that are not in the list since the document changed: a later search may find them again (Ctrl+Z, a page that is read again) */
+    int      npast;
     /* result */
     RHit    *h;
     int      nh, have_scan, propagated_names;
     int     *scanned, n_scanned, *unrel, n_unrel, *picture, n_picture;
     int     *hard, n_hard;                         /* 1.1: pages (0-based) that text recognition found hard to read */
     Warn     warn[MAX_WARN];
-    int      nwarn;
+    int      nwarn, nstate;                        /* 1.1: the last nstate of them speak of the state of the list (state_rows) and are shown first */
     double   scan_ms;
     /* scan in flight */
     int      scanning, ocr_busy, again;            /* again (1.0.1): a name or the mask changed while a search was running, so another one follows it */
@@ -277,6 +288,11 @@ int pii_selected(void)
     return cn.sel;
 }
 
+int pii_list_old(void) { return pp.have_scan && pp.list_contents != red_contents(); }
+int pii_rev(void) { return pp.rev; }
+int pii_fresh(int reset) { int n = pp.fresh; if (reset) pp.fresh = 0; return n; }
+int pii_quiet(void) { return pp.scanning && pp.run_how == HOW_QUIET; }
+void pii_saved(int before, int state) { if (pp.list_state == before) pp.list_state = state; }
 int pii_have_list(void) { int nm; red_marks(&nm); return pp.nh > 0 || nm > 0; }
 const RHit *pii_hits(int *n) { *n = pp.nh; return pp.h; }
 unsigned pii_searched(int *numbering) { *numbering = pp.list_numbering; return pp.have_scan ? pp.list_types : 0u; }
@@ -298,6 +314,7 @@ void pii_test_ghost(const char *where, const char *text)
     g->text = rd_dup(text); g->norm = rd_dup(text); g->ctx = rd_dup(text); g->where = rd_dup(where);
     g->group = G_NONPAGE;
     pp.nh++;
+    if (!pp.have_scan) { pp.list_state = red_state(); pp.list_contents = red_contents(); }
     pp.have_scan = 1;
     index_rebuild();
     cn.valid = 0;
@@ -322,6 +339,7 @@ static void row_add(int kind, int g, int idx, int h)
     pp.nrows++;
 }
 
+static void state_rows(void);
 static int warn_row_h_measure(int i);
 static int warn_row_h(int i)                                    /* a notice row is as high as its text needs at the panel's width (nothing clipped, 6.1); WP-4.9: measured once for a width and a DPI */
 {
@@ -353,7 +371,9 @@ static void rebuild_rows(void)
     red_marks(&nm);
     counts_update();                                            /* the rows follow the counts: made here once, read by every row below (it was a linear count per group) */
     pp.nrows = 0; pp.total_h = 0;
-    for (i = 0; i < pp.nwarn; i++) row_add(PR_WARN, -1, i, warn_row_h(i));
+    state_rows();
+    for (i = pp.nwarn - pp.nstate; i < pp.nwarn; i++) row_add(PR_WARN, -1, i, warn_row_h(i));
+    for (i = 0; i < pp.nwarn - pp.nstate; i++) row_add(PR_WARN, -1, i, warn_row_h(i));
     for (g = 0; g < G__COUNT; g++) {
         if (!cn.n[g]) continue;
         row_add(PR_GROUP, g, 0, S(28));
@@ -553,6 +573,7 @@ int pii_hit_at(int page0, float x, float y)
 {
     int i, k;
     float tol = 2.0f / (canvas_scale() > 0.1f ? canvas_scale() : 1.0f);
+    if (pii_list_old()) return -1;
     for (i = pp.nh - 1; i >= 0; i--) {
         const RHit *h = &pp.h[i];
         const mk_quad *q = h->nm > 0 ? h->m : h->q;
@@ -604,7 +625,7 @@ void pii_paint_page(HDC dc, int page0, int px, int py, float scale)
 {
     int i, k, curhit = pp.cur >= 0 && pp.cur < pp.nrows && pp.rows[pp.cur].kind == PR_HIT ? pp.rows[pp.cur].idx : -1;
     int pulsing = app_ms() - pp.pulse_t < 650.0;
-    if (!pp.visible && !pp.nh) return;
+    if ((!pp.visible && !pp.nh) || pii_list_old()) return;                /* 1.1: boxes that lie beside what they were made for say that something else is removed */
     for (i = 0; i < pp.nh; i++) {
         const RHit *h = &pp.h[i];
         const mk_quad *q = h->nm > 0 ? h->m : h->q;                      /* with the back-6 preset only the part that will be removed */
@@ -624,18 +645,60 @@ void pii_paint_page(HDC dc, int page0, int px, int py, float scale)
 
 /* ------------------------------------------------------------------ scan */
 
-static void warn_clear(void) { pp.nwarn = 0; }
+static void warn_clear(void) { pp.nwarn = pp.nstate = 0; }
 static void warn_add(const char *code, const wchar_t *text, int page)
 {
     if (pp.nwarn >= MAX_WARN) return;
     snprintf(pp.warn[pp.nwarn].code, sizeof pp.warn[0].code, "%s", code);
     _snwprintf(pp.warn[pp.nwarn].text, 300, L"%ls", text);
     pp.warn[pp.nwarn].page = page;
+    pp.warn_h[pp.nwarn] = 0;                                              /* another text, another height */
     pp.nwarn++;
 }
 
+/* 1.1: how many ticked items and marks the last changes of the document cost, and their pages (0-based, rising, each once) into `pages` (NULL: only the number). While pages are being read again it is
+ * not known yet: what was found on them may come back. */
+static int lost_list(int *pages, int *np)
+{
+    int i, k, n = 0, m = 0, nm;
+    const RMark *mk = red_marks(&nm);
+    for (i = 0; i < pp.npast + nm; i++) {
+        int pg = i < pp.npast ? pp.past[i].page : mk[i - pp.npast].page;
+        if (i < pp.npast ? !pp.past[i].lost || pp.ocr_busy : mk[i - pp.npast].lost != 1 || !mk[i - pp.npast].was) continue;
+        n++;
+        if (!pages || pg < 0) continue;
+        for (k = m; k > 0 && pages[k - 1] > pg; k--) { }
+        if (k > 0 && pages[k - 1] == pg) continue;
+        memmove(&pages[k + 1], &pages[k], (size_t)(m - k) * sizeof *pages);
+        pages[k] = pg; m++;
+    }
+    if (np) *np = m;
+    return n;
+}
+
+int pii_lost(void) { return lost_list(NULL, NULL); }
+
+/* 1.1: the rows that say what became of the list since the search: something in it was lost, or it is made again only when it is needed */
+static void state_rows(void)
+{
+    int nm, np = 0, n, *pages;
+    wchar_t list[120] = L"", t[300];
+    red_marks(&nm);
+    pp.nwarn -= pp.nstate; pp.nstate = 0;
+    pages = (int *)malloc((size_t)(pp.npast + nm + 1) * sizeof(int));
+    if ((n = lost_list(pages, &np)) > 0) {
+        if (pages && np) pii_page_ranges(pages, np, list, 120);
+        if (list[0]) _snwprintf(t, 299, rs(R_W_LOST), n, list); else _snwprintf(t, 299, rs(R_W_LOST0), n);
+        t[299] = 0;
+        warn_add("MARKS_LOST", t, pages && np ? pages[0] + 1 : 0);
+        pp.nstate++;
+    }
+    if (pii_list_old() && !pp.scanning && !pp.ocr_busy && pp.nwarn < MAX_WARN) { warn_add("LIST_OLD", rs(R_W_LIST_OLD), 0); pp.nstate++; }
+    free(pages);
+}
+
 /* A warning about some pages: a row of the list (a click goes to the first of them) and the status bar */
-static void warn_pages(const char *code, const wchar_t *fmt, const int *pages0, int n)
+static void warn_pages(const char *code, const wchar_t *fmt, const int *pages0, int n, int quiet)
 {
     wchar_t list[120], t[300];
     char *u;
@@ -644,6 +707,7 @@ static void warn_pages(const char *code, const wchar_t *fmt, const int *pages0, 
     _snwprintf(t, 299, fmt, list);
     t[299] = 0;
     warn_add(code, t, pages0[0] + 1);
+    if (quiet) return;                                                     /* 1.1: the search ran by itself: what it says about the pages has been said */
     u = app_w_to_utf8(list);
     err_show(code, "", u, ERR_STATUS);
     free(u);
@@ -728,6 +792,7 @@ static int scan_job(mk_session *s, void *arg)
             m->propagated = run.propagated_names;
             m->nonpage_cut = run.nonpage_cut;
             m->numbering = mk_reload_count(s);
+            m->state = mk_change_count(s); m->contents = mk_content_count(s);
         }
         if (hits) mk_pii_free(hits, n);
         free(info);
@@ -745,12 +810,16 @@ static void settings_text(const char *key, char *out, size_t cap)
     settings_value(key, out, cap);
 }
 
-void pii_scan_start(void)
+static void again(int how) { if (pp.again < how) pp.again = how; }                                  /* another one follows the search or the reading that is running */
+
+static void scan_go(int how)
 {
     ScanArg *a;
     int i;
-    if (canvas_state() != 2 || pp.scanning || frame_doc_busy()) return;
-    if (pp.ocr_busy) { pp.again = 1; frame_notice(rs(R_N_OCR_SHORT)); return; }                   /* the search follows when the pages are read */
+    if (canvas_state() != 2) return;
+    if (pp.scanning) { if (pp.run_how != HOW_PERSON) again(how); return; }
+    if (how == HOW_QUIET ? red_busy() || org_saving() : frame_doc_busy()) return;
+    if (pp.ocr_busy) { again(how); if (how != HOW_QUIET) frame_notice(rs(R_N_OCR_SHORT)); return; }                   /* the search follows when the pages are read */
     a = (ScanArg *)calloc(1, sizeof *a);
     if (!a) return;
     a->doc = frame_doc();
@@ -771,17 +840,40 @@ void pii_scan_start(void)
     pp.prog = a->prog;
     pp.scanning = 1;
     pp.again = 0;
-    pii_show(1);
+    pp.run_how = how; pp.run_names = pp.names_rev; pp.run_focus = app_focus_hwnd();
     snprintf(pp.status, sizeof pp.status, "scanning");
-    frame_notice(rs(R_N_SCANNING_SHORT));
+    if (pp.hwnd) SetTimer(pp.hwnd, T_PROG, 120, NULL);                         /* 1.1: the line "page 12 of 300" of the panel moves; only Apply had started this timer. pii_tick ends it */
+    if (how != HOW_QUIET) frame_notice(rs(R_N_SCANNING_SHORT));
     dt_job_read(scan_job, a);
     refresh();
+}
+
+void pii_scan_start(void)                                    /* the person asks: what was said about lost items has been read */
+{
+    int i, nm;
+    const RMark *mk = red_marks(&nm);
+    for (i = 0; i < pp.npast; i++) pp.past[i].lost = 0;
+    for (i = 0; i < nm; i++) if (mk[i].lost) red_mark_told(i);
+    scan_go(HOW_PERSON);
 }
 
 /* 1.0.1: what is searched for has changed (a name, the mask). A search that is running was started without it, so another one follows. */
 static void scan_anew(void)
 {
-    if (pp.scanning || pp.ocr_busy) pp.again = 1; else pii_scan_start();
+    if (pp.scanning || pp.ocr_busy) again(HOW_FOLLOW); else scan_go(HOW_FOLLOW);
+}
+
+/* 1.1: the places of a list belong to the pages as they were when it was made. After a change (an edited line, a stamp, Ctrl+Z, pages in another order) the search runs again by itself, and what the person
+ * ticked and cleared is found again by its words and its place (keep_ticks). A list that took long to make is only made again when it is needed; until then it says so and shows no places. For Apply every
+ * change counts, also one of a comment or of the properties: they are searched too. */
+int pii_catch_up(int now)
+{
+    if (pp.scanning || pp.ocr_busy) return pp.have_scan || now;
+    if (!pp.have_scan || (now ? pp.list_state == red_state() && !pii_list_old() : !pii_list_old())) return 0;
+    if (!now && pp.scan_ms > QUICK_MS) { refresh(); return 0; }
+    scan_go(HOW_QUIET);
+    if (pp.scanning) refresh();
+    return pp.scanning || now;                                                                /* (one that could not start yet is started by the next answer of the doc thread) */
 }
 
 /* The mask is in the list: every resident number carries the quads that the search was told to remove. A list made with another mask is made again; one without such a number needs nothing. */
@@ -790,35 +882,97 @@ static void set_mask(int mask)
     int i, any = 0;
     if (mask == pp.rrn_mask) return;
     pp.rrn_mask = mask;
-    if (pp.scanning || pp.ocr_busy) { pp.again = 1; return; }
+    if (pp.scanning || pp.ocr_busy) { again(HOW_FOLLOW); return; }
     if (!pp.have_scan || mask == pp.list_mask) return;
     for (i = 0; i < pp.nh && !any; i++) any = pp.h[i].type == MK_PII_RRN && pp.h[i].subtype != MK_RRN_SUB_MASKED;
-    if (any) pii_scan_start(); else pp.list_mask = mask;
+    if (any) scan_go(HOW_FOLLOW); else pp.list_mask = mask;
 }
 
-/* Ticks that the person set or cleared stay as they are in the new list (1.0.1). Both lists are in the order of the search, so each item is looked for from the last one found, once round. */
-static int same_hit(const RHit *a, const RHit *b, int same_numbers)
+/* Ticks that the person set or cleared stay as they are in the new list (1.0.1).
+ * 1.1: also when the document has changed in between, by the value of an item and its place. First every item is given to the one with the same words in the same place. What is left over on both sides
+ * moved: of the same words on the same page the first goes to the first and so on when there are as many as before, else each to the nearest. An item without a counterpart is kept in pp.past when the
+ * person had a hand in it or it was ticked, and is looked for again by the later searches: Ctrl+Z brings its tick back. It counts as lost (a row of the panel says so, state_rows) when it was ticked, the
+ * pages have changed and this search looked for its kind. */
+static int same_words(const RHit *a, const RHit *b)
 {
     const char *an = a->norm ? a->norm : "", *bn = b->norm ? b->norm : "", *aw = a->where ? a->where : "", *bw = b->where ? b->where : "";
-    if (a->type != b->type || a->loc != b->loc || a->page != b->page || strcmp(an, bn) || strcmp(aw, bw)) return 0;
-    if (same_numbers && a->object != b->object) return 0;                                   /* two bookmarks with the same words are two items; a save renumbers them */
+    return a->type == b->type && a->loc == b->loc && a->page == b->page && !strcmp(an, bn) && !strcmp(aw, bw);
+}
+
+static int same_place(const RHit *a, const RHit *b)
+{
     if (a->nq < 1 || b->nq < 1) return a->nq == b->nq;
     return fabsf(a->q[0].llx - b->q[0].llx) < 1.0f && fabsf(a->q[0].lly - b->q[0].lly) < 1.0f;
 }
 
-static void keep_ticks(const RHit *old, int nold, RHit *now, int nnow, int same_numbers)
+static unsigned words_slot(const RHit *h, unsigned cap)
 {
-    int i, k, at = 0;
-    for (i = 0; i < nold; i++) {
-        if (!old[i].by_hand) continue;
-        for (k = 0; k < nnow; k++) {
-            RHit *h = &now[(at + k) % nnow];
-            if (h->by_hand || !same_hit(&old[i], h, same_numbers)) continue;                             /* taken: two mentions in one place are two items */
-            h->checked = old[i].checked; h->by_hand = 1;
-            at = (at + k + 1) % nnow;
+    unsigned u = 2166136261u;
+    const char *p;
+    u = (u ^ (unsigned)h->type) * 16777619u; u = (u ^ (unsigned)h->loc) * 16777619u; u = (u ^ (unsigned)(h->page + 1)) * 16777619u;
+    for (p = h->norm; p && *p; p++) u = (u ^ (unsigned char)*p) * 16777619u;
+    for (p = h->where; p && *p; p++) u = (u ^ (unsigned char)*p) * 16777619u;
+    return (u ^ u >> 15) & (cap - 1);
+}
+
+static void give_tick(const RHit *from, RHit *to) { if (from->by_hand) { to->checked = from->checked; to->by_hand = 1; } to->unseen = from->unseen; }
+
+static void keep_ticks(RHit *now, int nnow, int same_numbers, int moved)
+{
+    int i, k, j, n = pp.nh + pp.npast, npast = 0;
+    unsigned cap = 16;
+    int *mem, *nhead, *nnext, *ohead, *onext, *a, *b;
+    unsigned char *tk, *done;                                                                  /* taken, of the new ones; settled, of the old ones */
+    RHit **o, *past;
+    while (cap < 2u * (unsigned)(nnow > n ? nnow : n)) cap <<= 1;
+    mem = (int *)malloc(((size_t)cap * 2 + (size_t)(nnow + n) * 2 + 1) * sizeof(int));
+    tk = (unsigned char *)calloc((size_t)(nnow + n + 1), 1);
+    o = (RHit **)malloc((size_t)(n + 1) * sizeof *o);
+    past = (RHit *)malloc((size_t)(n + 1) * sizeof *past);
+    if (!mem || !tk || !o || !past) { free(mem); free(tk); free(o); free(past); return; }
+    done = tk + nnow; nhead = mem; ohead = nhead + cap; nnext = ohead + cap; onext = nnext + nnow; a = onext + n; b = a + n;
+    for (i = 0; i < n; i++) o[i] = i < pp.nh ? &pp.h[i] : &pp.past[i - pp.nh];
+    for (i = 0; i < (int)cap * 2; i++) mem[i] = -1;
+    for (i = nnow - 1; i >= 0; i--) { unsigned u = words_slot(&now[i], cap); nnext[i] = nhead[u]; nhead[u] = i; }
+    for (i = n - 1; i >= 0; i--) { unsigned u = words_slot(o[i], cap); onext[i] = ohead[u]; ohead[u] = i; }
+    for (i = 0; i < n; i++) {
+        int *head = &nhead[words_slot(o[i], cap)];
+        while (*head >= 0 && tk[*head]) *head = nnext[*head];                                  /* both lists are in the order of the search: the first one that is left is nearly always the one */
+        for (k = *head; k >= 0; k = nnext[k]) {
+            if (tk[k] || !same_words(o[i], &now[k]) || !same_place(o[i], &now[k])) continue;             /* taken: two mentions in one place are two items */
+            if (same_numbers && o[i]->object != now[k].object) continue;                       /* two bookmarks with the same words are two items; a save renumbers them */
+            give_tick(o[i], &now[k]);
+            tk[k] = done[i] = 1;
             break;
         }
     }
+    for (i = 0; i < n; i++) if (!done[i]) {
+        int na = 0, nb = 0;
+        for (k = i; k >= 0; k = onext[k]) if (!done[k] && same_words(o[i], o[k])) { done[k] = 1; a[na++] = k; }
+        for (k = nhead[words_slot(o[i], cap)]; k >= 0; k = nnext[k]) if (!tk[k] && same_words(o[i], &now[k])) b[nb++] = k;
+        for (j = 0; j < 2 * na; j++) {
+            RHit *h = o[a[j % na]];
+            int to = na == nb ? b[j % na] : -1, remembered = a[j % na] >= pp.nh;
+            float best = 1e30f;
+            if ((h->checked != 0) != (j < na)) continue;                                       /* the ticked ones choose first: in doubt an item stays ticked */
+            if (remembered && !h->checked) to = -1;                                            /* an item that was cleared and is gone: only one in its old place is that item, any other is new */
+            else if (na != nb) for (k = 0; k < nb; k++) if (!tk[b[k]]) {
+                float d = h->nq > 0 && now[b[k]].nq > 0 ? fabsf(h->q[0].llx - now[b[k]].q[0].llx) + 4 * fabsf(h->q[0].lly - now[b[k]].q[0].lly) : 0;
+                if (d < best) { best = d; to = b[k]; }
+            }
+            if (to >= 0 && same_numbers && h->object && now[to].object && h->object != now[to].object) to = -1;
+            if (to >= 0) { give_tick(h, &now[to]); tk[to] = 1; continue; }
+            if (!h->by_hand && !h->checked) continue;
+            past[npast] = *h;
+            if (!remembered) past[npast].lost = moved && h->checked && (h->by_hand || !h->unseen) && (pp.run_types & pp.list_types & 1u << h->type) && (h->type != MK_PII_NAME || pp.run_names == pp.list_names);
+            npast++;
+            memset(h, 0, sizeof *h);                                                     /* it has moved: the old list is freed without it */
+        }
+    }
+    for (i = 0; i < nnow; i++) if (!tk[i]) { pp.fresh++; now[i].unseen = pp.run_how == HOW_QUIET; }
+    hits_free(pp.past, pp.npast);
+    pp.past = past; pp.npast = npast;
+    free(mem); free(tk); free(o);
 }
 
 /* ------------------------------------------------------------------ "글자 인식" (WP-2.5; 1.1: the whole document at once)
@@ -907,7 +1061,6 @@ void pii_ocr_start(void)
     ++pp.ocr_serial;
     pp.ocr_busy = 1; pp.ocr_stop = pp.ocr_tried = pp.ocr_none = 0; pp.again = 0;
     pp.ocr_t0 = app_ms();
-    pii_show(1);
     ocr_progress(t, 160);
     frame_notice(t);
     ocr_push();
@@ -942,7 +1095,7 @@ static void pii_on_ocr(OcrMsg *m)
     search = pp.again || (m->ok && (pp.ocr_in.read > 0 || !pp.ocr_in.stopped));
     if (m->ok && !pp.ocr_in.changed && !pp.ocr_in.stopped) { pp.ocr_tried = 1; pp.ocr_none = pp.ocr_in.to_read == 0; }
     ocr_drop();
-    if (search) pii_scan_start();                           // reads what was recognised; the notice of the search follows this one
+    if (search) scan_go(HOW_FOLLOW);                        // reads what was recognised; the notice of the search follows this one
     if (!m->ok) err_show(m->code, m->msg, NULL, ERR_STATUS);
     else {
         if (pp.ocr_in.changed) _snwprintf(t, 239, L"%ls", rs(R_N_OCR_CHANGED));
@@ -953,6 +1106,7 @@ static void pii_on_ocr(OcrMsg *m)
     }
     free(m);
     refresh();
+    red_settled();
 }
 
 void pii_scan_cancel(void)
@@ -960,11 +1114,14 @@ void pii_scan_cancel(void)
     if (pp.scanning && pp.prog) pp.prog->abort = 1;
 }
 
+static int in_list(const int *l, int n, int v) { int i; for (i = 0; i < n; i++) if (l[i] == v) return 1; return 0; }
+
 void pii_on_scan(RMsg *m)
 {
-    int i;
+    int i, quiet, moved, lost, reread = 0, next;
     if (m->doc != frame_doc() || m->serial != pp.serial) { rmsg_free_scan(m); return; }
     pp.scanning = 0;
+    quiet = pp.run_how == HOW_QUIET;
     if (!m->ok) {
         if (!strcmp(m->code, "SCAN_CANCELLED")) snprintf(pp.status, sizeof pp.status, "cancelled");
         else snprintf(pp.status, sizeof pp.status, "failed");
@@ -973,10 +1130,19 @@ void pii_on_scan(RMsg *m)
         pp.again = 0;
         if (pp.have_scan) pp.rrn_mask = pp.list_mask;                                                   /* the list is unchanged, so the panel shows the mask it has */
         refresh();
+        red_want_off();
         return;
     }
-    keep_ticks(pp.h, pp.nh, m->h, m->nh, m->numbering == pp.list_numbering);
-    pp.list_types = pp.run_types; pp.list_numbering = m->numbering;
+    moved = pp.have_scan && m->contents != pp.list_contents;
+    lost = pii_lost();
+    for (i = 0; moved && i < pp.n_ocr_pages; i++) {                                                     /* 1.1: a page that had been read and was changed must be read again; what was found on it waits in pp.past */
+        int pg = pp.ocr_pages[i];
+        if (!in_list(m->ocr, m->n_ocr, pg) && (in_list(m->scanned, m->n_scanned, pg) || in_list(m->picture, m->n_picture, pg))) reread = 1;
+    }
+    keep_ticks(m->h, m->nh, m->numbering == pp.list_numbering, moved);
+    pp.list_types = pp.run_types; pp.list_numbering = m->numbering; pp.list_names = pp.run_names;
+    pp.list_state = m->state; pp.list_contents = m->contents;
+    pp.rev++;
     hits_free(pp.h, pp.nh);
     pp.list_mask = pp.run_mask;
     free(pp.scanned); free(pp.unrel); free(pp.ocr_pages); free(pp.hard);
@@ -988,27 +1154,28 @@ void pii_on_scan(RMsg *m)
     free(pp.picture); pp.picture = m->picture; pp.n_picture = m->n_picture; m->picture = NULL;
     pp.propagated_names = m->propagated;
     pp.scan_ms = m->ms;
-    pp.have_scan = 1;
     index_rebuild();                                                                                    /* WP-4.9 (R21): id -> index, the source of each child; group_of and the rows read it */
     for (i = 0; i < pp.nh; i++) pp.h[i].group = group_of(&pp.h[i]);
     cn.valid = 0;
-    for (i = 0; i < G__COUNT; i++) pp.collapsed[i] = i == G_MAYBE || i == G_NONPAGE;                    // the unchecked and the non-page groups start folded (design 5.3.7)
+    if (!quiet || !pp.have_scan) for (i = 0; i < G__COUNT; i++) pp.collapsed[i] = i == G_MAYBE || i == G_NONPAGE;                    // the unchecked and the non-page groups start folded (design 5.3.7)
+    pp.have_scan = 1;
+    if (reread) pp.ocr_tried = 0;                                                                       /* 1.1: not read yet as it is now, which is not "could not be read" */
     warn_clear();
     {
         int *unread = (int *)malloc((size_t)(pp.n_scanned + 1) * sizeof(int)), nu = 0, k;
         for (k = 0; unread && k < pp.n_scanned; k++) if (!pii_page_ocr(pp.scanned[k])) unread[nu++] = pp.scanned[k];
-        if (unread) warn_pages(pp.ocr_tried ? "OCR_PAGES_FAILED" : "SCANNED_PAGE", pp.ocr_tried ? rs(R_C_OCRFAIL) : rs(R_C_SCANWARN), unread, nu);
+        if (unread) warn_pages(pp.ocr_tried ? "OCR_PAGES_FAILED" : "SCANNED_PAGE", pp.ocr_tried ? rs(R_C_OCRFAIL) : rs(R_C_SCANWARN), unread, nu, quiet);
         free(unread);
-        warn_pages("SCANNED_PAGE_OCR", rs(R_C_OCRWARN), pp.ocr_pages, pp.n_ocr_pages);            /* C59: a scan that was read is not told "mark by hand" */
-        warn_pages("OCR_HARD", rs(R_C_OCRHARD), pp.hard, pp.n_hard);
-        warn_pages("PICTURE_PAGE", pp.ocr_tried ? rs(R_C_OCRFAIL) : rs(R_C_PICWARN2), pp.picture, pp.n_picture);      /* C50: mostly picture, with some real text: what the picture says is not in the list */
-        warn_pages("TEXT_UNRELIABLE", err_text("TEXT_UNRELIABLE"), pp.unrel, pp.n_unrel);
-        if (m->nonpage_cut) { warn_add("NONPAGE_SCAN_INCOMPLETE", err_text("NONPAGE_SCAN_INCOMPLETE"), 0); err_show("NONPAGE_SCAN_INCOMPLETE", "", NULL, ERR_STATUS); }      /* 1.1: it was in the JSON of the scan alone */
+        warn_pages("SCANNED_PAGE_OCR", rs(R_C_OCRWARN), pp.ocr_pages, pp.n_ocr_pages, quiet);            /* C59: a scan that was read is not told "mark by hand" */
+        warn_pages("OCR_HARD", rs(R_C_OCRHARD), pp.hard, pp.n_hard, quiet);
+        warn_pages("PICTURE_PAGE", pp.ocr_tried ? rs(R_C_OCRFAIL) : rs(R_C_PICWARN2), pp.picture, pp.n_picture, quiet);      /* C50: mostly picture, with some real text: what the picture says is not in the list */
+        warn_pages("TEXT_UNRELIABLE", err_text("TEXT_UNRELIABLE"), pp.unrel, pp.n_unrel, quiet);
+        if (m->nonpage_cut) { warn_add("NONPAGE_SCAN_INCOMPLETE", err_text("NONPAGE_SCAN_INCOMPLETE"), 0); if (!quiet) err_show("NONPAGE_SCAN_INCOMPLETE", "", NULL, ERR_STATUS); }      /* 1.1: it was in the JSON of the scan alone */
     }
     snprintf(pp.status, sizeof pp.status, "done");
-    pp.cur = -1; pp.all_sel = 0; pp.scroll = 0;
+    if (!quiet) { pp.cur = -1; pp.all_sel = 0; pp.scroll = 0; }
     rmsg_free_scan(m);
-    if (!(pp.nwarn > 0)) {
+    if (!(pp.nwarn > 0) && !quiet) {
         wchar_t t[160];
         if (pp.ocr_none && pp.n_scanned + pp.n_picture == 0) _snwprintf(t, 160, L"%ls", rs(R_N_OCR_NONE));
         else _snwprintf(t, 160, rs(pp.nh ? R_SCAN_DONE : R_NONE_FOUND), pp.nh, (int)pp.scan_ms);
@@ -1016,8 +1183,13 @@ void pii_on_scan(RMsg *m)
     }
     pp.ocr_none = 0;
     refresh();
-    if (!st_active() && pp.hwnd && pii_visible()) app_set_focus(pp.hwnd);
-    if (pp.again) pii_scan_start();
+    if (pp.run_how == HOW_PERSON && pii_visible() && app_focus_hwnd() == pp.run_focus && (pp.run_focus == canvas_hwnd() || pp.run_focus == frame_hwnd() || !pp.run_focus)) app_set_focus(pp.hwnd);
+    next = pp.again;
+    if (next) scan_go(next);
+    else if (reread) pii_ocr_start();
+    if (!pp.scanning) pii_catch_up(0);                                                                  /* the document changed again while this search ran */
+    if (pii_lost() > lost && !pp.scanning && !pp.ocr_busy) { wchar_t t[300]; _snwprintf(t, 299, rs(R_N_LOST), pii_lost()); t[299] = 0; frame_notice(t); }
+    red_settled();
 }
 
 /* ------------------------------------------------------------------ names */
@@ -1038,6 +1210,7 @@ void pii_name_add(const wchar_t *name, const wchar_t *latin)
     snprintf(pp.names[pp.nnames].name, 64, "%s", n);
     snprintf(pp.names[pp.nnames].latin, 64, "%s", l ? l : "");
     pp.nnames++;
+    pp.names_rev++;
     pp.t_name = 1;
     {
         wchar_t t[160];
@@ -1083,6 +1256,7 @@ static void name_remove(int i)
     if (i < 0 || i >= pp.nnames) return;
     memmove(&pp.names[i], &pp.names[i + 1], (size_t)(pp.nnames - i - 1) * sizeof pp.names[0]);
     pp.nnames--;
+    pp.names_rev++;
     layout();
     InvalidateRect(pp.hwnd, NULL, FALSE);
     scan_anew();
@@ -1598,7 +1772,7 @@ static int row_at(int y)
 static void click_control(int c)
 {
     if (c == C_FIND) pii_scan_start();
-    else if (c == C_CLOSE) { if (pp.scanning) pii_scan_cancel(); pii_ocr_stop(); pii_show(0); }
+    else if (c == C_CLOSE) { if (pp.scanning && !pii_quiet()) pii_scan_cancel(); pii_ocr_stop(); pii_show(0); }
     else if (c == C_T_NAME) pp.t_name = !pp.t_name;
     else if (c == C_T_RRN) pp.t_rrn = !pp.t_rrn;
     else if (c == C_T_PHONE) pp.t_phone = !pp.t_phone;
@@ -1920,20 +2094,96 @@ void pii_show(int on)
     else { app_set_focus(canvas_hwnd()); canvas_invalidate(); frame_status_changed(); }
 }
 
+/* 1.1: a quarter turn or more, clockwise, of quads on a page that was shown w points wide and h high. The corners keep their names: the upper left one of a turned word is where the word begins. */
+void pii_turn_quads(mk_quad *q, int n, int turn, float w, float h)
+{
+    int i, k;
+    for (i = 0; i < n; i++) for (k = 0; k < 4; k++) {
+        float *p = &q[i].ulx + 2 * k, x = p[0], y = p[1];
+        if (turn == 90) { p[0] = h - y; p[1] = x; }
+        else if (turn == 180) { p[0] = w - x; p[1] = h - y; }
+        else if (turn == 270) { p[0] = y; p[1] = w - x; }
+    }
+}
+
+/* 1.1: the items with the pages as they are now: one that stood on a page goes with it, one whose page was taken out goes, a page that is there twice has them twice */
+static void park_hits(RHit **h, int *n, const RPark *p)
+{
+    int i, k, m = 0, most = 0;
+    RHit *to;
+    for (i = 0; i < *n; i++) for (k = (*h)[i].page < 0 ? p->n : 0; k <= p->n; k++) most += k == p->n ? (*h)[i].page < 0 : p->from[k] == (*h)[i].page;
+    to = (RHit *)calloc((size_t)most + 1, sizeof *to);
+    for (i = 0; to && i < *n; i++) {
+        const RHit *f = &(*h)[i];
+        for (k = f->page < 0 ? p->n : 0; k <= p->n; k++) {
+            if (k == p->n ? f->page >= 0 : p->from[k] != f->page) continue;
+            to[m] = *f;
+            if (k < p->n) to[m].page = k;
+            copy_quads(f->q, f->nq, &to[m].q); copy_quads(f->m, f->nm, &to[m].m);
+            if (!to[m].q) to[m].nq = 0;
+            if (!to[m].m) to[m].nm = 0;
+            to[m].text = rd_dup(f->text); to[m].norm = rd_dup(f->norm); to[m].ctx = rd_dup(f->ctx); to[m].where = rd_dup(f->where);
+            if (k < p->n) { pii_turn_quads(to[m].q, to[m].nq, p->turn[k], p->w[k], p->h[k]); pii_turn_quads(to[m].m, to[m].nm, p->turn[k], p->w[k], p->h[k]); }
+            m++;
+        }
+    }
+    hits_free(*h, *n);
+    *h = to; *n = m;
+}
+
+static void park_pages(int **l, int *n, const RPark *p)
+{
+    int k, m = 0, *to = (int *)malloc((size_t)(p->n + 1) * sizeof(int));
+    for (k = 0; to && k < p->n; k++) if (p->from[k] >= 0 && in_list(*l, *n, p->from[k])) to[m++] = k;
+    free(*l);
+    *l = to; *n = m;
+}
+
+/* 1.1: the ticked items outside the pages were removed by the cleaning just now: they are done, not lost */
+void pii_drop_applied(void)
+{
+    int i, k = 0;
+    for (i = 0; i < pp.nh; i++) {
+        if (pp.h[i].checked && (pp.h[i].loc != MK_LOC_PAGE || pp.h[i].page < 0 || pp.h[i].nq == 0)) { rhit_free(&pp.h[i]); continue; }
+        if (k != i) pp.h[k] = pp.h[i];
+        k++;
+    }
+    pp.nh = k;
+    index_rebuild();
+    cn.valid = 0;
+    refresh();
+}
+
 void pii_doc_loading(void)
 {
+    const RPark *park = red_parked();
     if (pp.scanning && pp.prog) pp.prog->abort = 1;
     pp.scanning = pp.again = 0;
+    ++pp.serial;
+    if (park) {                                             /* 1.1: the same document comes back: the list stays, as one that was made before a change, and is searched again when the document is there */
+        ocr_drop();
+        if (park->n > 0) {
+            park_hits(&pp.h, &pp.nh, park); park_hits(&pp.past, &pp.npast, park);
+            park_pages(&pp.scanned, &pp.n_scanned, park); park_pages(&pp.unrel, &pp.n_unrel, park); park_pages(&pp.picture, &pp.n_picture, park);
+            park_pages(&pp.ocr_pages, &pp.n_ocr_pages, park); park_pages(&pp.hard, &pp.n_hard, park);
+        }
+        pp.list_state = pp.list_contents = -2; pp.list_numbering = -1;
+        index_rebuild();
+        cn.valid = 0;
+        refresh();
+        return;
+    }
     hits_free(pp.h, pp.nh);
+    hits_free(pp.past, pp.npast); pp.past = NULL; pp.npast = 0; pp.fresh = 0;
     free(pp.scanned); free(pp.unrel); free(pp.picture);
     pp.h = NULL; pp.nh = 0; pp.scanned = pp.unrel = pp.picture = NULL; pp.n_scanned = pp.n_unrel = pp.n_picture = 0;
     index_rebuild();                                                                                  /* (no hits: the index is emptied) */
     cn.valid = 0;
-    pp.have_scan = 0; pp.nwarn = 0; pp.cur = -1; pp.scroll = 0; pp.all_sel = 0; pp.propagated_names = 0;
+    pp.have_scan = 0; pp.nwarn = pp.nstate = 0; pp.cur = -1; pp.scroll = 0; pp.all_sel = 0; pp.propagated_names = 0;
     ocr_drop();
     free(pp.ocr_pages); pp.ocr_pages = NULL; pp.n_ocr_pages = 0; free(pp.hard); pp.hard = NULL; pp.n_hard = 0; pp.ocr_tried = pp.ocr_none = 0;      /* WP-2.5: what was read belongs to the document as it was */
     pp.status[0] = 0;
-    ++pp.serial;
+    pp.rev++;
     if (pp.visible) pii_show(0);
     rebuild_rows();
 }
@@ -1985,6 +2235,9 @@ void pii_dump(mk_json_out *j)
     mk_json_kint(j, "width", pii_width());
     mk_json_kint(j, "hits", pp.nh);
     mk_json_kint(j, "selected", pii_selected());
+    mk_json_kbool(j, "list_old", pii_list_old());                                      /* 1.1 */
+    mk_json_kint(j, "lost", pii_lost());
+    mk_json_kint(j, "remembered", pp.npast);
     mk_json_key(j, "handlers");                                                       /* WP-4.9 (R21): the panel's own handler times on the UI thread, and the work a paint does */
     mk_json_begin_object(j);
     mk_json_kint(j, "n", hp.n); mk_json_knum(j, "worst_ms", hp.worst_ms); mk_json_kint(j, "worst_msg", (long long)hp.worst_msg);

@@ -39,11 +39,13 @@ typedef struct {
     int      nk;
     unsigned second;                                                    /* 1.0.1: the types of the search: V11 looks for them again in the saved file */
     int      numbering;                                                 /* the file's numbering that t[].object belongs to */
+    int      contents;                                                  /* 1.1: mk_content_count of the pages that the quads belong to */
 } ApplyArg;
 
 typedef struct { unsigned doc; int id, page; mk_rect r; } SnapArg;
 typedef struct { unsigned doc; int pages[64], ocr[64], np, nex, nkq; char **ex; int *kpage; mk_quad *kq; } FixArg;
 typedef struct { unsigned doc; int page; char text[200]; } LeakArg;
+typedef struct { unsigned doc; int contents, n; RMark *m; } MarksArg;      /* 1.1: marks to be read or followed; contents: what the pages were when the window sent them */
 
 static struct {
     RMark   *m;
@@ -69,9 +71,16 @@ static struct {
     mk_quad *dq;                                          /* WP-2.7 (C31): the glyph boxes the rectangle being dragged would take, shown while it is dragged */
     int      dnq, drag_busy, drag_requests, drag_answers;
     float    dr[4];                                       /* the rectangle of the last request, in page points */
+    int      state, contents;                             /* 1.1: mk_change_count and mk_content_count as the last answer of the doc thread gave them, -1 before the first */
+    int      mark_contents, mark_flight;                  /* 1.1: the pages that the marks were last compared with; checks that are on their way */
+    int      want, want_lost, want_again;                 /* 1.1: Apply (1) or the cleaning (2) waits until the list and the marks are those of the document; pii_lost() when it began; how often a test saw it wait */
+    int      ticks;                                       /* 1.1: how often the progress was shown (the self-test) */
+    int      confirm_rev, marks_rev;                      /* 1.1: pii_rev() and marks_rev when the confirmation was opened: what it counted; goes up when a check changed a mark */
+    int      parked;                                      /* 1.1: red_park: 1 = the next document is this one again, 2 = and it has been opened */
+    RPark    park;
 } rd;
 /* C105 (WP-3.2): zero-initialised, so the state is in .bss and not 'in the file'; its non-zero start values are set by redact_ui_init_state(), the first thing mk_app_main_utf8 does. */
-void redact_ui_init_state(void) { rd.sel = -1; rd.next_id = 1; }
+void redact_ui_init_state(void) { rd.sel = -1; rd.next_id = 1; rd.state = rd.contents = -1; }
 
 /* ------------------------------------------------------------------ strings and small helpers */
 
@@ -151,20 +160,247 @@ static RMark *mark_new(int page)
     return m;
 }
 
+static void mark_free(RMark *m) { free(m->q); mk_under_free(m->under); m->q = NULL; m->under = NULL; }
+
 static void marks_clear(void)
 {
     int i;
-    for (i = 0; i < rd.n; i++) free(rd.m[i].q);
+    for (i = 0; i < rd.n; i++) mark_free(&rd.m[i]);
     free(rd.m);
     rd.m = NULL; rd.n = rd.cap = 0; rd.sel = -1;
 }
 
-void red_mark_set_checked(int i, int on) { if (i >= 0 && i < rd.n && !frame_doc_busy()) rd.m[i].checked = on != 0; }
+/* ------------------------------------------------------------------ 1.1: the marks follow the document
+ * A mark is stored as a place, and Apply removes what is in that place. When the pages change, the text that the mark was made for may be somewhere else, so every mark carries that text (mk_under.c, read by a
+ * job right after the mark is made), and after every change of the pages a job looks for it: the mark stays, moves with its text, or, when the text is gone or cannot be told from another one with the same words,
+ * loses its tick; the panel, the status bar and the confirmation say so. A lost mark keeps its place and its text and is looked for again after the next change (Ctrl+Z). Marks on no text (a signature, a stamp)
+ * and whole pages keep their place. Only the doc thread reads pages; it answers with the marks as RM_MARKS. */
+
+static int marks_job(mk_session *s, void *arg)
+{
+    MarksArg *a = (MarksArg *)arg;
+    RMsg *m = (RMsg *)calloc(1, sizeof *m);
+    int i, k, page = -1, now = s ? mk_content_count(s) : 0;
+    mk_textpage *t = NULL;
+    if (s && m && a->doc == dt_job_doc()) for (i = 0; i < a->n; i++) {
+        RMark *r = &a->m[i];
+        mk_quad rq, *to = NULL;
+        const mk_quad *q = r->from_sel && r->nq > 0 ? r->q : &rq;
+        int nq = r->from_sel && r->nq > 0 ? r->nq : 1, nto = 0, res = -1;
+        quad_of_rect(r->rect, &rq);
+        if (r->page != page) {                                                       /* they come sorted by page */
+            mk_text_free(t);
+            t = NULL; page = r->page;
+            if (dt_job_reads() && mk_text_page(s, page, MK_TEXT_NO_ALT, &t) != MK_OK) t = NULL;
+        }
+        if (!r->under) {
+            if (now != a->contents) res = MK_UNDER_LOST;                             /* the page changed before anybody had read what the mark was made for */
+            else if (t && (r->under = mk_under_read(t, q, nq))) res = MK_UNDER_SAME;
+        } else if (t) {
+            mk_rect b0, b1;
+            int had = mk_under_box(r->under, &b0);
+            res = mk_under_follow(t, r->under, q, nq, &to, &nto);
+            if (res == MK_UNDER_MOVED && !r->from_sel && had && mk_under_box(r->under, &b1)) {       /* a drawn rectangle keeps its margins around the text, and its other marks: what the engine takes is made anew */
+                mk_quad *sn;
+                int cap = 256, n = 0;
+                mk_rect pb;
+                r->rect[0] += b1.x0 - b0.x0; r->rect[1] += b1.y0 - b0.y0; r->rect[2] += b1.x1 - b0.x1; r->rect[3] += b1.y1 - b0.y1;
+                if (mk_page_box(s, page, &pb) == MK_OK) { float w = pb.x1 - pb.x0, h = pb.y1 - pb.y0; if (r->rect[0] < 0) r->rect[0] = 0; if (r->rect[1] < 0) r->rect[1] = 0; if (r->rect[2] > w) r->rect[2] = w; if (r->rect[3] > h) r->rect[3] = h; }
+                free(to); to = NULL; nto = 0;
+                for (sn = NULL; cap <= 65536; cap *= 4) {
+                    mk_quad *more = (mk_quad *)realloc(sn, (size_t)cap * sizeof *sn);
+                    mk_rect rr = {r->rect[0], r->rect[1], r->rect[2], r->rect[3]};
+                    if (!more) break;
+                    sn = more;
+                    if (mk_redact_snap(s, page, rr, sn, cap, &n) == MK_OK) { if (n > 1) { to = (mk_quad *)malloc((size_t)(n - 1) * sizeof *to); if (to) { memcpy(to, sn + 1, (size_t)(n - 1) * sizeof *to); nto = n - 1; } } break; }
+                }
+                free(sn);
+                quad_of_rect(r->rect, &rq);
+                { mk_quad *none = NULL; int nn = 0; if (mk_under_follow(t, r->under, &rq, 1, &none, &nn) != MK_UNDER_SAME) res = MK_UNDER_LOST; free(none); }
+            }
+            if (res == MK_UNDER_MOVED && to) { free(r->q); r->q = to; r->nq = nto; to = NULL; if (r->from_sel) mark_bbox(r); }
+        }
+        free(to);
+        r->lost = res;
+    }
+    mk_text_free(t);
+    if (m) {
+        m->kind = RM_MARKS; m->doc = a->doc; m->ok = s != NULL; m->contents = now;
+        m->fm = a->m; m->nfm = a->n; a->m = NULL; a->n = 0;
+    }
+    for (k = 0; k < a->n; k++) mark_free(&a->m[k]);
+    free(a->m); free(a);
+    if (m && !dt_post_to(pii_hwnd(), WM_MK_RED, m)) { for (k = 0; k < m->nfm; k++) mark_free(&m->fm[k]); free(m->fm); free(m); }
+    return 0;
+}
+
+static int by_page(const void *x, const void *y) { const RMark *a = (const RMark *)x, *b = (const RMark *)y; return a->page != b->page ? a->page - b->page : a->id - b->id; }
+
+static int marks_old(void)                                    /* some mark was compared with other pages than the ones that are there */
+{
+    int i;
+    if (rd.mark_contents == rd.contents) return 0;
+    for (i = 0; i < rd.n; i++) if (!rd.m[i].raster) return 1;
+    rd.mark_contents = rd.contents;
+    return 0;
+}
+
+/* Sends every mark that has not been read, and all of them after a change of the pages. */
+static void marks_check(void)
+{
+    MarksArg *a;
+    int i, old = marks_old(), oom = 0;
+    if (!rd.n || canvas_state() != 2) return;
+    a = (MarksArg *)calloc(1, sizeof *a);
+    if (!a || !(a->m = (RMark *)calloc((size_t)rd.n, sizeof *a->m))) { free(a); return; }
+    a->doc = frame_doc(); a->contents = rd.contents;
+    for (i = 0; i < rd.n && !oom; i++) {
+        const RMark *m = &rd.m[i];
+        RMark *c = &a->m[a->n];
+        if (m->raster || (!old && m->under)) continue;
+        *c = *m;
+        c->q = NULL; c->under = NULL;
+        if (m->nq > 0) { if (!(c->q = (mk_quad *)malloc((size_t)m->nq * sizeof *c->q))) { oom = 1; break; } memcpy(c->q, m->q, (size_t)m->nq * sizeof *c->q); }
+        if (m->under && !(c->under = mk_under_copy(m->under))) oom = 1;
+        a->n++;
+    }
+    if (!a->n || oom) { for (i = 0; i < a->n; i++) mark_free(&a->m[i]); free(a->m); free(a); return; }
+    qsort(a->m, (size_t)a->n, sizeof *a->m, by_page);
+    rd.mark_flight++;
+    dt_job_read(marks_job, a);
+}
+
+static void on_marks(RMsg *m)
+{
+    int i, k, lost = pii_lost(), changed = 0;
+    if (m->doc == frame_doc()) {
+        if (rd.mark_flight > 0) rd.mark_flight--;
+        for (i = 0; i < m->nfm; i++) {
+            RMark *f = &m->fm[i], *r = NULL;
+            for (k = 0; k < rd.n && !r; k++) if (rd.m[k].id == f->id) r = &rd.m[k];
+            if (!r) continue;                                                         /* it was removed meanwhile */
+            if (f->lost == MK_UNDER_LOST || (f->lost < 0 && m->contents != rd.mark_contents)) {       /* gone, or nobody can say */
+                if (!r->lost) { r->lost = 1; r->was = r->checked; r->checked = 0; changed = 1; }
+                continue;
+            }
+            if (f->lost < 0) continue;
+            mk_under_free(r->under); r->under = f->under; f->under = NULL;
+            if (f->lost == MK_UNDER_MOVED) { free(r->q); r->q = f->q; r->nq = f->nq; f->q = NULL; memcpy(r->rect, f->rect, sizeof r->rect); changed = 1; }
+            if (r->lost) { r->lost = 0; r->checked = r->was; changed = 1; }           /* its text is back */
+        }
+        if (m->ok) rd.mark_contents = m->contents;
+        if (changed) { rd.marks_rev++; pii_changed(); }
+        if (pii_lost() > lost) { wchar_t t[300]; _snwprintf(t, 299, rs(R_N_LOST), pii_lost()); t[299] = 0; frame_notice(t); }
+        if (!rd.mark_flight && marks_old()) marks_check();
+    }
+    for (i = 0; i < m->nfm; i++) mark_free(&m->fm[i]);
+    free(m->fm);
+    free(m);
+    red_settled();
+}
+
+int red_state(void) { return rd.state; }
+int red_contents(void) { return rd.contents; }
+
+void red_doc_state(int before, int state, int contents, int saved)
+{
+    int moved = contents != rd.contents;
+    if (saved) pii_saved(before, state);
+    rd.state = state; rd.contents = contents;
+    if (moved && !rd.applying) { if (!rd.mark_flight && marks_old()) marks_check(); pii_catch_up(0); canvas_invalidate(); }
+    red_settled();
+}
+
+/* The next step of whatever is missing before the list and the marks are those of the document; 1 while an answer is on its way, which calls red_settled(). */
+static int catching_up(void)
+{
+    int wait = annot_pending() || te_pending();                                       /* a change may be on its way: its answer says what is to be done */
+    if (wait) return 1;
+    if (!rd.mark_flight && marks_old()) marks_check();
+    wait = rd.mark_flight > 0 || marks_old();
+    return pii_catch_up(1) || wait;
+}
+
+static void want_apply(int sanitise_only)
+{
+    rd.want = sanitise_only ? 2 : 1;
+    rd.want_lost = pii_lost(); rd.want_again++;
+    pii_fresh(1);
+    frame_notice(rs(R_N_AGAIN));
+}
+
+void red_want_off(void) { rd.want = 0; }
+
+static void confirm_open(int sanitise_only);
+
+void red_settled(void)
+{
+    int w = rd.want;
+    if (!w) return;
+    if (canvas_state() != 2 || rd.applying || vd_open()) { rd.want = 0; return; }
+    if (catching_up() || !rd.want) return;
+    rd.want = 0;
+    if (pii_lost() > rd.want_lost || pii_fresh(0) > 0) { pii_show(1); frame_notice(rs(R_N_CHANGED)); return; }      /* what the person decided was about another list */
+    confirm_open(w == 2);
+}
+
+void red_park_done(void)
+{
+    rd.parked = 0;
+    free(rd.park.from); free(rd.park.turn); free(rd.park.w); free(rd.park.h);
+    memset(&rd.park, 0, sizeof rd.park);
+}
+
+const RPark *red_parked(void) { return rd.parked ? &rd.park : NULL; }
+
+void red_park(const RPark *p)
+{
+    red_park_done();
+    rd.parked = 1;
+    if (p) rd.park = *p;                                                              /* the arrays are taken over */
+}
+
+static void park_marks(void)                                                          /* the marks with the pages as they are now, like the items (park_hits in pii_panel.c) */
+{
+    const RPark *p = &rd.park;
+    RMark *was = rd.m, *to;
+    int i, k, n = rd.n, m = 0, most = 0;
+    if (p->n <= 0) return;
+    for (i = 0; i < n; i++) for (k = 0; k < p->n; k++) most += p->from[k] == was[i].page;
+    to = (RMark *)calloc((size_t)most + 1, sizeof *to);
+    for (i = 0; i < n; i++) {
+        for (k = 0; to && k < p->n; k++) if (p->from[k] == was[i].page) {
+            RMark *c = &to[m++];
+            mk_quad r;
+            *c = was[i];
+            c->page = k; c->id = rd.next_id++;
+            c->under = mk_under_copy(was[i].under); c->q = NULL;
+            if (c->nq > 0 && (c->q = (mk_quad *)malloc((size_t)c->nq * sizeof *c->q))) memcpy(c->q, was[i].q, (size_t)c->nq * sizeof *c->q); else c->nq = 0;
+            quad_of_rect(c->rect, &r);
+            pii_turn_quads(&r, 1, p->turn[k], p->w[k], p->h[k]);
+            pii_turn_quads(c->q, c->nq, p->turn[k], p->w[k], p->h[k]);
+            if (!c->raster) rd_quad_rect(&r, &c->rect[0], &c->rect[1], &c->rect[2], &c->rect[3]);
+        }
+        mark_free(&was[i]);
+    }
+    free(was);
+    rd.m = to; rd.n = m; rd.cap = to ? most + 1 : 0; rd.sel = -1;
+}
+
+void red_mark_told(int i) { if (i >= 0 && i < rd.n && rd.m[i].lost) rd.m[i].lost = 2; }
+
+/* A tick by hand: the person looks at the page as it is now, so a mark that was lost is one for what lies there. */
+void red_mark_set_checked(int i, int on)
+{
+    if (i < 0 || i >= rd.n || frame_doc_busy()) return;
+    rd.m[i].checked = on != 0;
+    if (rd.m[i].lost) { rd.m[i].lost = rd.m[i].was = 0; mk_under_free(rd.m[i].under); rd.m[i].under = NULL; marks_check(); pii_changed(); }
+}
 
 void red_mark_remove(int i)
 {
     if (i < 0 || i >= rd.n || frame_doc_busy()) return;
-    free(rd.m[i].q);
+    mark_free(&rd.m[i]);
     memmove(&rd.m[i], &rd.m[i + 1], (size_t)(rd.n - i - 1) * sizeof rd.m[0]);
     rd.n--;
     if (rd.sel == i) rd.sel = -1; else if (rd.sel > i) rd.sel--;
@@ -230,6 +466,7 @@ static void mark_selection(void)
     memcpy(m->q, q, (size_t)n * sizeof(mk_quad));
     m->nq = n; m->snapped = 1; m->from_sel = 1;
     mark_bbox(m);
+    marks_check();
     sel_clear();
     pii_show(1);
     pii_changed();
@@ -321,6 +558,7 @@ static void add_area(int page0, float x0, float y0, float x1, float y1)
     m->rect[0] = x0; m->rect[1] = y0; m->rect[2] = x1; m->rect[3] = y1;
     a = (SnapArg *)calloc(1, sizeof *a);
     if (a) { a->doc = frame_doc(); a->id = m->id; a->page = page0; a->r.x0 = x0; a->r.y0 = y0; a->r.x1 = x1; a->r.y1 = y1; dt_job_read(snap_job, a); }
+    marks_check();
     rd.sel = rd.n - 1;
     pii_show(1);
     pii_changed();
@@ -395,7 +633,8 @@ HCURSOR red_cursor(void) { return rd.tool ? LoadCursorW(NULL, IDC_CROSS) : NULL;
 
 int red_esc(void)
 {
-    if (pii_scanning()) { pii_scan_cancel(); return 1; }
+    if (rd.want) { rd.want = 0; if (pii_scanning()) pii_scan_cancel(); return 1; }                /* 1.1 */
+    if (pii_scanning() && !pii_quiet()) { pii_scan_cancel(); return 1; }                          /* 1.1: a search that nobody asked for is not what Esc is meant for */
     if (rd.applying && rd.prog) { rd.prog->abort = 1; return 1; }
     if (vd_open()) { vd_close(); return 1; }
     if (rd.drag) { rd.drag = 0; free(rd.dq); rd.dq = NULL; rd.dnq = 0; if (!st_active() && GetCapture() == canvas_hwnd()) ReleaseCapture(); canvas_invalidate(); return 1; }
@@ -542,12 +781,13 @@ static int apply_job(mk_session *s, void *arg)
         if (a->n > 0) { ro.plan_out = &kp; san.plan = kp; }
         else san.plan = kp;
         if (a->prog->abort) st = MK_E_CANCELLED;
+        else if (a->contents != mk_content_count(s)) st = MK_E_ARG;             /* 1.1: the last look: the places are those of other pages (LIST_OLD) */
         else if ((before && !kp) || !red_plan_room()) st = MK_E_INTERNAL;
         else if (a->n > 0) st = mk_redact_apply_ex(s, a->m, a->n, &ro, &red, a->prog);
         else st = mk_sanitize(s, &san, &rep);
         if (st != MK_OK) {
             mk_verify_plan_free(kp);
-            err_split(a->prog->abort ? "APPLY_CANCELLED: cancelled" : (before && !kp) ? "INTERNAL: out of memory" : mk_last_error(s), m->code, sizeof m->code, m->msg, sizeof m->msg);
+            err_split(a->prog->abort ? "APPLY_CANCELLED: cancelled" : a->contents != mk_content_count(s) ? "LIST_OLD: the pages changed after the search" : (before && !kp) ? "INTERNAL: out of memory" : mk_last_error(s), m->code, sizeof m->code, m->msg, sizeof m->msg);
             if (!strcmp(m->code, "CANCELLED")) snprintf(m->code, sizeof m->code, "APPLY_CANCELLED");
         } else {
             m->ok = 1;
@@ -561,6 +801,7 @@ static int apply_job(mk_session *s, void *arg)
             mk_json_end_object(&all);
             m->json = rd_dup(mk_json_cstr(&all));
         }
+        m->state = mk_change_count(s); m->contents = mk_content_count(s);
         m->ms = app_ms() - t0;
         mk_json_free(&red); mk_json_free(&rep); mk_json_free(&all);
     }
@@ -680,6 +921,7 @@ static int build_and_submit(void)                                   // 0: nothin
     a->doc = frame_doc();
     a->profile = rd.profile;
     a->second = pii_searched(&a->numbering);
+    a->contents = rd.contents;
     a->dpi = settings_num("RasterDpi");
     a->prog = (mk_progress *)calloc(1, sizeof *a->prog);
     if (oom || !a->prog) { free(a->prog); apply_free(a); frame_notice(err_text("INTERNAL")); return -1; }
@@ -783,6 +1025,12 @@ static void on_apply(RMsg *m)
     if (!m->ok) {
         rd.apply_fail++;
         snprintf(rd.last_apply, sizeof rd.last_apply, "failed: %s", m->code);
+        if (!strcmp(m->code, "LIST_OLD")) {                                    /* 1.1: nothing was touched: the list is made again, and Apply starts over */
+            want_apply(rd.san_only);
+            red_doc_state(rd.state, m->state, m->contents, 0);
+            free(m->json); free(m);
+            return;
+        }
         err_show(m->code, m->msg, NULL, ERR_STATUS);
         free(m->json); free(m);
         return;
@@ -793,8 +1041,11 @@ static void on_apply(RMsg *m)
     vd_reset_result();
     warn_summary(m->json);
     rd.redacted_unsaved = 1;
-    marks_clear();
-    pii_doc_loading();                                    // the hits belong to the file as it was; the list is empty now
+    if (rd.san_only) pii_drop_applied();                  // 1.1: a cleaning leaves the pages alone, so what the person has reviewed on them stays (it was thrown away)
+    else {
+        marks_clear();
+        pii_doc_loading();                                // the hits belong to the file as it was; the list is empty now
+    }
     annot_sync(-1, -1, 1);                                // the journal now has the "redact" step: Ctrl+Z undoes it until the save
     frame_notice(rs(R_N_APPLIED));
     tgt = _wcsdup(rd.target);
@@ -901,6 +1152,7 @@ static void on_fix(RMsg *m)
         }
         _snwprintf(t, 160, rs(R_V_MARKED_N), m->nfm);
         frame_notice(t);
+        marks_check();
         pii_changed();
         if (m->nfm > 0 && !rd.applying) red_reapply();                         // the same apply again, with the marks that were just made
     }
@@ -917,6 +1169,7 @@ void red_on_msg(RMsg *m)
     case RM_APPLY: on_apply(m); break;
     case RM_SNAP: on_snap(m); break;
     case RM_FIX: on_fix(m); break;
+    case RM_MARKS: on_marks(m); break;
     case RM_SAVE:
         if (m->ok) { rd.redacted_unsaved = 0; keep_free(); }
         vd_on_save(m);
@@ -934,6 +1187,7 @@ void red_confirm_done(const wchar_t *target, int profile, int report, int overwr
     if (overwrite) _snwprintf(rd.target, 1040, L"%ls", frame_path());
     else _snwprintf(rd.target, 1040, L"%ls\\%ls", dir && sl ? dir : L".", target);
     free(dir);
+    if (rd.confirm_rev != pii_rev() + rd.marks_rev || catching_up()) { want_apply(rd.san_only); red_settled(); return; }       /* 1.1: the document changed while the question was open: it is asked again */
     rd.overwrite = overwrite; rd.report = report; rd.profile = profile;
     { char *in = app_w_to_utf8(frame_path()); red_report_request(report, in); free(in); }
     if (!build_and_submit()) frame_notice(rs(R_V_NOMARKS));
@@ -1000,14 +1254,20 @@ static void picture_lists(wchar_t plain[120], wchar_t ocr[120], wchar_t pic[120]
 
 void red_apply_open(int sanitise_only)
 {
+    if (canvas_state() != 2 || rd.applying || vd_open()) return;
+    if (pii_scanning() && !pii_quiet()) { frame_notice(rs(R_N_SCANNING_SHORT)); return; }             // the list is about to change (1.0.1)
+    if (pii_ocr_busy()) { frame_notice(rs(R_N_OCR_WAIT)); return; }                   // 1.1: more pages are being read; what is on them would stay in the file
+    if (catching_up()) { if (!rd.want) want_apply(sanitise_only); return; }           // 1.1: the document changed since the search or the marks: they are brought up to date first (red_settled goes on)
+    confirm_open(sanitise_only);
+}
+
+static void confirm_open(int sanitise_only)
+{
     int c[8], total, k;
     wchar_t list[400] = L"", scanp[120], body[600], warn[900] = L"", name[400], ocrp[120], picp[120], plainp[120];
     int touch = 0, layer = 0;
     static const int ids[7] = {R_U_RRN, R_U_PHONE, R_U_NAME, R_U_OTHER, R_U_NONPAGE, R_U_AREA, R_U_RASTER};
     char pv[16];
-    if (canvas_state() != 2 || rd.applying || vd_open()) return;
-    if (pii_scanning()) { frame_notice(rs(R_N_SCANNING_SHORT)); return; }             // the list is about to change (1.0.1)
-    if (pii_ocr_busy()) { frame_notice(rs(R_N_OCR_WAIT)); return; }                   // 1.1: more pages are being read; what is on them would stay in the file
     count_checked(c, scanp, 120);
     for (total = 0, k = 0; k < 7; k++) total += c[k];
     if (sanitise_only) { c[0] = c[1] = c[2] = c[3] = c[5] = c[6] = 0; }              // only what lies outside the pages is this command's
@@ -1027,7 +1287,15 @@ void red_apply_open(int sanitise_only)
     if (picp[0] && !sanitise_only) { wchar_t one[300]; _snwprintf(one, 300, rs(R_C_PICWARN2), picp); if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, one); }
     if (touch && !sanitise_only) { if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, rs(R_C_PICWARN)); }            /* C59: one line, a mask on a picture may cover a little more than the number */
     if (layer && !sanitise_only) { if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, rs(R_C_LAYERWARN)); }          /* C53: the hidden text layer loses whole words */
+    if (pii_lost() > 0 && !sanitise_only) {                                                                     /* 1.1 */
+        size_t l = wcslen(warn);
+        _snwprintf(warn + l, 899 - l, L"%ls", l ? L"\n" : L"");
+        l = wcslen(warn);
+        _snwprintf(warn + l, 899 - l, rs(R_C_LOST), pii_lost());
+        warn[899] = 0;
+    }
     (void)scanp;
+    rd.confirm_rev = pii_rev() + rd.marks_rev;
     free_name(name, 400);
     settings_value("SanitizeProfile", pv, sizeof pv);
     rd.san_only = sanitise_only;
@@ -1085,13 +1353,13 @@ int red_confirm_overwrite(HWND owner)
 int red_en_doc(void) { return canvas_state() == 2; }
 int red_en_ocr(void) { return canvas_state() == 2 && !rd.applying && !pii_scanning() && !pii_ocr_busy(); }
 int red_en_sel(void) { return canvas_state() == 2 && sel_has(); }
-int red_en_apply(void) { return canvas_state() == 2 && !rd.applying && !pii_scanning() && !pii_ocr_busy() && !vd_open() && pii_selected() > 0; }
+int red_en_apply(void) { return canvas_state() == 2 && !rd.applying && (!pii_scanning() || pii_quiet()) && !pii_ocr_busy() && !vd_open() && pii_selected() > 0; }
 
 void red_cmd(int id)
 {
     switch (id) {
     case CMD_PII_SCAN: pii_show(1); pii_scan_start(); break;
-    case CMD_OCR: pii_ocr_start(); break;
+    case CMD_OCR: if (red_en_ocr()) pii_show(1); pii_ocr_start(); break;
     case CMD_MARK_SEL: mark_selection(); break;
     case CMD_MARK_AREA: rd.tool = 1; pii_show(1); frame_notice(rs(R_N_AREA_ON)); break;
     case CMD_REDACT_APPLY: red_apply_open(0); break;
@@ -1103,6 +1371,8 @@ void red_cmd(int id)
 
 void pii_tick(void)
 {
+    if (!pii_scanning() && !rd.applying) { KillTimer(pii_hwnd(), T_PROG); return; }
+    rd.ticks++;
     if (pii_scanning()) InvalidateRect(pii_hwnd(), NULL, FALSE);            /* the panel repaints its own progress line */
     if (rd.applying && rd.prog) { wchar_t t[160]; _snwprintf(t, 160, rs(R_N_APPLYING), rd.prog->progress, rd.prog->progress_max); frame_notice(t); }
 }
@@ -1118,7 +1388,8 @@ void red_init(HWND frame, int dpi)
 void red_doc_loading(void)
 {
     red_stop();
-    marks_clear();
+    if (rd.parked) { rd.parked = 2; park_marks(); } else marks_clear();
+    rd.state = rd.contents = -1; rd.mark_contents = -2; rd.mark_flight = 0; rd.want = 0;
     rd.tool = rd.drag = 0;
     free(rd.dq); rd.dq = NULL; rd.dnq = 0; rd.drag_busy = 0;
     rd.redacted_unsaved = 0;
@@ -1127,7 +1398,7 @@ void red_doc_loading(void)
     vd_doc_loading();                                     // the confirmation goes; the result dialog of a save stays (the save reopens the file)
 }
 
-void red_doc_is(const wchar_t *path) { vd_doc_is(path); }
+void red_doc_is(const wchar_t *path) { if (!path && (rd.n || pii_have_list())) { red_park_done(); marks_clear(); pii_doc_loading(); } vd_doc_is(path); }      /* 1.1: a list that waited for its document goes when there is none */
 
 /* ------------------------------------------------------------------ the state file and the self-test's script commands */
 
@@ -1144,6 +1415,9 @@ void red_dump(mk_json_out *j)
     mk_json_kint(j, "over_asked", rd.over_asked);
     mk_json_kbool(j, "busy", red_busy());
     mk_json_kint(j, "stop_asked", rd.stop_asked);
+    mk_json_kint(j, "want", rd.want);                                    /* 1.1 */
+    mk_json_kint(j, "waited", rd.want_again);
+    mk_json_kint(j, "progress_ticks", rd.ticks);
     mk_json_kint(j, "apply_ok", rd.apply_ok);
     mk_json_kint(j, "apply_fail", rd.apply_fail);
     mk_json_kstr(j, "last_apply", rd.last_apply);
@@ -1176,6 +1450,7 @@ void red_dump(mk_json_out *j)
         mk_json_begin_object(j);
         mk_json_kint(j, "id", rd.m[i].id); mk_json_kint(j, "page", rd.m[i].page + 1);
         mk_json_kbool(j, "raster", rd.m[i].raster); mk_json_kbool(j, "checked", rd.m[i].checked); mk_json_kbool(j, "snapped", rd.m[i].snapped); mk_json_kbool(j, "from_selection", rd.m[i].from_sel);
+        mk_json_kbool(j, "lost", rd.m[i].lost); mk_json_kbool(j, "read", rd.m[i].under != NULL);
         mk_json_kint(j, "quads", rd.m[i].nq);
         mk_json_key(j, "rect");
         mk_json_begin_array(j);
@@ -1219,7 +1494,7 @@ static int leak_job(mk_session *s, void *arg)
 }
 
 static int g_read_want;
-static int pred_read(void) { return g_read_want < 0 ? !pii_ocr_busy() && !pii_scanning() : !pii_ocr_busy() || pii_ocr_read() >= g_read_want; }
+static int pred_read(void) { return g_read_want < 0 ? !pii_ocr_busy() && !pii_scanning() && !rd.want : !pii_ocr_busy() || pii_ocr_read() >= g_read_want; }
 
 /* pii-focus list|name|latin   pii-row <n> [box|body|arrow|chip]   pii-button <name>   pii-delay <ms>   pii-collapse <group number>   pii-ghost <where> <text>
  * assert-pii hits|selected|rows|visible|scanning|apply|name_count <n>   assert-pii-group <key> <total> <selected>   assert-pii-hit <row> <0|1>   assert-pii-row <row> <kind>

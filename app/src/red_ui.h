@@ -41,6 +41,8 @@ typedef struct RHit {                                       /* one hit of a scan
     mk_quad  *q, *m;                                        /* what the match covers; what is removed (the back-6 part) */
     char     *text, *norm, *ctx, *where;
     int       object;                                       /* 1.0.1: mk_pii_info.object, good for one numbering of the file (pii_searched) */
+    int       lost;                                         /* 1.1, only of an item that is remembered and not in the list any more: it was ticked, and the document changed */
+    int       unseen;                                       /* 1.1: it came with a search that the program made after a change; when it goes with the next change and the person had no hand in it, nothing is lost */
 } RHit;
 
 typedef struct RMark {                                      /* a mark of the person: an area, the selected text, or a whole page as an image */
@@ -49,7 +51,13 @@ typedef struct RMark {                                      /* a mark of the per
     int       nq;
     mk_quad  *q;                                            /* the snapped glyph quads (the core snaps again when it applies) */
     int       snapped, raster, checked, from_sel;           /* from_sel: quads are the selection's, applied as given */
+    mk_under *under;                                        /* 1.1: the text that it takes (mk_under.c), by which it is found again when the page changes; NULL: not read yet */
+    int       lost, was;                                    /* 1.1: that text is not there any more, so the mark was unticked (2: and the person has been told); what the tick was. As the answer of a check: MK_UNDER_* in `lost`, -1 = could not be read */
 } RMark;
+
+/* 1.1: the document comes back from the disk under another name or with its pages in another order (Save As, the cleaning, the organiser), and the list and the marks go with it. from: by new page the old
+ * one, or -1 (a page of another file, a blank one); turn: degrees clockwise that it was turned by; w, h: the size of the old page as it was shown. n = 0: the pages are the same. */
+typedef struct { int n, *from, *turn; float *w, *h; } RPark;
 
 typedef struct RMsg {                                       /* one answer of a job */
     int       kind, ok;                                     /* RM_* */
@@ -61,6 +69,7 @@ typedef struct RMsg {                                       /* one answer of a j
     int       propagated;
     int       nonpage_cut;                                  /* scan, 1.1: the kinds of place outside the pages that were not read to their end */
     int       numbering;                                    /* scan: mk_reload_count when the list was made (1.0.1) */
+    int       state, contents;                              /* 1.1, scan, marks, apply: mk_change_count and mk_content_count of the document that the answer is about */
     double    ms;
     int       id, nq;                                       /* snap: the mark; its quads below */
     mk_quad  *q;
@@ -71,7 +80,7 @@ typedef struct RMsg {                                       /* one answer of a j
     int       backups;                                      /* save: 1.0.3, the copies of the original in the backup folder; backups: how many could not be deleted (a: deleted) */
     mk_progress *prog;                                      /* scan and apply: the progress block the UI polled (freed with the message) */
 } RMsg;
-enum { RM_SCAN = 1, RM_APPLY, RM_SNAP, RM_SAVE, RM_FIX, RM_BACKUPS };
+enum { RM_SCAN = 1, RM_APPLY, RM_SNAP, RM_SAVE, RM_FIX, RM_BACKUPS, RM_MARKS };       /* RM_MARKS, 1.1: where the marks are now (fm) */
 
 /* ------------------------------------------------------------------ pii_panel.c */
 HWND        pii_create(HWND parent, int dpi);
@@ -83,6 +92,17 @@ void        pii_set_dpi(int dpi);
 void        pii_show(int on);                               // the panel only while in use (6.1)
 void        pii_scan_start(void);                           // CmdPiiScan
 void        pii_scan_cancel(void);
+int         pii_catch_up(int now);                          // 1.1: the document changed after the search: search again, quietly (now: Apply is waiting, so it is done however long it takes); 1 while an answer is on its way
+int         pii_list_old(void);                             // 1.1: the pages say something else than when the list was made: its places are not shown and not used
+void        pii_saved(int before, int state);               // 1.1: a save that changes nothing has moved the count from before to state
+int         pii_lost(void);                                 // 1.1: how many ticked items and marks were lost by a change of the document
+int         pii_fresh(int reset);                           // 1.1: how many items the searches have found that were not in the list before
+int         pii_rev(void);                                  // 1.1: goes up when the list is replaced
+void        pii_drop_applied(void);                         // 1.1: the ticked items outside the pages were just removed by a cleaning
+void        pii_turn_quads(mk_quad *q, int n, int turn, float w, float h);
+void        red_want_off(void);                             // 1.1: the search that Apply waited for did not come to its end
+void        red_mark_told(int i);                           // 1.1: the person has been told that this mark was lost
+int         pii_quiet(void);                                // 1.1: the search that is running was started by the program
 int         pii_scanning(void);
 void        pii_ocr_start(void);                            // "글자 인식" (WP-2.5; 1.1: the whole document): every page that is a scan or mostly a picture is read, then the search runs again
 void        pii_ocr_stop(void);                             // the pages read so far are kept and searched
@@ -121,6 +141,13 @@ void        pii_options(int *rrn_mask, int *rep);           // what the hits in 
 /* ------------------------------------------------------------------ redact_ui.c */
 void        red_init(HWND frame, int dpi);
 void        red_doc_loading(void);
+void        red_doc_state(int before, int state, int contents, int saved);     // 1.1: what an answer of the doc thread says about the document: the counts before and after its job
+int         red_state(void);                                // 1.1: mk_change_count as the window last heard it, -1 before the first answer
+int         red_contents(void);
+void        red_settled(void);                              // 1.1: an answer has come in: an Apply that waited for it goes on
+void        red_park(const RPark *p);                       // 1.1: call it right before the document is opened again: NULL for the same pages
+void        red_park_done(void);                            // ... and this right after
+const RPark *red_parked(void);
 void        red_doc_is(const wchar_t *path);                // the window shows this file now (NULL: none): the result of a save of another file goes (1.0.1)
 void        red_on_msg(RMsg *m);                            // WM_MK_RED
 int         red_mouse(UINT msg, WPARAM wp, LPARAM lp);      // canvas mouse messages before the annotation tools see them: 1 when consumed

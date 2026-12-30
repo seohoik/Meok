@@ -41,6 +41,13 @@
     X(R_N_APPLYING, L"가림을 적용하는 중… %d / %d쪽 (Esc: 취소)", L"Applying… %d of %d pages (Esc cancels)") \
     X(R_N_APPLYING_SHORT, L"가림을 적용하는 중… (Esc: 취소)", L"Applying the redaction… (Esc cancels)") \
     X(R_N_SCANNING_SHORT, L"개인정보를 찾는 중… (Esc: 취소)", L"Finding personal data… (Esc cancels)") \
+    X(R_W_LOST, L"문서가 바뀌어 찾을 수 없게 된 가림 표시가 %d개 있습니다(%ls쪽). 지금은 지워지지 않습니다. 그 자리를 확인하고 필요하면 다시 표시하세요.", L"Marks lost because the document changed: %d (page %ls). They are not removed now. Check those places and mark them again if needed.") \
+    X(R_W_LOST0, L"문서가 바뀌어 찾을 수 없게 된 가림 표시가 %d개 있습니다. 지금은 지워지지 않습니다. 확인하고 필요하면 다시 표시하세요.", L"Marks lost because the document changed: %d. They are not removed now. Check and mark them again if needed.") \
+    X(R_W_LIST_OLD, L"찾은 뒤에 문서가 바뀌었습니다. 적용하거나 [찾기]를 누르면 다시 찾습니다. 그때까지 쪽 위에는 표시하지 않습니다.", L"The document changed after the search. Apply or Find searches again. Until then nothing is shown on the pages.") \
+    X(R_N_LOST, L"문서가 바뀌어 가림 표시 %d개를 찾을 수 없습니다. 개인정보 창에서 확인하세요.", L"Marks lost because the document changed: %d. See the panel.") \
+    X(R_N_AGAIN, L"문서가 바뀌어 가릴 곳을 다시 찾고 있습니다…", L"The document changed: finding the places again…") \
+    X(R_N_CHANGED, L"문서가 바뀌어 목록을 다시 만들었습니다. 목록을 확인하고 [적용]을 다시 누르세요.", L"The document changed and the list was made again. Check it, then press Apply again.") \
+    X(R_C_LOST, L"문서가 바뀌어 찾을 수 없게 된 가림 표시 %d개는 지워지지 않습니다.", L"Marks lost because the document changed, which will not be removed: %d.") \
     X(R_SCANNING_BTN, L"찾는 중…", L"Scanning…") \
     X(R_SFX_REDACTED, L"_가림", L"_redacted") X(R_SFX_REPORT, L".가림보고서.txt", L".redaction-report.txt") \
     X(R_N_TOOLONG, L"이름이 너무 깁니다. 64바이트 이내로 입력하세요.", L"The name is too long.") \

@@ -28,6 +28,7 @@
 #include "annot_ui.h"
 #include "dialogs.h"
 #include "textedit_ui.h"
+#include "red_ui.h"
 
 #include <commctrl.h>
 #include <imm.h>
@@ -740,6 +741,7 @@ static void on_result(TRes *r)
         break;
     default: break;
     }
+    if (r->op == TJ_REPLACE) red_settled();                                      /* 1.1: an Apply may be waiting for this answer */
     run_free(&r->run);
     free(r);
 }
