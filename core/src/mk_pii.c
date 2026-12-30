@@ -877,6 +877,20 @@ static void np_info(npc *c)
     for (i = 0; i < n; i++) np_scan(c, NULL, np_text(c, pdf_dict_get_val(ctx, info, i)), -1, MK_LOC_METADATA, "info", pdf_to_name(ctx, pdf_dict_get_key(ctx, info, i)));
 }
 
+/* 1.1: the numbers that programs give to a document and to every version of it ("xmp.did:0263337298745FC022418704E44C595B", 32 hexadecimal digits, a dash here and there). One in four hundred held what looks
+ * like a telephone number, and a file from Photoshop can list a hundred thousand of them. */
+static void blank_ids(char *s)
+{
+    while (*s) {
+        size_t n = strspn(s, "0123456789ABCDEFabcdef-"), k, letters = 0;
+        if (n >= 24) {
+            for (k = 0; k < n; k++) if (s[k] > '9') letters++;
+            if (letters >= 4) memset(s, '_', n);
+        }
+        s += n ? n : 1;
+    }
+}
+
 static void np_xmp(npc *c)
 {
     fz_context *ctx = c->ctx;
@@ -891,7 +905,7 @@ static void np_xmp(npc *c)
         n = fz_buffer_storage(ctx, b, &d);
         if (d && n && n < MK_XMP_MAX) {                                             /* the whole packet as text; tags only add boundaries */
             char *s = dupn((const char *)d, n);
-            if (s) { np_scan(c, NULL, s, -1, MK_LOC_METADATA, "xmp", ""); free(s); } else c->oom = 1;
+            if (s) { blank_ids(s); np_scan(c, NULL, s, -1, MK_LOC_METADATA, "xmp", ""); free(s); } else c->oom = 1;
         } else if (n) c->cut = "The XMP metadata is larger than is read.";          /* 1.1: 8 MB (it was 1 MB, and nobody was told) */
     }
     fz_always(ctx) fz_drop_buffer(ctx, b);

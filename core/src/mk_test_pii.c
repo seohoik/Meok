@@ -1540,6 +1540,10 @@ static void t_nonpage_limits(mk_test *t)
         outside(t, big, build_bare(big, 10u << 20, "/Metadata 5 0 R", NULL, 0, xmp), out, sizeof out, cut, sizeof cut);
         MK_CHECK_STR(t, out, i ? "" : "xmp=0001;"); MK_CHECK_STR(t, cut, i ? "xmp;" : "");
     }
+    /* what programs call a document and its versions is no telephone number, also where ten of its digits look like one */
+    outside(t, big, build_bare(big, 10u << 20, "/Metadata 5 0 R", NULL, 0, "<x:xmpmeta><a>xmp.did:0263337298745FC022418704E44C595B</a><a>xmp.iid:86C72ABC80833AF9FB12D0183071044C</a>"
+            "<a>uuid:f81d4fae-7dec-11d0-a765-0102000000 1</a><a>010-2000-0001</a><a>ABCDEF 010-2000-0002</a></x:xmpmeta>"), out, sizeof out, cut, sizeof cut);
+    MK_CHECK_STR(t, out, "xmp=0001;xmp=0002;");
     free(big); free(xmp);
 }
 
