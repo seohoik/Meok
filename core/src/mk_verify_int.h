@@ -39,6 +39,16 @@ size_t vk_object_pixels(vctx *v, int num, int inflated);      /* 1.1: the bytes 
 void *vk_cache_get(vctx *v);
 void  vk_cache_set(vctx *v, void *p);
 void  vk_roles_free(void *p);
+int  vk_object_syntax(vctx *v, int num);  /* 1.1: VK_SYNTAX_CONTENT for a stream of drawing operators, VK_SYNTAX_CMAP for a character map, else 0 */
+
+/* mk_verify_names.c (1.1): the words of the PDF format, which are in every file and say nothing about a document */
+enum { VK_SYNTAX_NONE, VK_SYNTAX_FILE, VK_SYNTAX_CONTENT, VK_SYNTAX_CMAP };
+typedef struct { size_t at; int lost, head; } vk_lex;                                    /* how far the syntax of a buffer was read; head: the buffer is the beginning of the file */
+int  vk_format_name(fz_context *ctx, const char *name);
+int  vk_standard_font(const char *name);
+int  vk_own_key(fz_context *ctx, pdf_document *doc, int num, const char *path, const char *key, unsigned char **own);      /* *own: a table that the first call makes; the caller frees it */
+int  vk_own_value(const char *path, const char *name);
+int  vk_format_bytes(fz_context *ctx, vk_lex *x, const unsigned char *b, size_t n, size_t i, size_t len, int syntax);      /* do the bytes [i, i + len) of b lie inside such a word? Asked in ascending order of i */
 void vk_nonpage(vctx *v);           /* mk_verify_np.c: V3 */
 void vk_cleanup(vctx *v);           /* mk_verify_np.c: V7, the items of 5.4.4 */
 void vk_revisions(vctx *v);         /* mk_verify_raw.c: V7, one revision */

@@ -99,6 +99,8 @@ typedef struct {
     unsigned char *kept_used;
     size_t pix_end;                                             /* 1.1: the stream being scanned is a picture that a page paints, and its first `pix_end` decoded bytes are its pixels (0 = it is not) */
     int pixels;                                                 /* the bytes being scanned are such pixels: only long matches count (PIX_DIGITS, PIX_BYTES) */
+    fz_context *ctx;
+    int syntax, stream; vk_lex lex;                             /* 1.1: what the buffer being scanned is made of (VK_SYNTAX_*, mk_verify_names.c), or -1: the role of stream object `stream` says it */
     int in_obj;                                                 /* WP-4.F: the object, inside an object stream, whose bytes are being scanned (0 = the bytes belong to the container or to no stream) */
 } rawc;
 
@@ -459,6 +461,13 @@ static unsigned slot_of(const rawc *c, const unsigned char *p)
     return (unsigned)((key * 2654435761u) >> c->slot_shift);
 }
 
+/* 1.1: is the match a piece of a word of the PDF format, such as /Contents? Asked only of buffers that are syntax, and only for a match. */
+static int format_word(rawc *c, const unsigned char *b, size_t n, size_t i, size_t len)
+{
+    if (c->syntax < 0) c->syntax = vk_object_syntax(c->v, c->stream);
+    return c->syntax != VK_SYNTAX_NONE && vk_format_bytes(c->ctx, &c->lex, b, n, i, len, c->syntax);
+}
+
 /* Every form has at least four bytes (add_form), so a match needs i + 4 <= n. The order of the hits is the order of the earlier search: by position, and at one position by
  * descending form number (the chain of a slot is built in that order and holds, among others, every form that shares the first four bytes). */
 static void scan_forms_ex(rawc *c, const unsigned char *b, size_t n, const unsigned char *img, size_t imgn, size_t off, int inflated, int explicit_obj)
@@ -471,7 +480,7 @@ static void scan_forms_ex(rawc *c, const unsigned char *b, size_t n, const unsig
         if (!(c->pair[pre >> 5] & (1u << (pre & 31)))) continue;
         for (k = c->slot[slot_of(c, b + i)]; k >= 0; k = c->next[k]) {
             const rform *f = &c->f[k];
-            if ((!c->pixels || f->len >= PIX_BYTES) && i + (size_t)f->len <= n && memcmp(b + i, f->d, (size_t)f->len) == 0 && (!f->unit || half_at(f, b, n, i))) hit_obj(c, img, imgn, inflated ? off : off + i, explicit_obj, f->target, inflated, f->form);
+            if ((!c->pixels || f->len >= PIX_BYTES) && i + (size_t)f->len <= n && memcmp(b + i, f->d, (size_t)f->len) == 0 && (!f->unit || half_at(f, b, n, i)) && !format_word(c, b, n, i, (size_t)f->len)) hit_obj(c, img, imgn, inflated ? off : off + i, explicit_obj, f->target, inflated, f->form);
         }
     }
 }
@@ -499,9 +508,14 @@ static int index_forms(rawc *c)
 
 static void scan_buf_ex(rawc *c, const unsigned char *b, size_t n, const unsigned char *img, size_t imgn, size_t off, int inflated, int explicit_obj, int digits_ok, int plain)
 {
+    int syntax = c->syntax;
+    memset(&c->lex, 0, sizeof c->lex);
+    c->lex.head = b == img;
     scan_forms_ex(c, b, n, img, imgn, off, inflated, explicit_obj);
+    c->syntax = VK_SYNTAX_NONE;                                 /* what follows reads the insides of strings */
     if (plain) scan_digit_plain(c, b, n, img, imgn, off, inflated, explicit_obj);
     scan_pdf_tokens(c, b, n, img, imgn, off, inflated, explicit_obj, digits_ok || plain);
+    c->syntax = syntax;
 }
 
 /* The same for `n` bytes that start at byte `at` of a decoded stream: the pixels of a picture (c->pix_end) and what follows them are told apart. */
@@ -509,6 +523,7 @@ static void scan_part(rawc *c, const unsigned char *b, size_t n, size_t at, cons
 {
     size_t k = c->pix_end > at ? c->pix_end - at : 0;
     if (k > n) k = n;
+    if (at > 0 || k > 0) c->syntax = VK_SYNTAX_NONE;                    /* from the middle of a stream nothing can be said about its syntax */
     if (k > 0) { c->pixels = 1; scan_buf_ex(c, b, k, img, imgn, off, 1, explicit_obj, text_like(b, k), plain); c->pixels = 0; }
     if (k < n) scan_buf_ex(c, b + k, n - k, img, imgn, off, 1, explicit_obj, text_like(b + k, n - k), plain);
 }
@@ -545,6 +560,8 @@ static int scan_objstm_parts(rawc *c, const unsigned char *u, size_t un, const u
         if (ok) { num[i] = v[0]; at[i] = v[1]; if (i > 0 && at[i] < at[i - 1]) ok = 0; }
     }
     if (ok) {
+        int syntax = c->syntax;
+        c->syntax = VK_SYNTAX_FILE;
         scan_buf_ex(c, u, (size_t)first, img, imgn, off, inflated, explicit_obj, digits_ok, 0);       /* the header: the container's own bytes */
         for (i = 0; i < n_obj; i++) {
             size_t a = (size_t)first + (size_t)at[i], e = i + 1 < n_obj ? (size_t)first + (size_t)at[i + 1] : un;
@@ -554,6 +571,7 @@ static int scan_objstm_parts(rawc *c, const unsigned char *u, size_t un, const u
             scan_buf_ex(c, u + a, e - a, img, imgn, off, inflated, explicit_obj, digits_ok, 0);
             c->in_obj = 0;
         }
+        c->syntax = syntax;
     }
     free(num); free(at);
     return ok;
@@ -689,10 +707,12 @@ void vk_raw(vctx *v)
     int i;
     if (!c) { vk_cannot(v, V8, "out of memory"); return; }
     c->v = v;
+    c->syntax = VK_SYNTAX_NONE;
     c->dfirst = (int *)malloc(10000 * sizeof(int));
     c->kept_used = (unsigned char *)calloc((size_t)(vk_plan(v)->n_kept + 1), 1);
     ctx = mk_new_context(0, NULL);
     if (!c->dfirst || !c->kept_used || !ctx) { vk_cannot(v, V8, "out of memory"); goto done; }
+    c->ctx = ctx;
     for (i = 0; i < 10000; i++) c->dfirst[i] = -1;
     if (build_forms(c) != 0 || index_forms(c) != 0) { vk_cannot(v, V8, "out of memory"); goto done; }
     /* the %%EOF markers (revisions) */
@@ -710,13 +730,17 @@ void vk_raw(vctx *v)
         else { pos = (size_t)(s - img) + 6; continue; }
         e = find_bytes(img + ds, n - ds, "endstream", 9);
         de = e ? (size_t)(e - img) : n;
+        c->syntax = VK_SYNTAX_FILE;
         scan_buf(c, img + last, (size_t)(s - img) + 6 - last, img, n, last, 0, 1, 0);
+        c->syntax = VK_SYNTAX_NONE;
         {
             int num = obj_at(img, n, (size_t)(s - img)), plain = c->ndig > 0 ? vk_object_plain(v, num) : 0;     /* only the digit scans read it: with no digit target the role map of the document is not built for V8's sake (V8 on scenario B: 85 ms before, 76 to 80 after, within the noise) */
             const unsigned char *d = img + ds;
             size_t dn = de - ds;
             long os_n = 0, os_first = 0;
             int is_os = objstm_dict_at(img, n, (size_t)(s - img), &os_n, &os_first);
+            c->syntax = -1;
+            c->stream = num;
             if (dn >= 2 && (d[0] & 0x0F) == 8 && (((d[0] << 8) | d[1]) % 31) == 0) {
                 size_t un = 0;
                 fz_stream *rest = NULL;
@@ -732,11 +756,14 @@ void vk_raw(vctx *v)
                 scan_buf(c, d, dn, img, n, ds, 0, text_like(d, dn), plain);
             }
         }
+        c->syntax = VK_SYNTAX_NONE;
         last = de;
         pos = de;
         if (!e) break;
     }
+    c->syntax = VK_SYNTAX_FILE;
     if (last < n) scan_buf(c, img + last, n - last, img, n, last, 0, 1, 0);
+    c->syntax = VK_SYNTAX_NONE;
     /* WP-4.6 (C146 / R2): MuPDF stream-decode pass for multi-filter chains, non-Flate filters (/ASCII85Decode, /ASCIIHexDecode, /LZWDecode, /RunLengthDecode, etc.) and /DecodeParms.
      * WP-4.G (RR-2): whatever its /Subtype. A stream that says it is an image but is filtered only by general-purpose filters is decoded and scanned like any other: the claim is the
      * writer's, and a reader that decodes the chain gets the bytes whether or not the stream is drawn (the re-review hid a copy in `/Subtype /Image` + [/ASCII85Decode /FlateDecode] under
@@ -782,6 +809,8 @@ void vk_raw(vctx *v)
                     if (r == 0) break;
                     ulen += r;
                 }
+                c->syntax = -1;
+                c->stream = num;
                 if (more && ulen > 0) {                                          /* longer than SCAN_WHOLE: scan what there is now, then the rest in pieces (WP-4.G, RR-2) */
                     long os_n = 0, os_first = 0;
                     pdf_obj *ty2 = pdf_dict_get(sctx, o, PDF_NAME(Type));
@@ -802,8 +831,11 @@ void vk_raw(vctx *v)
                     pdf_drop_obj(sctx, od);
                 }
                 fz_catch(sctx) { os_n = 0; os_first = 0; }
+                c->syntax = -1;
+                c->stream = num;
                 if (os_n <= 0 || !scan_objstm_parts(c, u, ulen, img, n, 0, 1, num, text_like(u, ulen), os_n, os_first)) { c->pix_end = is_img ? vk_object_pixels(v, num, 0) : 0; if (ulen < c->pix_end) c->pix_end = 0; scan_part(c, u, ulen, 0, img, n, 0, num, plain); }
             }
+            c->syntax = VK_SYNTAX_NONE;
             c->pix_end = 0;
             fz_free(sctx, u);
         }

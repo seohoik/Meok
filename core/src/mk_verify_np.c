@@ -202,6 +202,16 @@ int vk_object_plain(vctx *v, int num)
     return 0;
 }
 
+int vk_object_syntax(vctx *v, int num)
+{
+    roles *r = roles_of(v);
+    switch (r && num > 0 && num < r->n ? r->role[num] : R_NONE) {
+    case R_CONTENTS: case R_FORM: case R_PATTERN: case R_T3PROC: case R_SMASK: case R_APPEAR: return VK_SYNTAX_CONTENT;
+    case R_TOUNI: return VK_SYNTAX_CMAP;
+    default: return VK_SYNTAX_NONE;
+    }
+}
+
 /* 1.1: how many bytes the pixels of picture `num` take once decoded, 0 when it is not a picture in the resources of a page (or of a form a page uses) or does not say its size. inflated: only
  * the Flate layer is undone, so a PNG predictor still has one byte in front of each row. */
 size_t vk_object_pixels(vctx *v, int num, int inflated)
@@ -267,6 +277,8 @@ typedef struct {
     fz_context *ctx;
     pdf_document *doc;
     unsigned char *used;
+    unsigned char *own;                                                      /* 1.1: which objects have keys that the document chose (mk_verify_names.c) */
+    enum { AT_PATH, AT_INKS, AT_LIST } at;                                   /* 1.1: the names being read stand where the path says, are inks, or are in an array that is an object by itself */
 } npc;
 
 static void place(npc *c, int num, const char *kp, char *out, size_t cap, char *ko, size_t cko, int *page)
@@ -339,14 +351,18 @@ static void sweep(npc *c, pdf_obj *o, int num, char *kp, size_t kpn, int depth)
     if (!o) return;
     if (depth > 40) { vk_note(c->v, V3, "some objects are nested too deeply to be read"); return; }      /* as deep as the sweep goes (1.1: it was 14) */
     if (pdf_is_string(ctx, o)) { check_text(c, pdf_to_text_string(ctx, o), num, kp); return; }
-    if (pdf_is_name(ctx, o)) { const char *nm = pdf_to_name(ctx, o); if (strlen(nm) >= 3) check_text(c, nm, num, kp); return; }      /* font names, destination names (WP-2.2) */
+    if (pdf_is_name(ctx, o)) {                                               /* font names, destination names (WP-2.2) */
+        const char *nm = pdf_to_name(ctx, o);
+        if (strlen(nm) >= 3 && (c->at == AT_INKS || (c->at == AT_PATH && vk_own_value(kp, nm)) || !(vk_format_name(ctx, nm) || vk_standard_font(nm)))) check_text(c, nm, num, kp);          /* 1.1: not the words of the format */
+        return;
+    }
     if (pdf_is_dict(ctx, o)) {
         int i, n = pdf_dict_len(ctx, o);
         size_t len = strlen(kp);
         for (i = 0; i < n; i++) {
             pdf_obj *k = pdf_dict_get_key(ctx, o, i), *val = pdf_dict_get_val(ctx, o, i);
             const char *kn = pdf_to_name(ctx, k);
-            if (kn && strlen(kn) >= 3) check_text(c, kn, num, kp);      /* a key that holds a confirmed string: old-style /Dests names (WP-2.2) */
+            if (kn && strlen(kn) >= 3 && (!vk_format_name(ctx, kn) || vk_own_key(ctx, c->doc, num, kp, kn, &c->own))) check_text(c, kn, num, kp);      /* a key that holds a confirmed string: old-style /Dests names (WP-2.2) */
             if (pdf_is_stream(ctx, val) && (pdf_name_eq(ctx, k, PDF_NAME(RC)) || pdf_name_eq(ctx, k, PDF_NAME(RV)) || pdf_name_eq(ctx, k, PDF_NAME(V)) || pdf_name_eq(ctx, k, PDF_NAME(DV)))) {       /* rich text in a stream (1.0.1), the value of a field in one (1.1) */
                 char *rich = mk_rich_source(ctx, val);
                 snprintf(kp + len, kpn - len, "/%s", kn);
@@ -360,10 +376,15 @@ static void sweep(npc *c, pdf_obj *o, int num, char *kp, size_t kpn, int depth)
             kp[len] = '\0';
         }
     } else if (pdf_is_array(ctx, o)) {
-        int i, n = pdf_array_len(ctx, o);
+        int i, n = pdf_array_len(ctx, o), was = c->at;
+        pdf_obj *head = pdf_array_get(ctx, o, 0);
+        int inks = pdf_name_eq(ctx, head, PDF_NAME(Separation)) || pdf_name_eq(ctx, head, PDF_NAME(DeviceN));                 /* [/Separation /NAME ..]: the second entry is chosen by the document */
         for (i = 0; i < n; i++) {
             pdf_obj *val = pdf_array_get(ctx, o, i);
+            if (inks && i == 1) c->at = AT_INKS;
+            else if (depth == 0 && !pdf_is_int(ctx, head)) c->at = AT_LIST;                                                    /* a colour space, a destination ..: a list of glyph names begins with a number */
             if (!pdf_is_indirect(ctx, val)) sweep(c, val, num, kp, kpn, depth + 1);
+            c->at = was;
         }
     }
 }
@@ -504,6 +525,7 @@ void vk_nonpage(vctx *v)
     fz_try(ctx) san_held(v, ctx, doc);
     fz_catch(ctx) vk_cannot(v, V3, "the sanitise items could not be checked");
     free(c.used);
+    free(c.own);
 }
 
 /* V7, the mandatory clean-up of 5.4.4 (the revision count is in mk_verify_raw.c). */

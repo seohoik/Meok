@@ -11,6 +11,7 @@
  *                          revision, a kept-by-choice entry, a file with no leak and a four-byte target that ends a buffer. Each placement has a minimum number of V8 findings that the reference itself makes, so that the comparison is never of two
  *                          empty lists; the placements that the reference does not see at all are listed in the table (octal-escaped text, a stream under two filters) and are equal too.
  *   hidden command v8-trial <file> [--expect-gone STR]... [--auto N]    the same comparison on any file (tests/suites/t_v8.py runs it on every file of the corpus)
+ * 1.1: V8 passes over the words of the PDF format (mk_verify_names.c), which the reference reports; no target of these tests is one of them.
  * The reference is never changed: if V8 is ever meant to find more, this file says so by failing, and the new expectation is written down with the reason. */
 #include <stdarg.h>
 #include <stdio.h>

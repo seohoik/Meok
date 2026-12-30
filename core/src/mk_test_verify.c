@@ -502,6 +502,58 @@ static void t_loose(mk_test *t)
     loose(t, "900101-1234567|900102 1234567|900103 1234567|900104 1234567", "R9001011234567");
 }
 
+/* 1.1: the words of the PDF format are in every file, so "Contents" or "Page" could not be taken out of a text. They are passed over where the format puts them, and nowhere else: a name that the
+ * document chose is reported although it is spelt like one of them. */
+static void t_format_words(mk_test *t)
+{
+    static const struct { const char *target; int pass; const char *cat, *page, *font, *obj6, *trailer; } k[] = {
+        { "Contents", 1, "", "", "", "", "" }, { "Page", 1, "", "", "", "", "" }, { "age", 1, "", "", "", "", "" }, { "Helvetica", 1, "", "", "", "", "" }, { "trailer", 1, "", "", "", "", "" },
+        { "Encoding", 1, "", "", "/Encoding /WinAnsiEncoding", "", "" }, { "Span", 1, "", "", "", "", "" },
+        { "Contents", 0, "", "", "", "<< /Contents (x) >>", "/Info 6 0 R" },                                                      /* an entry of its own in the document information */
+        { "Author", 1, "", "", "", "<< /Author (x) >>", "/Info 6 0 R" },
+        { "Page", 0, "/Dests << /Page [3 0 R /Fit] >>", "", "", "", "" }, { "Page", 0, "/Dests 6 0 R", "", "", "<< /Page [3 0 R /Fit] >>", "" },
+        { "Page", 0, "/OpenAction << /S /GoTo /D /Page >>", "", "", "", "" },
+        { "Contents", 0, "/OCProperties << /OCGs [6 0 R] /D << >> >>", "", "", "<< /Type /OCG /Name (Contents) >>", "" },          /* a layer */
+        { "Contents", 0, "/AcroForm << /Fields [6 0 R] >>", "", "", "<< /FT /Tx /T (Contents) >>", "" },
+        { "Count", 0, "", "/Annots [6 0 R]", "", "<< /Type /Annot /Subtype /Widget /FT /Btn /Rect [0 0 9 9] /AS /Off /AP << /N << /Count 7 0 R /Off 7 0 R >> >> >>", "" },          /* a state of a check box */
+        { "Count", 0, "", "/Annots [6 0 R]", "", "<< /Type /Annot /Subtype /Widget /FT /Btn /Rect [0 0 9 9] /AS /Count >>", "" },
+        { "Count", 0, "", "", "/Encoding << /Type /Encoding /Differences [65 /Count] >>", "", "" },
+        { "Count", 0, "/Own << /ColorSpace << /C0 [/Separation /Count /DeviceGray 7 0 R] >> >>", "", "", "", "" }, { "Count", 0, "/Own 6 0 R", "", "", "[/DeviceN [/Count] /DeviceGray 7 0 R]", "" },
+        { "Device", 1, "/Own 6 0 R", "", "", "[/DeviceN [/Blue] /DeviceGray 7 0 R]", "" },
+        { "Helvetica", 0, "", "", "/Own /HelveticaKim", "", "" }, { "Page", 0, "", "", "/Own /PageOfKim", "", "" }, { "Symbol", 0, "", "", "/Own << /BaseFont /SymbolKim >>", "", "" },
+        { "Contents", 0, "", "", "", "<< /Length 13 >>\nstream\nsee /Contents\nendstream", "" },                                   /* a stream that is no syntax */
+    };
+    static const char content[] = "/Span << /MCID 0 >> BDC BT /F1 12 Tf 20 90 Td (nothing) Tj ET EMC";
+    size_t c;
+    for (c = 0; c < sizeof k / sizeof *k; c++) {
+        char buf[4096], ob[7][600];
+        size_t len = 0, off[8], xref;
+        int i, n = 7, passed = -1;
+        mk_verify_plan *pl = mk_verify_plan_new();
+        mk_json_out j;
+        snprintf(ob[0], sizeof ob[0], "<< /Type /Catalog /Pages 2 0 R %s >>", k[c].cat);
+        snprintf(ob[1], sizeof ob[1], "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+        snprintf(ob[2], sizeof ob[2], "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R %s >>", k[c].page);
+        snprintf(ob[3], sizeof ob[3], "<< /Length %d >>\nstream\n%s\nendstream", (int)sizeof content - 1, content);
+        snprintf(ob[4], sizeof ob[4], "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica %s >>", k[c].font);
+        snprintf(ob[5], sizeof ob[5], "%s", k[c].obj6[0] ? k[c].obj6 : "null");
+        snprintf(ob[6], sizeof ob[6], "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream");
+        len += (size_t)snprintf(buf + len, sizeof buf - len, "%%PDF-1.7\n");
+        for (i = 0; i < n; i++) { off[i] = len; len += (size_t)snprintf(buf + len, sizeof buf - len, "%d 0 obj\n%s\nendobj\n", i + 1, ob[i]); }
+        xref = len;
+        len += (size_t)snprintf(buf + len, sizeof buf - len, "xref\n0 %d\n0000000000 65535 f \n", n + 1);
+        for (i = 0; i < n; i++) len += (size_t)snprintf(buf + len, sizeof buf - len, "%010lu 00000 n \n", (unsigned long)off[i]);
+        len += (size_t)snprintf(buf + len, sizeof buf - len, "trailer\n<< /Size %d /Root 1 0 R %s >>\nstartxref\n%lu\n%%%%EOF\n", n + 1, k[c].trailer, (unsigned long)xref);
+        mk_vp_add_expect(pl, k[c].target, "");
+        mk_json_init(&j);
+        MK_CHECK_INT(t, mk_verify_image((const unsigned char *)buf, len, NULL, pl, NULL, &j, NULL, &passed), MK_OK);
+        if (passed != k[c].pass) fprintf(stderr, "verify.format_words: case %d (%s): %.600s\n", (int)c, k[c].target, mk_json_cstr(&j));
+        MK_CHECK_INT(t, passed, k[c].pass);
+        mk_json_free(&j);
+        mk_verify_plan_free(pl);
+    }
+}
+
 const mk_test_case mk_tests_verify[] = {
     { "verify.plan", t_plan },
     { "verify.search", t_search },
@@ -517,5 +569,6 @@ const mk_test_case mk_tests_verify[] = {
     { "verify.revisions_raw", t_revisions_and_raw },
     { "verify.refuse", t_refuse },
     { "verify.loose", t_loose },
+    { "verify.format_words", t_format_words },
     { NULL, NULL }
 };
