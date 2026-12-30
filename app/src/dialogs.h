@@ -59,6 +59,7 @@ const char *err_table_code(int i);
 /* ------------------------------------------------------------------ dialogs.c */
 void        dlg_init(HWND frame);
 int         dlg_cmd(int cmd);                                                 /* a command of the table that opens a dialog: 1 when it was one */
+int         dlg_holds(void);                                                  /* 1.1: a change waits for the owner password */
 int         dlg_pending(void);                                                /* 1.0.1: a dialog's change is on its way to the document */
 int         dlg_is_open(void);
 void        dlg_step(int serial);                                             /* WP-3.3: a turn of the opening of a dialog (WM_MK_DLG_STEP, from the host window) */
@@ -67,6 +68,7 @@ int         dlg_msg(MSG *m);                                                  /*
 void        dlg_on_result(void *r);                                           /* WM_MK_DLG */
 void        dlg_set_dpi(int dpi);
 void        dlg_save_cmd(void);                                               /* Ctrl+S: the first-use notice, Save As by default, a repaired file */
+void        dlg_save_as_ex(const wchar_t *given, int copy);                   /* 1.1: the same; copy: the name that is offered says that it is a copy (dlg_offer_save_as) */
 void        dlg_save_as(const wchar_t *given);                                /* Ctrl+Shift+S (a script gives the name; NULL asks) */
 void        dlg_offer_save_as(void);                                          /* WP-2.7 (C48): a save was refused because the file is locked: Save As is offered with the same document */
 int         dlg_perm_gate(int cmd);                                         /* WP-2.9 (D4): 1 when the command waits for the owner password */

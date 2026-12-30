@@ -836,12 +836,76 @@ static int may_leave(void)                                       /* the document
     return r == 2 || (r == 1 && annot_confirm_discard());
 }
 
-static void open_refused(void) { fr.is_reload = fr.keep_rec_once = 0; }      /* 1.0.1: what was meant for this open is not for the next one */
+static void open_refused(void) { fr.is_reload = fr.keep_rec_once = fr.recover_next = fr.page0 = 0; }      /* 1.0.1: what was meant for this open is not for the next one */
+
+/* 1.1: a note or a line of text that is still open, and a change that the doc thread has not made yet, belong to the document: a save, a close, an open and the exit come after them. The
+ * text went with the document without a word, or the file was saved with the old one. What is open goes in, the request is kept, and a timer brings it back when nothing is under way. When the
+ * engine refuses the change the request is dropped: the person sees why, and the text is open again. A change that takes longer than GO_MAX_MS is not waited for: a save follows it on the doc
+ * thread anyway, and before a close the person is asked (annot_confirm_discard). */
+#define GO_MS 15
+#define GO_TELL_MS 300
+#define GO_MAX_MS 3000
+
+static struct { int what, now, page, priv, page0, is_reload, recover_next, keep_rec_once, told, refused; unsigned serial; double t0, t_told; wchar_t path[1040]; } go;
+
+int frame_waiting(void) { return go.what != GO_NONE; }
+
+static void go_drop(void) { go.what = GO_NONE; KillTimer(fr.hwnd, T_GO); }
+
+int frame_edits_first(int what, const wchar_t *path, int page, int priv)
+{
+    if (go.now) return 0;                                         /* the request that was kept: now it is done */
+    if (go.what == what && (what != GO_CMD || go.page == page) && !wcscmp(go.path, path ? path : L"")) { annot_finish(); if (what == GO_OPEN) open_refused(); return 1; }     /* asked for once more: the time goes on */
+    if (go.what) go_drop();                                       /* the last request counts */
+    if (canvas_state() != 2 || red_busy() || org_saving()) return 0;       /* nothing is open; or a question of its own comes first */
+    go.refused = annot_refused();
+    annot_finish();
+    if (dlg_holds()) { if (what == GO_OPEN) open_refused(); return 1; }     /* the text needs the owner password, and that question is on the screen now */
+    if (!annot_unfinished()) return 0;
+    go.what = what; go.page = page; go.priv = priv; go.serial = fr.serial; go.told = 0; go.t0 = go.t_told = app_ms();
+    _snwprintf(go.path, 1040, L"%ls", path ? path : L"");
+    go.path[1039] = 0;
+    go.page0 = fr.page0; go.is_reload = fr.is_reload; go.recover_next = fr.recover_next; go.keep_rec_once = fr.keep_rec_once;
+    if (what == GO_OPEN) open_refused();                          /* they wait with it */
+    SetTimer(fr.hwnd, T_GO, GO_MS, NULL);
+    return 1;
+}
+
+static void go_tick(void)
+{
+    double now = app_ms();
+    int what = go.what;
+    if (!what) { go_drop(); return; }
+    if (go.serial != fr.serial || go.refused != annot_refused() || dlg_holds()) { go_drop(); return; }
+    if (annot_unfinished()) {
+        if (te_pending() == 2) go.t0 = go.t_told = now;             /* a question is on the screen */
+        else if (dt_saving()) go.t0 = now;                         /* the file is being written: that takes as long as it takes */
+        if (!go.told && now - go.t_told > GO_TELL_MS) { go.told = 1; frame_notice(ui_w(US_GO_WAIT)); }
+        if (now - go.t0 < GO_MAX_MS) return;
+    }
+    go_drop();
+    if (go.told && !wcscmp(fr.left, ui_w(US_GO_WAIT))) frame_notice(L"");
+    go.now = 1;
+    switch (what) {
+    case GO_SAVE: dlg_save_cmd(); break;
+    case GO_SAVE_AS: dlg_save_as_ex(go.path[0] ? go.path : NULL, go.page); break;
+    case GO_CLOSE: frame_close_doc(); break;
+    case GO_QUIT: SendMessageW(fr.hwnd, WM_CLOSE, 0, 0); break;
+    case GO_CMD: cmd_run(go.page); break;
+    default:
+        fr.page0 = go.page0; fr.is_reload = go.is_reload; fr.recover_next = go.recover_next; fr.keep_rec_once = go.keep_rec_once;
+        frame_open_file_ex(go.path, go.page, go.priv);
+        fr.recover_next = 0;
+        break;
+    }
+    go.now = 0;
+}
 
 void frame_open_file_ex(const wchar_t *path, int page, int priv)
 {
     char *u;
     if (org_blocks_open(path)) { open_refused(); return; }       /* WP-1.19: unsaved page changes would be thrown away */
+    if (fr.path[0] && frame_edits_first(GO_OPEN, path, page, priv)) return;
     if (fr.path[0] && !may_leave()) { open_refused(); return; }  /* unsaved annotations: a person decides */
     if (!fr.is_reload && inst_acquire(path, page)) { frame_notice(ui_w(US_HOME_ALREADY)); open_refused(); return; }    /* open in another window: it was told, and this one stays as it is */
     if (fr.path[0] && !fr.recover_next && !fr.keep_rec_once) rec_doc_gone();     /* WP-2.8: the document of this window is replaced and its changes may go: so does its recovery file */
@@ -881,6 +945,7 @@ void frame_open_file_ex(const wchar_t *path, int page, int priv)
 void frame_close_doc(void)
 {
     if (org_blocks_open(NULL)) return;
+    if (frame_edits_first(GO_CLOSE, NULL, 0, 0)) return;
     if (!may_leave()) return;
     rec_doc_gone();                                              /* WP-2.8: a clean close, "don't save" included, leaves no recovery file */
     org_close();
@@ -953,7 +1018,7 @@ void frame_saved_as(const wchar_t *path, int page1)
     _snwprintf(fr.path, 1040, L"%ls", p);
     org_path_changed(p);
     elsewhere = inst_acquire(p, page1);
-    if (!elsewhere && !(org_is_open() && org_dirty())) {
+    if (!elsewhere && !(org_is_open() && org_dirty()) && !annot_dirty() && !annot_unfinished()) {      /* 1.1: a change that was made during the save lives in this session */
         frame_open_again(p, page1);
         if (fr.serial != was) return;
     }
@@ -1009,7 +1074,7 @@ static void on_opened(dt_opened *o)
             set_title(fr.path);
             canvas_doc_opened(o);
             sidebar_doc_opened(o->pages);
-            annot_doc_opened(o->pages);
+            annot_doc_opened(o->recovered);
             org_doc_opened(o->pages, fr.path);
             if (fr.page0 > 1) canvas_goto_page(fr.page0);
             fr.page0 = 0;
@@ -1194,7 +1259,7 @@ static LRESULT session_query(HWND h)
     int ok;
     annot_editor_end(1);
     te_commit();
-    ok = !red_busy() && rec_session_end();
+    ok = !red_busy() && !annot_typing() && rec_session_end();     /* 1.1: a text that waits for a save (annot_editor_end) is in no snapshot */
     if (org_saving() || (org_is_open() && org_dirty())) ok = 0;
     if (ok) return TRUE;
     ShutdownBlockReasonCreate(h, ui_w(US_END_REASON));
@@ -1362,6 +1427,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == T_HIST) frame_view_flush();
         else if (wp == T_REC) rec_tick();
+        else if (wp == T_GO) go_tick();
         else if (wp == T_DTW) { int w = dt_watch(); if (w == DT_STUCK) hand_over(); else if (w == DT_SLOW && canvas_missing_visible()) { frame_notice(ui_w(US_PAGE_SLOW)); fr.slow_page = canvas_page(); } }
         return 0;
     case WM_COPYDATA: {                                        /* another Meok was asked to open the file this window shows (design 4.1) */
@@ -1376,7 +1442,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if (((dt_bitmap *)lp)->key.thumb) sidebar_on_thumb((dt_bitmap *)lp); else { canvas_on_bitmap((dt_bitmap *)lp); slow_over(); }
         return 0;
     case WM_MK_BOXES: dt_result_handled(); canvas_on_boxes((dt_boxes *)lp); sidebar_pages_changed(); return 0;
-    case WM_CLOSE: if (!org_confirm_exit() || !may_leave()) return 0; dlg_close(); DestroyWindow(h); return 0;
+    case WM_CLOSE: if (frame_edits_first(GO_QUIT, NULL, 0, 0) || !org_confirm_exit() || !may_leave()) return 0; dlg_close(); DestroyWindow(h); return 0;
     case WM_QUERYENDSESSION: return session_query(h);
     case WM_ENDSESSION: session_end(h, wp != 0, lp); return 0;
     case WM_DESTROY:

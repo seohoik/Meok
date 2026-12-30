@@ -313,6 +313,7 @@ void dt_stop_draft(void)                                     /* UI thread: nobod
 /* A dt_job says that it writes a file that the person asked for. 2: a save of the document: this process does not end before the job has (the recovery copies go after the file is
  * written, and so does the record of a redaction). 1: another file: it is waited for longer than an edit. */
 void dt_job_writes(int what) { InterlockedExchange(&dt.writing, what); }
+int dt_saving(void) { return dt.writing == 2 || mk_saving(); }
 
 static int run_is_background(void)                           /* under cs */
 {

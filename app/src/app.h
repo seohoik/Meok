@@ -93,8 +93,10 @@ void        dt_docinfo_start(unsigned doc);                             /* one j
 
 void        dt_start(HWND notify);
 int         dt_stop(int wait_ms);                                       /* 1: the engine is still at work after wait_ms: end the process, tear nothing down */
+#define T_GO 80                                                         /* 1.1: the timer of the window while a request waits (frame_edits_first) */
 #define T_DTW 79                                                        /* 1.0.3: the timer of the window that looks after the doc thread while it has work */
 enum { DT_STUCK = 1, DT_SLOW = 2 };
+int         dt_saving(void);                                            /* 1.1: the document is being written to its file: nothing hurries that */
 int         dt_watch(void);                                             /* WM_TIMER T_DTW: stops what takes too long; what the window has to do about it */
 void        dt_watch_forget(void);                                      /* DT_SLOW may be given again for the page it was given for */
 void        dt_test_fault(int kind);                                    /* the self-test: the next job of this kind meets an engine error that nothing catches */
@@ -206,6 +208,9 @@ const wchar_t *canvas_label(int page0);                                     /* N
 void        frame_open_file(const wchar_t *path);
 void        frame_open_dialog(void);
 void        frame_close_doc(void);
+enum { GO_NONE, GO_SAVE, GO_SAVE_AS, GO_CLOSE, GO_OPEN, GO_QUIT, GO_CMD };                 /* GO_CMD: the command `page` once more */
+int         frame_edits_first(int what, const wchar_t *path, int page, int priv);    /* 1.1: 1: what is being typed goes into the document first; `what` is done when that is over */
+int         frame_waiting(void);                                            /* 1.1: a request waits for that */
 int         frame_doc_busy(void);                                           /* 1.0.1: 1 (with a notice) while a redaction is applied and saved or the organiser saves: a change made now would be lost */
 void        frame_reload(void);
 const wchar_t *frame_path(void);                                            /* the open file, "" when none */

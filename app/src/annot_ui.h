@@ -28,7 +28,7 @@ typedef struct {
 /* ---- annot_ui.c */
 void        annot_ui_init(HWND frame, int dpi);
 void        annot_doc_loading(void);                          /* a document is being opened: forget everything */
-void        annot_doc_opened(int pages);                      /* list its annotations */
+void        annot_doc_opened(int recovered);                  /* list its annotations */
 void        annot_doc_closed(void);
 void        annot_on_result(void *result);                    /* WM_MK_ANNOT */
 void        annot_editor_end(int commit);
@@ -42,6 +42,10 @@ int         annot_confirm_discard(void);                      /* 1 when unsaved 
 int         annot_dirty(void);
 int         annot_saving(void);                         /* 1.0.1: a save is queued or running */
 int         annot_pending(void);                        /* 1.0.1: a change is on its way to the document: annot_dirty may not know it yet */
+int         annot_typing(void);                         /* 1.1: a note, a text box or a line of the page is being typed */
+int         annot_unfinished(void);                     /* 1.1: something was typed or asked for, and the document does not have it yet */
+void        annot_finish(void);                         /* 1.1: the texts that are being typed go in */
+int         annot_refused(void);                        /* 1.1: how many changes the engine refused so far */
 int         annot_en_doc(void);
 int         annot_en_save(void);
 int         annot_en_undo(void);

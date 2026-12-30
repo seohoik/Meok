@@ -17,8 +17,10 @@ void        te_doc_changed(void);                       /* a document is being o
 void        te_cmd(void);                               /* CmdEditText (E): into the mode, or out of it */
 int         te_en(void);                                /* the command is enabled: a document is shown */
 int         te_active(void);                            /* the mode is on */
-int         te_pending(void);                           /* 1.0.1: a replacement is on its way to the document */
+int         te_pending(void);                           /* 1.0.1: a replacement is on its way to the document; 2 (1.1): the person is being asked about it */
 void        te_commit(void);                            /* 1.0.1: the open box ends as with Enter */
+void        te_finish(void);                            /* 1.1: the same, and an open syllable is finished first: the box may still be there for a moment */
+int         te_refused(void);                           /* 1.1: how many texts were not taken (the box is open again) */
 int         te_box_open(void);                          /* an edit box (or the password box) is open */
 void        te_pages_edited(void);                      /* an edit, undo or redo changed pages: the hover outline is out of date */
 void        te_leave(void);                             /* another tool was chosen: out of the mode */

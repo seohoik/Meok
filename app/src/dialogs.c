@@ -1815,6 +1815,7 @@ static void act_openpw(void)
 /* What waits for the owner password: a callback (the command that asked, a held annotation job, the properties that were typed) and, when the box is cancelled or closed, what frees it. */
 static struct { void (*resume)(void *); void (*drop)(void *); void *arg; } g_perm;
 static void perm_drop(void) { void (*d)(void *) = g_perm.drop; void *a = g_perm.arg; memset(&g_perm, 0, sizeof g_perm); if (d) d(a); }
+int dlg_holds(void) { return g_perm.resume != NULL; }
 static unsigned g_perm_told;                                                                                   /* the document for which "restriction ignored" was said (HonorPermissions = 0) */
 
 static void act_ownerpw(void)
@@ -2508,6 +2509,8 @@ int dlg_perm_gate(int cmd)
 int dlg_en_extra(void) { return canvas_state() == 2; }
 int dlg_en_save_as(void) { return canvas_state() == 2; }
 
+static int unsaved(void) { return annot_dirty() || annot_unfinished() || org_dirty(); }
+
 int dlg_cmd(int cmd)
 {
     int k = cmd == CMD_WATERMARK ? DK_WATERMARK : cmd == CMD_HEADER_FOOTER ? DK_HEADER : cmd == CMD_PAGE_NUMBERS ? DK_PAGENO : cmd == CMD_BATES ? DK_BATES :
@@ -2515,9 +2518,10 @@ int dlg_cmd(int cmd)
             cmd == CMD_DOC_INFO ? DK_PROPS : cmd == CMD_FONT_REPORT ? DK_FONTS : cmd == CMD_VERIFY ? DK_VERIFY : cmd == CMD_HELP_KEYS ? DK_HELP : 0;
     g_cmds++;
     if (cmd == CMD_SETTINGS) { open_kind(DK_SETTINGS, 0); return 1; }
-    if (k == DK_VERIFY && (annot_dirty() || org_dirty())) { err_show("UNSAVED", "", NULL, ERR_STATUS); return 1; }       /* the check reads the file on disk */
+    if ((k == DK_VERIFY || k == DK_COMPRESS || k == DK_PASSWORD) && frame_edits_first(GO_CMD, NULL, cmd, 0)) return 1;      /* 1.1: a text that is still open is not in the file either */
+    if (k == DK_VERIFY && unsaved()) { err_show("UNSAVED", "", NULL, ERR_STATUS); return 1; }       /* the check reads the file on disk */
     if (!k) return 0;
-    if ((k == DK_COMPRESS || k == DK_PASSWORD) && (annot_dirty() || org_dirty())) { err_show("UNSAVED", "", NULL, ERR_STATUS); return 1; }      /* these write a new file from the file on disk */
+    if ((k == DK_COMPRESS || k == DK_PASSWORD) && unsaved()) { err_show("UNSAVED", "", NULL, ERR_STATUS); return 1; }      /* these write a new file from the file on disk */
     open_kind(k, 0);
     return 1;
 }
@@ -2530,8 +2534,13 @@ void dlg_offer_save_as(void)
 {
     g_offers++;
     if (st_active() || canvas_state() != 2) return;
-    g_offer_suffix = 1;
-    dlg_save_as(NULL);
+    dlg_save_as_ex(NULL, 1);
+}
+
+void dlg_save_as_ex(const wchar_t *given, int copy)
+{
+    g_offer_suffix = copy;
+    dlg_save_as(given);
     g_offer_suffix = 0;
 }
 
@@ -2540,6 +2549,7 @@ void dlg_save_as(const wchar_t *given)
     wchar_t target[1040];
     int same, script = given && given[0], red = red_redacted_unsaved(), allow;       /* WP-4.8 (C152): a redaction that is waiting is saved under a new name by default, whatever the route */
     if (canvas_state() != 2) return;
+    if (frame_edits_first(GO_SAVE_AS, given, g_offer_suffix, 0)) return;                                /* 1.1: what is being typed belongs in the file */
     g_save_as_n++;
     if (script) _snwprintf(target, 1040, L"%ls", given);
     else if (st_active()) return;                                                                      /* a person chooses the name: a script gives it */
@@ -2572,6 +2582,7 @@ void dlg_save_as(const wchar_t *given)
 
 void dlg_save_cmd(void)                                                                                 /* Ctrl+S (design 4.6, 6.5) */
 {
+    if (frame_edits_first(GO_SAVE, NULL, 0, 0)) return;                                                /* 1.1: it comes back here when the text that is open is in the document */
     if (!annot_en_save()) return;
     if (red_redacted_unsaved()) { red_save_new_name(); return; }                                       /* WP-1.16: a redaction is never saved over its original by Ctrl+S (design 4.6) */
     if (frame_is_repaired()) { dlg_save_as(NULL); return; }                                             /* never over a file that needed repair */

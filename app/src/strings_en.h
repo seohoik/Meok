@@ -196,6 +196,7 @@
     [US_REC_DONE] = L"Recovered. The changes are not saved yet. The original file stays as it is until you save.",
     [US_REC_DISCARDED] = L"The recovery copy was deleted.",
     [US_DOC_BUSY] = L"Not now. Try again when the redaction or the save has finished.",
+    [US_GO_WAIT] = L"Finishing the last change first. Meok goes on when it is done.",
     [US_PAGE_SLOW] = L"This page takes long to draw. You can wait, or open another file.",
     [US_AN_TEXT_UNREAD] = L"(the marked text could not be read)",
     [US_FIND_UNREAD] = L"Pages that could not be read and were not searched: %d.",

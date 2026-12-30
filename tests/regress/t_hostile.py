@@ -4,7 +4,7 @@
     python3 tests/regress/t_hostile.py --exe build/out/release/Meok.exe [--runner CMD] [--work DIR] [--keep] [--only NAME[,NAME]]
 
 The files are made here and are legal enough to open; a page that takes for ever, bookmarks or labels that go round in circles, 60 forms that all list each other. The window cases open one
-with a script (--selftest-ui) and then do what a person would: open another file, search, save. The faults: an engine error that nothing catches, in each kind of work the engine thread
+with a script (--selftest-ui) and then do what a person would: open another file, search, save, go on to the next page, press OK in a dialog. The faults: an engine error that nothing catches, in each kind of work the engine thread
 does. The other cases run meok-cli.exe, which has to be beside Meok.exe: each command ends, with an answer.
 --runner: a command in front of the program (`wine` on Linux). Standard library only. Exit status 0: every case passed."""
 import argparse

@@ -207,7 +207,7 @@ static int hold_job(mk_session *s, void *ms) { (void)s; Sleep((DWORD)(INT_PTR)ms
 static int is_idle(void)
 {
     MSG m;
-    if (dt_busy() || dt_pending_results() > 0 || hist_busy() || settings_async_busy() || settings_purge_busy()) return 0;
+    if (dt_busy() || dt_pending_results() > 0 || hist_busy() || settings_async_busy() || settings_purge_busy() || frame_waiting()) return 0;
     if (PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE)) return 0;
     return !canvas_dirty();
 }

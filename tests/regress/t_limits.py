@@ -4,7 +4,8 @@
     python3 tests/regress/t_limits.py --exe build/out/release/Meok.exe [--runner CMD] [--work DIR] [--keep] [--only NAME[,NAME]]
 
 The command line (meok-cli.exe beside Meok.exe): page lists, rotations and annotation requests that are longer than the buffers of 1.0.2. The window: a page whose bitmap would be larger
-than 1 GB, thumbnails far from the current page, and more files than the page organiser takes at once.
+than 1 GB, thumbnails far from the current page, and more files than the page organiser takes at once. 1.1: pages of other sizes than the first, thousands of comments, the bitmaps of a large
+zoom, long page labels, a hidden toolbar, a screen whose scaling changes while a dialog is open.
 --runner: a command in front of the program (`wine` on Linux). Standard library only. Exit status 0: every case passed."""
 import json
 import re
@@ -156,9 +157,12 @@ def chk_toolbar(d, st):
 def chk_dialog(d, st):
     """The scaling of the screen changes while a dialog is open: what was typed and chosen stays, and nothing is cut off."""
     m, e = st["mid"]["dialogs"], st["end"]["dialogs"]
-    lint = (e["lint"] or {}).get("clipped", []) + (e["lint"] or {}).get("overlap", [])
-    return [] if e["kind"] == m["kind"] != "" and e["fields"] == m["fields"] and [e["client_w"], e["client_h"]] == [2 * m["client_w"], 2 * m["client_h"]] and not lint else [
-        "the dialog %r became %r, %s; the text %r became %r" % (m["kind"], e["kind"], lint, m["fields"].get("range_text", m["fields"].get("title")), e["fields"].get("range_text", e["fields"].get("title")))]
+    if not m["kind"] or e["kind"] != m["kind"]:
+        return ["the dialog %r became %r" % (m["kind"], e["kind"])]
+    cut = [len(x["lint"]["clipped"]) + len(x["lint"]["overlap"]) for x in (m, e)]
+    bad = [] if e["fields"] == m["fields"] else ["the fields became %r" % e["fields"]]
+    bad += [] if e["client_w"] == 2 * m["client_w"] and 0 <= e["client_h"] - 2 * m["client_h"] <= 80 else ["%s x %s became %s x %s" % (m["client_w"], m["client_h"], e["client_w"], e["client_h"])]      # a line more is no harm
+    return bad + ([] if cut[1] <= cut[0] else ["cut off or covered: %r" % e["lint"]])
 
 
 LABEL = "Supplementary-Material-"

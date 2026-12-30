@@ -4,7 +4,9 @@
     python3 tests/regress/t_data_safety.py --exe build/out/release/Meok.exe [--runner CMD] [--work DIR] [--keep] [--only NAME[,NAME]]
 
 Each case drives the real window with one script or, where the program ends in between, with several (--selftest-ui). Another file is opened, the window is closed, a mark is drawn or
-Ctrl+S is pressed while a redaction is applied; a recovery copy is put off with "later"; Windows shuts down; the organiser is closed during its own save, a dialog while it works. Then the files are looked at.
+Ctrl+S is pressed while a redaction is applied; a recovery copy is put off with "later"; Windows shuts down; the organiser is closed during its own save, a dialog while it works. 1.1: the
+document is saved, closed or replaced while a note or a line of text is being typed, or while a change has not been made yet; the list of recent files cannot be read for a moment. Then the
+files are looked at.
 --runner: a command in front of the program (`wine` on Linux). Standard library only. Exit status 0: every case passed."""
 import argparse
 import concurrent.futures
@@ -187,9 +189,42 @@ def chk_dirty(d, st):
     return [] if st["end"]["annot"]["dirty"] else ["the window says that nothing is unsaved: the new title goes without a question"]
 
 
+def typed(p, text=b"typed just now"):
+    return [] if text in content(p) else ["%s does not hold the text that was open" % p.name]
+
+
+def chk_left_open(d, st):
+    """A text is open or a change is under way, and the document is closed or another one opened: the change is made first, and the person is asked."""
+    a, f = st["end"]["annot"], st["end"]["frame"]
+    bad = [] if a["discard_asked"] == 1 else ["nobody was asked about the last change"]
+    if "mid" in st and (st["mid"]["annot"]["discard_asked"] or any(w in st["mid"]["frame"]["status_left"] for w in ("넣었습니다", "added"))):
+        bad.append("before the change was made the window said %r" % st["mid"]["frame"]["status_left"])
+    return bad + ([] if os.path.basename((f.get("path") or "").replace("\\", "/")) in ("", "other.pdf") else ["the window is still on %s" % f["path"]])
+
+
+def chk_refused_line(d, st):
+    t = st["end"]["annot"]["textedit"]
+    return window_on(st["end"], "in.pdf") + ([] if t["box_open"] and "far too long" in t["box"]["text"] else ["the text is gone"])
+
+
+def chk_told_unsaved(d, st):
+    """The command writes a new file from the one on the disk: it says that the document has to be saved first."""
+    e = st["end"]
+    return [] if not e["dialogs"]["kind"] and e["annot"]["dirty"] and any(w in e["frame"]["status_left"] for w in ("먼저 저장", "Save first")) else ["the text that was open would not be in the new file: %r" % e["frame"]["status_left"]]
+
+
+def chk_syllable(d, st):
+    t = [i["contents"] for i in st["end"]["annot"]["items"]]
+    return ([] if t == ["메모한"] and not st["end"]["annot"]["dirty"] else ["the notes are %r" % t]) + typed(d / "in.pdf", "메모한".encode("utf-16-be").hex().upper().encode())
+
+
 # a search holds the document for a second, so that the new title is still on its way when the next line runs
 TITLE = "cmd CmdDocInfo\nsleep 500\ndlg-set title \"New title\"\npii-delay 1200\ncmd CmdPiiScan\nsleep 100\ndlg-click ok\n"
 PLAN = "org-open\nwait-idle 10000\norg-click 2\norg-cmd rotate-right\norg-assert-dirty 1\n"
+NOTE = "cmd CmdNote\nclick-pt 1 200 200\nsleep 200\ntype \"typed just now\"\n"
+LINE = "cmd CmdEditText\nclick-pt 2 45 57\nwait-idle 5000\nassert-te open\n"                  # the first word of page 2; what is typed gets a font of its own, /MkF1
+SAVED = "sleep 1000\nwait-idle 10000\nsleep 300\n" + END
+CHANGE = "click-pt 1 188 208 2\nsleep 200\ntype \"typed later\"\n"                       # the note of NOTE again, with a double click
 ORG_CLOSE = "org-close-box\norg-close-box\ncmd CmdClose\ncmd CmdQuit\nopen other.pdf\nsleep 200\ndump-state mid\n"       # every way out, twice where the second time means "discard"
 
 # name: (scripts, check); a script that ends with rec-kill is a crash
@@ -213,6 +248,20 @@ CASES = {
     "close_then_open": ([OPEN + "dt-hold 1200\nsleep 100\ncmd CmdClose\nopen other.pdf\nsleep 2500\nwait-idle 9000\n" + END], chk_other),
     "history_not_readable": ([OPEN + "cmd CmdClose\nwait-idle 5000\ndump-state before\nread-fail history\nopen other.pdf\nwait-idle 9000\nsleep 300\ncmd CmdClose\nwait-idle 9000\nsleep 300\ndump-state mid\n"
                               "read-fail off\nsleep 5000\nopen other.pdf\nwait-idle 9000\nsleep 300\nwait-idle 9000\n" + END], chk_history),
+    "note_then_close": ([OPEN + NOTE + "cmd CmdClose\n" + SAVED], chk_left_open),
+    "note_then_open": ([OPEN + NOTE + "open other.pdf\n" + SAVED], chk_left_open),
+    "note_then_save": ([OPEN + NOTE + "cmd CmdSave\n" + SAVED], lambda d, st: typed(d / "in.pdf")),
+    "note_then_save_as": ([OPEN + edit("CmdHighlight") + NOTE + "save-as new.pdf\n" + SAVED], lambda d, st: typed(d / "new.pdf") + original_same(d) + window_on(st["end"], "new.pdf")),
+    "note_open_syllable": ([OPEN + NOTE + "annot-ime \"메모한\"\ncmd CmdSave\n" + SAVED], chk_syllable),
+    "note_changed_then_save": ([OPEN + edit("CmdHighlight") + NOTE + "key Ctrl+Enter\nwait-idle 5000\ncmd CmdSave\nsleep 700\nwait-idle 10000\n" + CHANGE + "cmd CmdSave\n" + SAVED], lambda d, st: typed(d / "in.pdf", b"typed later")),
+    "note_changed_during_save": ([OPEN + edit("CmdHighlight") + NOTE + "key Ctrl+Enter\nwait-idle 5000\nclick-pt 1 60 57\ncmd CmdAnnotDelete\nwait-idle 5000\ndt-hold 1000\ncmd CmdSave\n" + CHANGE + "key Ctrl+Enter\nsleep 1500\nwait-idle 10000\ncmd CmdSave\n" + SAVED],
+                                 lambda d, st: typed(d / "in.pdf", b"typed later")),                    # the highlight goes, so the note has another number after the save
+    "note_then_compress": ([OPEN + NOTE + "cmd CmdCompress\n" + SAVED], chk_told_unsaved),
+    "line_then_close": ([OPEN + LINE + "type Leaf\ncmd CmdClose\n" + SAVED], chk_left_open),
+    "line_then_save": ([OPEN + edit("CmdHighlight") + LINE + "type Leaf\ncmd CmdSave\n" + SAVED], lambda d, st: typed(d / "in.pdf", b"/MkF1")),
+    "line_too_long_then_quit": ([OPEN + LINE + "type \"" + "far too long " * 12 + "\"\ncmd CmdQuit\n" + SAVED], chk_refused_line),
+    "change_under_way_then_close": ([OPEN + SELECT + "dt-hold 1500\ncmd CmdHighlight\ncmd CmdClose\nsleep 700\ndump-state mid\n" + SAVED], chk_left_open),
+    "change_takes_long": ([OPEN + SELECT + "dt-hold 7000\ncmd CmdHighlight\ncmd CmdClose\nsleep 2000\ndump-state mid\nsleep 1600\n" + END], chk_left_open),
     "session_ends_dialog": ([OPEN + TITLE + "rec-session query\nassert-rec end_answer 1\n" + KILL, OFFER + "dlg-click ok\nsleep 500\nwait-idle 10000\nsleep 300\n" + END], chk_dirty),
     "recover_handed_over": ([(OPEN + edit("CmdHighlight") + SNAP + KILL).replace("in.pdf", "stuck.pdf"), OPEN.replace("in.pdf", "stuck.pdf") + "rec-wait-offer 10000\ngoto 12\nsleep 1500\ndlg-click ok\nsleep 4500\n" + END], chk_handed_recover),
     "session_ends": ([OPEN + edit("CmdHighlight") + "cmd CmdNote\nclick-pt 1 200 200\nsleep 200\ntype \"typed just now\"\nrec-session query\nassert-rec end_answer 1\nrec-session end\n" + KILL,

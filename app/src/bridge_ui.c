@@ -129,7 +129,7 @@ int bridge_open_in_sumatra(const wchar_t *file, int page)
 
 void bridge_view_cmd(void)                      /* CMD_VIEW_SUMATRA */
 {
-    if (canvas_state() != 2) return;
+    if (canvas_state() != 2 || frame_edits_first(GO_CMD, NULL, CMD_VIEW_SUMATRA, 0)) return;         /* 1.1: a text that is still open is not in the file either */
     if (annot_dirty() || org_dirty()) frame_notice(ui_is_ko() ? L"저장하지 않은 변경 사항은 SumatraPDF에 보이지 않습니다. SumatraPDF를 엽니다." : L"Unsaved changes are not shown in SumatraPDF. Opening it.");
     bridge_open_in_sumatra(frame_path(), canvas_page());
 }
@@ -137,7 +137,7 @@ void bridge_view_cmd(void)                      /* CMD_VIEW_SUMATRA */
 void bridge_print_cmd(void)                     /* CMD_PRINT: the saved file is printed; the changes that are not saved are not (design 5.12 saves first: see the build note) */
 {
     char cmd[1200], *f;
-    if (canvas_state() != 2) return;
+    if (canvas_state() != 2 || frame_edits_first(GO_CMD, NULL, CMD_PRINT, 0)) return;
     if (annot_dirty() || org_dirty()) { err_show("UNSAVED", "", NULL, ERR_STATUS); return; }
     f = app_w_to_utf8(frame_path());
     if (!f) return;

@@ -25,6 +25,7 @@
 
 #include <commctrl.h>
 #include <commdlg.h>
+#include <imm.h>
 
 enum { AJ_LIST = 1, AJ_MARKUP, AJ_NOTE, AJ_BOX, AJ_RECT, AJ_IMAGE, AJ_SET, AJ_DELETE, AJ_UNDO, AJ_REDO, AJ_SAVE, AJ_EXPORT, AJ_SYNC, AJ_SCAN };       /* AJ_SCAN (1.1): no job: some pages of the list (list_slice) */
 
@@ -58,7 +59,7 @@ typedef struct {
 static struct {
     HWND     frame;
     AItem   *it;
-    int      n, tool, sel_page, sel_id, dirty, can_undo, can_redo, busy, saving, dpi, forced;
+    int      n, tool, sel_page, sel_id, dirty, can_undo, can_redo, busy, changing, saving, dpi, forced;
     char     undo_title[48];
     int      drag, drag_page, dn_moved, dn_markup, nclick;
     float    d0x, d0y, d1x, d1y;
@@ -78,7 +79,7 @@ void annot_ui_init_state(void) { ua.dn_markup = -1; }
 
 static struct {
     HWND     h;
-    int      mode, page, item_page, item_id, serial, composing;
+    int      mode, page, item_page, item_id, serial, composing, end_later;     /* end_later (1.1): the text goes in when the save that is under way has finished */
     float    x0, y0, x1, y1, size_pt, font_sc;
     HFONT    font;
     RECT     placed;
@@ -327,6 +328,8 @@ static void submit(AJob *j);
 static void resume_job(void *p) { submit((AJob *)p); }
 static void drop_job(void *p) { job_free((AJob *)p); }
 
+static int changes(int op, int expect) { return (op >= AJ_MARKUP && op <= AJ_SAVE) || ((op == AJ_SYNC || op == AJ_LIST) && expect); }      /* 1.1: until its answer, annot_dirty may not know of a change */
+
 static void submit(AJob *j)
 {
     if (!j) return;
@@ -336,6 +339,7 @@ static void submit(AJob *j)
     j->doc = frame_doc();
     j->view = canvas_page() - 1;
     if (j->op == AJ_SAVE) ua.saving++;
+    if (changes(j->op, j->nq)) ua.changing++;
     if (!settings_get("AnnotAuthor", j->author, sizeof j->author)) j->author[0] = 0;
     ua.busy++;
     dt_job(job_run, j);
@@ -365,7 +369,10 @@ int annot_dirty(void) { return ua.dirty || ua.forced; }
 int annot_saving(void) { return ua.saving > 0; }
 int annot_pending(void) { return ua.busy > 0; }
 int annot_en_doc(void) { return canvas_state() == 2; }
-int annot_en_save(void) { return canvas_state() == 2 && annot_dirty() && !te_box_open(); }
+int annot_typing(void) { return ed.h || te_box_open(); }
+int annot_unfinished(void) { return annot_typing() || ua.changing > 0 || te_pending() || dlg_pending(); }
+int annot_refused(void) { return ua.errors + te_refused(); }
+int annot_en_save(void) { return canvas_state() == 2 && (annot_dirty() || annot_unfinished()); }
 int annot_en_undo(void) { return canvas_state() == 2 && ua.can_undo && !ed.h && !te_box_open(); }
 int annot_en_redo(void) { return canvas_state() == 2 && ua.can_redo && !ed.h && !te_box_open(); }
 int annot_en_delete(void) { return canvas_state() == 2 && ua.sel_id != 0; }
@@ -412,6 +419,7 @@ static void error_notice(const AResult *r)
 void annot_on_result(void *p)
 {
     AResult *r = (AResult *)p;
+    int i, nth = 0;
     dt_result_handled();
     if (r->doc != frame_doc()) { items_free(r->items, r->n); free(r); return; }
     if (r->op == AJ_SCAN) {                                         /* 1.1: some more pages of the list; nothing of the document has changed */
@@ -428,6 +436,7 @@ void annot_on_result(void *p)
     }
     if (ua.busy > 0) ua.busy--;
     if (r->op == AJ_SAVE && ua.saving > 0) ua.saving--;
+    if (changes(r->op, r->expect) && ua.changing > 0) ua.changing--;
     if (r->op == AJ_EXPORT) {
         wchar_t *w = app_utf8_to_w(r->path);
         ua.export_ok = r->ok;
@@ -457,6 +466,11 @@ void annot_on_result(void *p)
     if (r->op == AJ_SYNC && r->expect && !r->dirty) ua.forced = 1;
     if (r->ok && r->op == AJ_SAVE) ua.forced = 0;
     snprintf(ua.undo_title, sizeof ua.undo_title, "%s", r->undo_title);
+    if (r->op == AJ_SAVE && r->list_page == 0 && ed.h && ed.mode == 3 && (i = find_item(ed.item_page, ed.item_id)) >= 0) {       /* 1.1: every object got a new number: the open text belongs to the same annotation, counted within its page */
+        while (i > 0 && ua.it[i - 1].page == ed.item_page) { i--; nth++; }
+        for (i = 0; i < r->n && r->items[i].page < ed.item_page; i++) ;
+        if (i + nth < r->n && r->items[i + nth].page == ed.item_page) ed.item_id = r->items[i + nth].id;
+    }
     merge_items(r);
     if (r->op == AJ_SAVE) ua.sel_id = 0;                            /* every object was renumbered */
     if (r->ok && r->sel_id) { ua.sel_page = r->sel_page; ua.sel_id = r->sel_id; }
@@ -469,6 +483,7 @@ void annot_on_result(void *p)
         else if (r->op == AJ_SET) frame_notice(ui_w(US_AN_CHANGED));
         else if (r->op != AJ_LIST && r->op != AJ_SYNC) notice(US_AN_ADDED, annot_type_label(r->op == AJ_MARKUP ? ua.lm_kind : r->sel_kind));
     }
+    if (r->op == AJ_SAVE && ed.h && ed.end_later) annot_editor_end(1);
     if (r->first <= r->last || (r->first == -1 && r->last == -1)) { canvas_pages_changed(r->first, r->last); sidebar_pages_edited(r->first, r->last); te_pages_edited(); }
     frame_title_refresh();
     frame_status_changed();
@@ -507,22 +522,22 @@ void annot_doc_loading(void)
     editor_kill();
     te_doc_changed();                                               /* WP-1.17 */
     items_free(ua.it, ua.n);
-    ua.it = NULL; ua.n = 0; ua.tool = TL_NONE; ua.sel_id = 0; ua.dirty = ua.can_undo = ua.can_redo = ua.forced = 0; ua.busy = ua.saving = ua.scanning = ua.scan_open = 0; ua.drag = 0; ua.list_ms_open = 0;
+    ua.it = NULL; ua.n = 0; ua.tool = TL_NONE; ua.sel_id = 0; ua.dirty = ua.can_undo = ua.can_redo = ua.forced = 0; ua.busy = ua.changing = ua.saving = ua.scanning = ua.scan_open = 0; ua.drag = 0; ua.list_ms_open = 0;
     ua.undo_title[0] = 0;
     annot_panel_changed();
 }
 
 void annot_doc_closed(void) { annot_doc_loading(); frame_title_refresh(); }
 
-void annot_doc_opened(int pages)
+void annot_doc_opened(int recovered)
 {
-    (void)pages;
-    send_simple(AJ_LIST, 0, 0);
+    AJob *j = new_job(AJ_LIST);
+    if (j) { j->nq = recovered; submit(j); }                        /* 1.1: a recovered document has unsaved changes, also before the list says so */
 }
 
 int annot_confirm_discard(void)
 {
-    if (!annot_dirty()) return 1;
+    if (!annot_dirty() && !annot_unfinished()) return 1;            /* 1.1: also for what is still on its way (frame_edits_first has waited for it) */
     ua.discard_asked++;
     if (st_active()) return 1;                                      /* a test never waits for a person */
     return MessageBoxW(frame_hwnd(), ui_w(US_AN_DISCARD), L"Meok", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDOK;
@@ -602,7 +617,7 @@ static void editor_open(int mode, int page0, float x0, float y0, float x1, float
     float pw = 0, ph = 0;
     editor_kill();
     if (frame_doc_busy()) return;
-    ed.mode = mode; ed.page = page0; ed.item_page = page1; ed.item_id = id; ed.serial++; ed.composing = 0; ed.last_end = 0;
+    ed.mode = mode; ed.page = page0; ed.item_page = page1; ed.item_id = id; ed.serial++; ed.composing = ed.end_later = 0; ed.last_end = 0;
     if (canvas_page_size(page0, &pw, &ph)) {                         /* inside the page */
         if (x1 > pw) { x0 -= x1 - pw; x1 = pw; }
         if (y1 > ph) { y0 -= y1 - ph; y1 = ph; }
@@ -627,6 +642,7 @@ static void editor_open(int mode, int page0, float x0, float y0, float x1, float
     app_set_focus(ed.h);
     SendMessageW(ed.h, EM_SETSEL, 0, -1);
     canvas_invalidate();
+    frame_toolbar_changed();                                          /* 1.1: Save can be chosen while a text is open */
 }
 
 void annot_editor_msg(int commit, int serial) { if (ed.h && serial == ed.serial) annot_editor_end(commit); }
@@ -639,6 +655,7 @@ void annot_editor_end(int commit)
     int len, mode = ed.mode, page = ed.page, ipage = ed.item_page, iid = ed.item_id, changed;
     float x0 = ed.x0, y0 = ed.y0, x1 = ed.x1, y1 = ed.y1, size = ed.size_pt;
     if (!h) return;
+    if (commit && mode == 3 && ua.saving) { ed.end_later = 1; return; }     /* 1.1: the save gives every annotation a new number: under the old one the text was refused ("already gone"), and lost */
     len = GetWindowTextLengthW(h);
     w = (wchar_t *)calloc((size_t)len + 2, sizeof(wchar_t));
     if (w) GetWindowTextW(h, w, len + 1);
@@ -669,6 +686,17 @@ void annot_editor_end(int commit)
     }
     free(u);
     canvas_invalidate();
+    frame_toolbar_changed();
+}
+
+void annot_finish(void)                                             /* 1.1: a save, a close or an open comes: the text that is open goes in, as with a click beside it */
+{
+    if (ed.h && ed.composing) {                                      /* a syllable is open: it is finished first, and the end comes from a message posted after that */
+        HIMC im = ImmGetContext(ed.h);
+        if (im) { ImmNotifyIME(im, NI_COMPOSITIONSTR, CPS_COMPLETE, 0); ImmReleaseContext(ed.h, im); }
+        PostMessageW(annot_panel_hwnd(), WM_MK_ANNOT_END, 1, ed.serial);
+    } else annot_editor_end(1);
+    te_finish();
 }
 
 /* ------------------------------------------------------------------ commands */
@@ -691,9 +719,8 @@ static void make_markup(int kind, int str)
     memcpy(j->rgb, rgb, sizeof rgb);
     ua.lm_page = pg + 1; ua.lm_n = n > 64 ? 64 : n; ua.lm_kind = kind == MK_ANNOT_HIGHLIGHT ? AK_HIGHLIGHT : kind == MK_ANNOT_UNDERLINE ? AK_UNDERLINE : AK_STRIKE;
     memcpy(ua.lm_q, q, (size_t)ua.lm_n * sizeof(mk_quad));
-    submit(j);
+    submit(j);                                                      /* 1.1: its answer says that it is done (annot_on_result); said here, it stood in the status bar while nothing was done yet */
     sel_clear();
-    notice(US_AN_ADDED, ui_w(str));
 }
 
 static void remember_image(const char *path)

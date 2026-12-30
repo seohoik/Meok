@@ -7,7 +7,7 @@
  * EDIT control exactly over the run (a child of a small container window that paints the sampled page colour over the old text), in the resolved family at
  * the zoomed size, with the word under the click selected. Under it a one-line indicator (green, amber, red) is refreshed from mk_run_measure after every
  * change (TJ_MEASURE, one in flight, the latest text wins). Enter or a click elsewhere commits (TJ_REPLACE: mk_run_replace, ONE journal operation), Esc cancels.
- * The answer re-draws the page, says what happened in the status bar, and lists the annotations again (annot_doc_opened), which is how the dirty flag, the
+ * The answer re-draws the page, says what happened in the status bar, and lists the annotations again (annot_sync), which is how the dirty flag, the
  * undo state and the title are refreshed by the code that already owns them (annot_ui.c): undo, redo and save are the annotation UI's, on the same journal.
  *
  * Threads (design 4.2). No document function is called here. Every job is a function of the doc thread (dt_job); it owns its argument and answers with ONE
@@ -26,6 +26,7 @@
 #include <wctype.h>
 
 #include "annot_ui.h"
+#include "dialogs.h"
 #include "textedit_ui.h"
 
 #include <commctrl.h>
@@ -79,7 +80,7 @@ static struct {
     unsigned slow_doc;  int slow_page;                                           /* 1.0.3: a page whose text takes too long */
     int      hv_ok, hv_page, hv_refused, hv_busy;  float hv_b[4], hv_sx, hv_sy;  double hv_t;
     int      open_seq, open_busy;  float ck_x;                                   /* the click being opened */
-    int      composing, comp_len, rbusy, mbusy, mdirty, ind_state, ind_above;
+    int      composing, comp_len, rbusy, asking, back, mbusy, mdirty, ind_state, ind_above;
     double   last_end;
     mk_run   run, sent_run;
     float    room, base_w;
@@ -666,11 +667,15 @@ static void refusal(const TRes *r, int from_commit)
         sscanf(r->msg, "The new text needs %f pt but only %f pt", &need, &free_pt);
         _snwprintf(m, 420, tx(TS_ASK), need > free_pt ? need - free_pt : 0.0f);
         te.ovf_asked++;
+        te.asking = 1;                                                     /* 1.1: a save or a close that waits for this text goes on waiting */
         force = st_active() ? te.test_ovf : MessageBoxW(frame_hwnd(), m, L"Meok", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+        te.asking = 0;
         if (force && te.sent_text) { send_replace(te.sent_text, MK_RUN_FORCE); return; }
+        te.back++;
         if (te.sent_text) reopen_with(te.sent_text);
         return;
     }
+    if (from_commit) te.back++;
     refusal_text(r->code, r->msg, t, 300);
     notice(t);
     if (reopen && te.sent_text) reopen_with(te.sent_text);
@@ -729,7 +734,7 @@ static void on_result(TRes *r)
         notice_done(r);
         canvas_pages_changed(r->page, r->page);
         sidebar_pages_edited(r->page, r->page);
-        annot_doc_opened(0);                                                     /* the list again: the dirty flag, the undo state and the title come from there */
+        annot_sync(0, -1, 1);                                                    /* the list again: the dirty flag, the undo state and the title come from there (1.1: it counts as a change until then) */
         break;
     default: break;
     }
@@ -768,8 +773,10 @@ void te_init(HWND frame)
 int te_en(void) { return canvas_state() == 2; }
 int te_active(void) { return te.mode; }
 int te_box_open(void) { return te.box != NULL; }
-int te_pending(void) { return te.rbusy; }
+int te_pending(void) { return te.asking ? 2 : te.rbusy; }
+int te_refused(void) { return te.back; }
 void te_commit(void) { box_end(1); }                                          /* 1.0.1: the session ends: the text that is open counts as typed */
+void te_finish(void) { request_end(1); }
 HCURSOR te_cursor(void) { return te.mode ? LoadCursorW(NULL, IDC_IBEAM) : NULL; }
 
 void te_doc_changed(void)
