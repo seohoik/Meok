@@ -308,6 +308,75 @@ static void t_errors(mk_test *t)
     mk_close(s);
 }
 
+/* How many of the objects that the trailer leads to hold this text (a string, a name, or in the content of a stream) */
+static int reach_count(mk_session *s, const char *text)
+{
+    fz_context *ctx = s->ctx;
+    int len = pdf_xref_len(ctx, s->pdf), n = 0, k = 0, hits = 0, i;
+    int *todo = (int *)calloc((size_t)len + 1, sizeof *todo);
+    unsigned char *met = (unsigned char *)calloc((size_t)len + 1, 1);
+    for (i = -1; i < n; i++) {
+        pdf_obj *o = i < 0 ? pdf_keep_obj(ctx, pdf_trailer(ctx, s->pdf)) : pdf_load_object(ctx, s->pdf, todo[i]);
+        size_t tl = 0;
+        char *txt = pdf_sprint_obj(ctx, NULL, 0, &tl, o, 1, 0), *p;
+        if (strstr(txt, text)) hits++;
+        if (i >= 0 && pdf_obj_num_is_stream(ctx, s->pdf, todo[i])) {
+            fz_buffer *b = pdf_load_stream_number(ctx, s->pdf, todo[i]);
+            if (strstr(fz_string_from_buffer(ctx, b), text)) hits++;
+            fz_drop_buffer(ctx, b);
+        }
+        for (p = strstr(txt, " 0 R"); p; p = strstr(p + 4, " 0 R")) {                    /* every reference in the object */
+            char *d = p;
+            while (d > txt && d[-1] >= '0' && d[-1] <= '9') d--;
+            k = atoi(d);
+            if (k > 0 && k < len && !met[k]) { met[k] = 1; todo[n++] = k; }
+        }
+        fz_free(ctx, txt);
+        pdf_drop_obj(ctx, o);
+    }
+    free(todo); free(met);
+    return hits;
+}
+
+/* 1.1: a page that is taken out leaves nothing that the file still leads to, and undo brings it back with all that led to it. Page 2 has a field, a signature value and a comment; page 1 has a
+ * button, a named place and an entry of its own that lead to them. */
+static void t_gone(mk_test *t)
+{
+    static const char *const o[] = { "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [9 0 R 10 0 R] >> /Names << /Dests << /Names [(a) [5 0 R /Fit] (b) [7 0 R /FitH 33]] >> >> >>",
+        "<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> /Contents 4 0 R /Annots [9 0 R] /MkOwn [5 0 R 7 0 R] >>", "<< /Length 28 >>\nstream\n% PG-0001\n10 10 80 40 re f \nendstream",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> /Contents 6 0 R /Annots [10 0 R 11 0 R] >>", "<< /Length 28 >>\nstream\n% PG-0002\n% SECRET CONTENT \nendstream",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> /Contents 8 0 R /AA << /O << /S /GoTo /D [5 0 R /Fit] >> /C << /S /GoTo /D [3 0 R /FitH 44] >> >> >>",
+        "<< /Length 28 >>\nstream\n% PG-0003\n10 10 80 40 re f \nendstream",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (knob) /Rect [0 0 9 9] /A << /S /ResetForm /Fields [10 0 R] /Next [<< /S /GoTo /D [5 0 R /Fit] >> << /S /GoTo /D [7 0 R /FitH 55] >>] >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (SECRET FIELD) /V << /Type /Sig /Name (SECRET SIGNER) >> /Rect [0 0 9 9] >>",
+        "<< /Type /Annot /Subtype /Text /Contents (SECRET NOTE) /Rect [0 0 9 9] >>" };
+    char buf[8192];
+    mk_session *s = NULL;
+    mk_plan_entry plan[2];
+    int before, round;
+    if (mk_open_memory(buf, build_objs(buf, sizeof buf, o, 11), NULL, NULL, &s) != MK_OK || !s) { MK_CHECK(t, 0); return; }
+    before = reach_count(s, "SECRET");
+    MK_CHECK_INT(t, before, 3);
+    plan[0] = E(0, 0, 0);
+    plan[1] = E(0, 2, 0);
+    MK_CHECK_INT(t, mk_pages_apply(s, plan, 2, MK_PAGES_BM_KEEP, NULL), MK_OK);
+    for (round = 0; round < 2; round++) {
+        MK_CHECK_INT(t, mk_page_count(s), 2);
+        MK_CHECK_INT(t, reach_count(s, "SECRET"), 0);
+        MK_CHECK_INT(t, reach_count(s, "/FitH 33"), 1);                                          /* what leads to a page that stays is there */
+        MK_CHECK_INT(t, reach_count(s, "/FitH 44"), 1);
+        MK_CHECK_INT(t, reach_count(s, "/FitH 55"), 1);
+        MK_CHECK_INT(t, reach_count(s, "(knob)"), 1);
+        MK_CHECK_INT(t, mk_undo(s), MK_OK);
+        MK_CHECK_INT(t, mk_page_count(s), 3);
+        MK_CHECK_INT(t, reach_count(s, "SECRET"), before);
+        MK_CHECK_INT(t, reach_count(s, "/ResetForm"), 1);
+        MK_CHECK_INT(t, mk_redo(s), MK_OK);
+    }
+    mk_close(s);
+}
+
 static void t_blank_foreign_extract(mk_test *t)
 {
     char dir[1024], other[1100], target[1100], img[16384];
@@ -743,6 +812,7 @@ const mk_test_case mk_tests_pages[] = {
     { "pages.apply.errors", t_errors },
     { "pages.apply.blank_foreign_extract", t_blank_foreign_extract },
     { "pages.extract.plan", t_extract_plan },
+    { "pages.apply.gone", t_gone },
     { "pages.attach.not_pdf", t_attach_not_pdf },
     { "pages.source.read_detach", t_source_read_detach },
     { NULL, NULL }

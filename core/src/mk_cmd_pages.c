@@ -134,20 +134,21 @@ static int range_failure(mk_cli *cli, const char *what, const char *spec, int rc
 
 typedef struct { mk_plan_entry *e; int n, cap; } plan;
 
-static int plan_insert(plan *p, int at, const mk_plan_entry *e)
+/* A gap of count empty entries at position at (-1: at the end), NULL when there is no memory. All at once (1.1): page by page, each step moved everything behind it. */
+static mk_plan_entry *plan_insert(plan *p, int at, int count)
 {
-    if (p->n == p->cap) {
-        int nc = p->cap ? p->cap * 2 : 64;
+    if (p->n + count >= p->cap) {
+        int nc = 2 * (p->n + count) + 64;
         mk_plan_entry *ne = (mk_plan_entry *)realloc(p->e, (size_t)nc * sizeof *ne);
-        if (!ne) return -1;
+        if (!ne) return NULL;
         p->e = ne;
         p->cap = nc;
     }
     if (at < 0 || at > p->n) at = p->n;
-    memmove(p->e + at + 1, p->e + at, (size_t)(p->n - at) * sizeof *p->e);
-    p->e[at] = *e;
-    p->n++;
-    return 0;
+    memmove(p->e + at + count, p->e + at, (size_t)(p->n - at) * sizeof *p->e);
+    memset(p->e + at, 0, (size_t)count * sizeof *p->e);
+    p->n += count;
+    return p->e + at;
 }
 
 /* "PATH[:R]" -> path (in buf) and range (pointer into buf, or NULL). A trailing :R counts only when it is digits, commas and
@@ -237,6 +238,7 @@ int mk_cmd_pages(mk_cli *cli, int argc, char **argv)
     int npos, rc, flags, i, j, n0;
     mk_session *s = NULL;
     plan p = { NULL, 0, 0 };
+    mk_plan_entry *e;
     ilist l = { NULL, 0, 0 };
     char bad[64];
 
@@ -250,8 +252,12 @@ int mk_cmd_pages(mk_cli *cli, int argc, char **argv)
     if (SEEN(o, no, "--order")) {
         int r = parse_range(VAL(o, no, "--order"), n0, &l, bad, sizeof bad);
         if (r != 0) { rc = range_failure(cli, "--order", VAL(o, no, "--order"), r, bad, n0); goto done; }
-        for (i = 0; i < l.n; i++) { mk_plan_entry e; memset(&e, 0, sizeof e); e.page = l.v[i] - 1; if (plan_insert(&p, -1, &e)) goto oom; }
-    } else for (i = 0; i < n0; i++) { mk_plan_entry e; memset(&e, 0, sizeof e); e.page = i; if (plan_insert(&p, -1, &e)) goto oom; }
+        if (!(e = plan_insert(&p, -1, l.n))) goto oom;
+        for (i = 0; i < l.n; i++) e[i].page = l.v[i] - 1;
+    } else {
+        if (!(e = plan_insert(&p, -1, n0))) goto oom;
+        for (i = 0; i < n0; i++) e[i].page = i;
+    }
 
     /* --delete: positions of the list so far */
     if (SEEN(o, no, "--delete")) {
@@ -292,7 +298,7 @@ int mk_cmd_pages(mk_cli *cli, int argc, char **argv)
     for (j = 0; j < opt(o, no, "--insert")->nval; j++) {
         char spec[2200], file[2200], *at, *q;
         const char *range;
-        int at_pos = p.n + 1, src = 0, count = 0;
+        int at_pos = p.n + 1, src = 0;
         if (strlen(opt(o, no, "--insert")->val[j]) >= sizeof spec) { rc = mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "the --insert item is too long"); goto done; }
         snprintf(spec, sizeof spec, "%s", opt(o, no, "--insert")->val[j]);
         at = strrchr(spec, '@');
@@ -308,7 +314,8 @@ int mk_cmd_pages(mk_cli *cli, int argc, char **argv)
         if (strcmp(q, "blank") == 0) {
             long cnt = 1;
             if (range) { char *end; cnt = strtol(range, &end, 10); if (*end || cnt < 1 || cnt > 1000) { rc = mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "--insert blank:COUNT takes 1..1000"); goto done; } }
-            for (i = 0; i < cnt; i++) { mk_plan_entry e; memset(&e, 0, sizeof e); e.blank = 1; if (plan_insert(&p, at_pos - 1 + i, &e)) goto oom; }
+            if (!(e = plan_insert(&p, at_pos - 1, (int)cnt))) goto oom;
+            for (i = 0; i < cnt; i++) e[i].blank = 1;
             continue;
         }
         if (mk_pages_attach(s, file, VAL(o, no, "--insert-password"), &src) != MK_OK) { rc = fail_from_error(cli, MK_EXIT_OPEN, mk_last_error(s)); goto done; }
@@ -317,7 +324,8 @@ int mk_cmd_pages(mk_cli *cli, int argc, char **argv)
             int r = parse_range(range, mk_pages_source_pages(s, src), &l, bad, sizeof bad);
             if (r != 0) { rc = range_failure(cli, "--insert pages of", file, r, bad, mk_pages_source_pages(s, src)); goto done; }
         } else for (i = 1; i <= mk_pages_source_pages(s, src); i++) ilist_push(&l, i);
-        for (i = 0; i < l.n; i++) { mk_plan_entry e; memset(&e, 0, sizeof e); e.src = src; e.page = l.v[i] - 1; if (plan_insert(&p, at_pos - 1 + count++, &e)) goto oom; }
+        if (!(e = plan_insert(&p, at_pos - 1, l.n))) goto oom;
+        for (i = 0; i < l.n; i++) { e[i].src = src; e[i].page = l.v[i] - 1; }
     }
 
     rc = apply_and_save(cli, s, &p, flags, SEEN(o, no, "--overwrite"), VAL(o, no, "-o"), "pages", pos[0], n0);
@@ -343,6 +351,7 @@ int mk_cmd_merge(mk_cli *cli, int argc, char **argv)
     int npos, rc, flags, k, i, first_n = 0;
     mk_session *s = NULL;
     plan p = { NULL, 0, 0 };
+    mk_plan_entry *e;
     ilist l = { NULL, 0, 0 };
     char path[2200], bad[64];
 
@@ -360,7 +369,8 @@ int mk_cmd_merge(mk_cli *cli, int argc, char **argv)
             int r = parse_range(range, pages, &l, bad, sizeof bad);
             if (r != 0) { rc = range_failure(cli, "page list of", path, r, bad, pages); goto done; }
         } else for (i = 1; i <= pages; i++) ilist_push(&l, i);
-        for (i = 0; i < l.n; i++) { mk_plan_entry e; memset(&e, 0, sizeof e); e.src = src; e.page = l.v[i] - 1; if (plan_insert(&p, -1, &e)) { rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); goto done; } }
+        if (!(e = plan_insert(&p, -1, l.n))) { rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); goto done; }
+        for (i = 0; i < l.n; i++) { e[i].src = src; e[i].page = l.v[i] - 1; }
         if (k == 0) first_n = pages;
     }
     split_range(path, sizeof path, pos[0]);
@@ -381,6 +391,7 @@ int mk_cmd_interleave(mk_cli *cli, int argc, char **argv)
     int npos, rc, na, nb, i, src = 0, rev;
     mk_session *s = NULL;
     plan p = { NULL, 0, 0 };
+    mk_plan_entry *e;
 
     if ((rc = parse(cli, argc, argv, o, no, pos, 2, &npos, usage)) != 0) return rc;
     if (npos != 2 || !SEEN(o, no, "-o")) return mk_cli_fail(cli, MK_EXIT_USAGE, "USAGE", "usage: %s", usage);
@@ -395,11 +406,9 @@ int mk_cmd_interleave(mk_cli *cli, int argc, char **argv)
         goto done;
     }
     for (i = 0; i < na; i++) {
-        mk_plan_entry e;
-        memset(&e, 0, sizeof e);
-        e.page = i;
-        if (plan_insert(&p, -1, &e)) goto oom;
-        if (i < nb) { memset(&e, 0, sizeof e); e.src = src; e.page = rev ? nb - 1 - i : i; if (plan_insert(&p, -1, &e)) goto oom; }
+        if (!(e = plan_insert(&p, -1, 1))) goto oom;
+        e->page = i;
+        if (i < nb) { if (!(e = plan_insert(&p, -1, 1))) goto oom; e->src = src; e->page = rev ? nb - 1 - i : i; }
     }
     rc = apply_and_save(cli, s, &p, MK_PAGES_BM_KEEP, SEEN(o, no, "--overwrite"), VAL(o, no, "-o"), "interleave", pos[0], na);
     goto done;

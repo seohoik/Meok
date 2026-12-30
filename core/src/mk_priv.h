@@ -189,7 +189,9 @@ int       mk_write_changes(mk_session *s, fz_output *out);
 
 /* mk_faults.c (1.0.1): content errors that a page had before this session touched it do not stop a save. */
 int       mk_page_errors(fz_context *ctx, fz_document *doc, int page);
-void      mk_origin_note(fz_context *ctx, mk_session *s, pdf_obj *page, int src, int page_or_num);
+/* latest: the notes that there were before the operation, by object number (below len): where the last one about that page stands + 1. The caller frees it with fz_free. */
+int      *mk_origin_index(fz_context *ctx, const mk_session *s, int len);
+void      mk_origin_note(fz_context *ctx, mk_session *s, pdf_obj *page, int src, int page_or_num, const int *latest, int len);
 void      mk_origin_clear(mk_session *s, int detached);
 mk_status mk_faults_check(mk_session *s, const mk_page_fault *f, int n);
 /* First pages (0-based, once each) of the bookmarks at outline level `level` (1 = top), at most cap; -1 on failure. */

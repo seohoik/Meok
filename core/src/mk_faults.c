@@ -41,9 +41,17 @@ int mk_page_errors(fz_context *ctx, fz_document *doc, int page)
 
 /* ---------------------------------------------------------------- where a page came from */
 
+/* Where the last note about each page stands, by object number (1.1: every copied page searched the notes for its original). */
+int *mk_origin_index(fz_context *ctx, const mk_session *s, int len)
+{
+    int *latest = (int *)fz_calloc(ctx, (size_t)len + 1, sizeof(int)), i;
+    for (i = 0; i < s->norigins; i++) if (s->origins[i].num < len) latest[s->origins[i].num] = i + 1;
+    return latest;
+}
+
 /* A page this session made (a copy of its own page, a page of an attached file, a blank one). src 0: page_or_num is the object number the copied page has in the file as it was opened;
  * src > 0: the 0-based page of the attached file; src < 0: a page with no origin. Object numbers are used again after an undo: the last entry for a number is the one that counts. */
-void mk_origin_note(fz_context *ctx, mk_session *s, pdf_obj *page, int src, int page_or_num)
+void mk_origin_note(fz_context *ctx, mk_session *s, pdf_obj *page, int src, int page_or_num, const int *latest, int len)
 {
     int num = pdf_to_num(ctx, page);
     if (num <= 0) return;
@@ -52,9 +60,10 @@ void mk_origin_note(fz_context *ctx, mk_session *s, pdf_obj *page, int src, int 
         s->origins = (mk_origin *)fz_realloc_array(ctx, s->origins, (size_t)cap, mk_origin);
         s->origins_cap = cap;
     }
-    if (src == 0) {                                      /* a copy of a copy: the page the first one was made from */
-        int i;
-        for (i = s->norigins - 1; i >= 0; i--) if (s->origins[i].num == page_or_num) { src = s->origins[i].src; page_or_num = s->origins[i].page; break; }
+    if (src == 0 && page_or_num < len && latest[page_or_num]) {      /* a copy of a copy: the page the first one was made from */
+        const mk_origin *o = &s->origins[latest[page_or_num] - 1];
+        src = o->src;
+        page_or_num = o->page;
     }
     s->origins[s->norigins].num = num;
     s->origins[s->norigins].src = src;

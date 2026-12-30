@@ -16,17 +16,18 @@
  *   - with PDF_CLEAN_STRUCTURE_KEEP it rebuilds the parent tree in page order (an unsorted number tree) and mishandles pages
  *     without /StructParents; a pure reorder does not change the structure tree at all    -> always DROP, and the original tree is
  *     put back when every page stays exactly once.
- * pdf_graft_page copies no annotations (B5): links and bookmarks of added pages are recreated, annotations and fields flattened first.
+ * pdf_graft_page copies no annotations (B5): links and bookmarks of added pages are recreated, annotations and fields flattened first. What a removed page leaves behind in the rest of the file is the business of mk_pages_gone.c (1.1).
  *
- * Order of work inside the operation (apply_body): 1 labels of every source are read, 2 the catalog is taken aside, 3 pages that are
- * not in the page tree yet (copies of repeated pages, blank pages, grafted pages) are appended at its end, 4 pdf_rearrange_pages,
- * 5 the catalog is put back (form pruned, bookmarks pruned, structure tree kept or dropped), 6 bookmarks and links of grafted pages,
- * 7 page labels and rotations.  B1 holds (everything runs in mk_run_op); B2 does not arise (mk_save subsets fonts). */
+ * Order of work inside the operation (apply_body): 1 labels of every source are read, 2 the final labels, 3 the form, and every action
+ * that names a page which goes, are pruned, 4 the catalog is taken aside, 5 pages that are not in the page tree yet (copies of repeated
+ * pages, blank pages, grafted pages) are appended at its end, 6 pdf_rearrange_pages, 7 the catalog is put
+ * back (bookmarks pruned, structure tree kept or dropped), 8 bookmarks and links of grafted pages, 9 page labels and rotations, 10 what
+ * still leads to a removed page is cut.  B1 holds (everything runs in mk_run_op); B2 does not arise (mk_save subsets fonts). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "mk_priv.h"
+#include "mk_pages_int.h"
 
 #define MK_MAX_PAGES_OUT   100000
 #define MK_A4_LONG_EDGE    842.0f
@@ -386,73 +387,87 @@ static pdf_obj *root_of(fz_context *ctx, pdf_document *pdf)
     return pdf_dict_get(ctx, pdf_trailer(ctx, pdf), PDF_NAME(Root));     /* fetched anew every time: the trailer can be replaced (WP-1.1 trap) */
 }
 
-static int in_set(fz_context *ctx, const unsigned char *set, int len, pdf_obj *o)
-{
-    int num = pdf_to_num(ctx, o);
-    return num > 0 && num < len && set[num];
-}
-
 /* ------------------------------------------------------------------ AcroForm: keep the fields that still have a widget */
 
 /* Returns 1 to keep the field, 0 to remove it. A terminal widget stays when it is on a retained page; a field with /Kids
- * stays when a kid does; a terminal that is no widget (a value-only field) always stays. */
-static int prune_field(fz_context *ctx, pdf_obj *f, const unsigned char *widgets, int wlen, unsigned char *kept, int depth)
+ * stays when a kid does; a terminal that is no widget (a value-only field) always stays. What goes is noted in gone, with the signature that it held. judged: a field is asked once; one that is
+ * met again below itself (a damaged file: the fields run in a circle, and each round doubled the work until the end of days) is no kid of its own. */
+static int prune_field(fz_context *ctx, pdf_obj *f, const mk_numset *widgets, mk_numset *judged, mk_numset *kept, mk_numset *gone, int depth)
 {
     pdf_obj *kids = pdf_dict_get(ctx, f, PDF_NAME(Kids));
     int num = pdf_to_num(ctx, f), keep;
-    if (depth > 32) return 1;
+    if (depth > 400) fz_throw(ctx, FZ_ERROR_LIMIT, "the form fields are nested too deeply");          /* the engine follows the kids without a limit, until the stack is full and the program ends */
+    if (mk_numset_has(ctx, judged, f)) return mk_numset_has(ctx, kept, f);
+    mk_numset_add(ctx, judged, f);
     if (pdf_is_array(ctx, kids)) {
         int i;
-        for (i = pdf_array_len(ctx, kids) - 1; i >= 0; i--)
-            if (!prune_field(ctx, pdf_array_get(ctx, kids, i), widgets, wlen, kept, depth + 1)) pdf_array_delete(ctx, kids, i);
-        keep = pdf_array_len(ctx, kids) > 0;
+        for (i = 0, keep = 0; i < pdf_array_len(ctx, kids); i++) {
+            pdf_obj *k = pdf_array_get(ctx, kids, i);
+            if (!prune_field(ctx, k, widgets, judged, kept, gone, depth + 1)) continue;
+            if (keep != i) pdf_array_put(ctx, kids, keep, k);
+            keep++;
+        }
+        for (i = pdf_array_len(ctx, kids); i > keep; ) pdf_array_delete(ctx, kids, --i);
+        keep = keep > 0;
     } else if (pdf_name_eq(ctx, pdf_dict_get(ctx, f, PDF_NAME(Subtype)), PDF_NAME(Widget))) {
-        keep = num == 0 || in_set(ctx, widgets, wlen, f);
+        keep = num == 0 || mk_numset_has(ctx, widgets, f);
     } else keep = 1;
-    if (keep && num > 0 && num < wlen) kept[num] = 1;
+    if (keep) mk_numset_add(ctx, kept, f);
+    else if (gone) { mk_numset_add(ctx, gone, f); if (pdf_is_dict(ctx, pdf_dict_get(ctx, f, PDF_NAME(V)))) mk_numset_add(ctx, gone, pdf_dict_get(ctx, f, PDF_NAME(V))); }
     return keep;
 }
 
-/* Puts the form back with /Fields pruned (and /CO, the calculation order, filtered to fields that remain); drops it when no
- * field remains. widgets: bitmap of widget object numbers found on the retained pages. */
-static void restore_acroform(fz_context *ctx, pdf_document *pdf, pdf_obj *form, pdf_obj **pref, int npages)
+/* Prunes /Fields of the form, and /CO, the calculation order, to the fields that remain. Before the pages are rearranged (1.1; it was done after it): the actions of the pages that stay can
+ * name a field that goes. Returns how many fields the form has left. */
+static int prune_form(fz_context *ctx, pdf_document *pdf, pdf_obj *form, mk_gone *g)
 {
-    int xlen = pdf_xref_len(ctx, pdf), i, j, nf;
-    unsigned char *widgets = (unsigned char *)fz_calloc(ctx, (size_t)xlen + 1, 1), *kept = (unsigned char *)fz_calloc(ctx, (size_t)xlen + 1, 1);
-    fz_var(widgets); fz_var(kept);
+    mk_numset widgets = { NULL, 0 }, judged = { NULL, 0 }, kept = { NULL, 0 };
+    int i, j, n, k = 0, len = pdf_xref_len(ctx, pdf);
+    fz_var(widgets); fz_var(judged); fz_var(kept);
     fz_try(ctx) {
         pdf_obj *fields = pdf_dict_get(ctx, form, PDF_NAME(Fields)), *co;
-        for (i = 0; i < npages; i++) {
-            pdf_obj *an = pdf_dict_get(ctx, pref[i], PDF_NAME(Annots));
-            int na = pdf_array_len(ctx, an);
-            for (j = 0; j < na; j++) {
+        mk_numset_init(ctx, &widgets, len);
+        mk_numset_init(ctx, &judged, len);
+        mk_numset_init(ctx, &kept, len);
+        for (i = 0; i < g->npages; i++) {
+            pdf_obj *an = g->stays[i] ? pdf_dict_get(ctx, g->page[i], PDF_NAME(Annots)) : NULL;
+            n = pdf_array_len(ctx, an);
+            for (j = 0; j < n; j++) {
                 pdf_obj *a = pdf_array_get(ctx, an, j);
-                int num = pdf_to_num(ctx, a);
-                if (num > 0 && num < xlen && pdf_name_eq(ctx, pdf_dict_get(ctx, a, PDF_NAME(Subtype)), PDF_NAME(Widget))) widgets[num] = 1;
+                if (pdf_name_eq(ctx, pdf_dict_get(ctx, a, PDF_NAME(Subtype)), PDF_NAME(Widget))) mk_numset_add(ctx, &widgets, a);
             }
         }
-        nf = pdf_array_len(ctx, fields);
-        for (i = nf - 1; i >= 0; i--)
-            if (!prune_field(ctx, pdf_array_get(ctx, fields, i), widgets, xlen, kept, 0)) pdf_array_delete(ctx, fields, i);
-        if (pdf_array_len(ctx, fields) > 0) {
-            co = pdf_dict_get(ctx, form, PDF_NAME(CO));
-            for (i = pdf_array_len(ctx, co) - 1; i >= 0; i--)
-                if (!in_set(ctx, kept, xlen, pdf_array_get(ctx, co, i))) pdf_array_delete(ctx, co, i);
-            pdf_dict_put(ctx, root_of(ctx, pdf), PDF_NAME(AcroForm), form);
+        n = pdf_array_len(ctx, fields);
+        for (i = 0; i < n; i++) {
+            pdf_obj *f = pdf_array_get(ctx, fields, i);
+            if (!prune_field(ctx, f, &widgets, &judged, &kept, g->ngone ? &g->gone : NULL, 0)) continue;
+            if (k != i) pdf_array_put(ctx, fields, k, f);
+            k++;
         }
+        for (i = n; i > k; ) pdf_array_delete(ctx, fields, --i);
+        co = pdf_dict_get(ctx, form, PDF_NAME(CO));
+        n = pdf_array_len(ctx, co);
+        for (i = j = 0; i < n && k > 0; i++) {
+            pdf_obj *f = pdf_array_get(ctx, co, i);
+            if (!mk_numset_has(ctx, &kept, f)) continue;
+            if (j != i) pdf_array_put(ctx, co, j, f);
+            j++;
+        }
+        for (i = n; i > j && k > 0; ) pdf_array_delete(ctx, co, --i);
     }
-    fz_always(ctx) { fz_free(ctx, widgets); fz_free(ctx, kept); }
+    fz_always(ctx) { mk_numset_drop(ctx, &widgets); mk_numset_drop(ctx, &judged); mk_numset_drop(ctx, &kept); }
     fz_catch(ctx) fz_rethrow(ctx);
+    return k;
 }
 
 /* pdf_rearrange_pages strips from every field's /Kids the widgets whose /P (the page they sit on) is not a retained page, and a
  * widget without /P counts as "not retained": an optional entry that many producers leave out. So before it runs, every widget
  * that is a kid of a field gets its page written into /P (the page whose /Annots lists it; harmless and standard). */
-static void set_widget_pages(fz_context *ctx, pdf_document *pdf, int npages)
+static void set_widget_pages(fz_context *ctx, pdf_obj **pages, int npages)
 {
     int i, j;
     for (i = 0; i < npages; i++) {
-        pdf_obj *page = pdf_lookup_page_obj(ctx, pdf, i), *an = pdf_dict_get(ctx, page, PDF_NAME(Annots));
+        pdf_obj *page = pages[i], *an = pdf_dict_get(ctx, page, PDF_NAME(Annots));
         int na = pdf_array_len(ctx, an);
         for (j = 0; j < na; j++) {
             pdf_obj *a = pdf_array_get(ctx, an, j);
@@ -499,11 +514,11 @@ static void explicit_dest_outline(fz_context *ctx, pdf_document *pdf, pdf_obj *i
     }
 }
 
-static void explicit_nonascii_dests(fz_context *ctx, pdf_document *pdf, int npages, pdf_obj *outlines, pdf_obj *openaction)
+static void explicit_nonascii_dests(fz_context *ctx, pdf_document *pdf, pdf_obj **pages, int npages, pdf_obj *outlines, pdf_obj *openaction)
 {
     int i, j;
     for (i = 0; i < npages; i++) {
-        pdf_obj *an = pdf_dict_get(ctx, pdf_lookup_page_obj(ctx, pdf, i), PDF_NAME(Annots));
+        pdf_obj *an = pdf_dict_get(ctx, pages[i], PDF_NAME(Annots));
         int na = pdf_array_len(ctx, an);
         for (j = 0; j < na; j++) {
             pdf_obj *a = pdf_array_get(ctx, an, j);
@@ -522,13 +537,13 @@ static void explicit_nonascii_dests(fz_context *ctx, pdf_document *pdf, int npag
 
 /* Does a destination still lead somewhere? NULL (no destination: a heading, or an action that is not a GoTo) lives; an array lives when
  * its page is in the document; a name or string is looked up in the (already filtered) name tree; a dict is read through its /D. */
-static int dest_live(fz_context *ctx, pdf_document *pdf, pdf_obj *d, const unsigned char *pages, int len, int depth)
+static int dest_live(fz_context *ctx, pdf_document *pdf, pdf_obj *d, const mk_numset *pages, int depth)
 {
     if (!d) return 1;
     if (depth > 4) return 0;
-    if (pdf_is_array(ctx, d)) { pdf_obj *p = pdf_array_get(ctx, d, 0); return !pdf_is_indirect(ctx, p) || in_set(ctx, pages, len, p); }
-    if (pdf_is_dict(ctx, d)) return dest_live(ctx, pdf, pdf_dict_get(ctx, d, PDF_NAME(D)), pages, len, depth + 1);
-    if (pdf_is_name(ctx, d) || pdf_is_string(ctx, d)) { pdf_obj *r = pdf_lookup_dest(ctx, pdf, d); return r ? dest_live(ctx, pdf, r, pages, len, depth + 1) : 0; }
+    if (pdf_is_array(ctx, d)) { pdf_obj *p = pdf_array_get(ctx, d, 0); return !pdf_is_indirect(ctx, p) || mk_numset_has(ctx, pages, p); }
+    if (pdf_is_dict(ctx, d)) return dest_live(ctx, pdf, pdf_dict_get(ctx, d, PDF_NAME(D)), pages, depth + 1);
+    if (pdf_is_name(ctx, d) || pdf_is_string(ctx, d)) { pdf_obj *r = pdf_lookup_dest(ctx, pdf, d); return r ? dest_live(ctx, pdf, r, pages, depth + 1) : 0; }
     return 1;
 }
 
@@ -728,7 +743,7 @@ static void copy_chain(fz_context *ctx, pdf_document *dst, pdf_document *src, pd
  * children (whose pages are kept) vanish with it. Here every entry whose page is gone disappears unless a descendant stays, then it
  * is kept as a heading without destination; /First /Last /Prev /Next /Parent /Count are rewritten for what is left. An entry that was met
  * before ends its chain (met), so what is written is a tree again even when the file's own links ran in a circle. */
-static void prune_chain(fz_context *ctx, pdf_document *pdf, pdf_obj *parent, pdf_obj *first_item, const unsigned char *alive, int alen, int depth, mk_objset *met, olist *out)
+static void prune_chain(fz_context *ctx, pdf_document *pdf, pdf_obj *parent, pdf_obj *first_item, const mk_numset *alive, int depth, mk_objset *met, olist *out)
 {
     pdf_obj *item = pdf_keep_obj(ctx, first_item), *next = NULL;
     fz_var(item); fz_var(next);
@@ -741,7 +756,7 @@ static void prune_chain(fz_context *ctx, pdf_document *pdf, pdf_obj *parent, pdf
                 olist sub = { NULL, NULL, 0 };
                 fz_var(sub);
                 fz_try(ctx) {
-                    if (depth < 40) prune_chain(ctx, pdf, item, sub_first, alive, alen, depth + 1, met, &sub);
+                    if (depth < 40) prune_chain(ctx, pdf, item, sub_first, alive, depth + 1, met, &sub);
                     if (sub.first) {
                         pdf_dict_put(ctx, item, PDF_NAME(First), sub.first);
                         pdf_dict_put(ctx, item, PDF_NAME(Last), sub.last);
@@ -755,7 +770,7 @@ static void prune_chain(fz_context *ctx, pdf_document *pdf, pdf_obj *parent, pdf
                 fz_always(ctx) olist_drop(ctx, &sub);
                 fz_catch(ctx) fz_rethrow(ctx);
             }
-            live = dest_live(ctx, pdf, item_dest(ctx, item), alive, alen, 0);
+            live = dest_live(ctx, pdf, item_dest(ctx, item), alive, 0);
             if (live || kids) {
                 if (!live) { pdf_dict_del(ctx, item, PDF_NAME(Dest)); pdf_dict_del(ctx, item, PDF_NAME(A)); }
                 pdf_dict_put(ctx, item, PDF_NAME(Parent), parent);
@@ -777,7 +792,7 @@ static void prune_chain(fz_context *ctx, pdf_document *pdf, pdf_obj *parent, pdf
 }
 
 /* Puts the stashed /Outlines back and prunes it; no entry left means no /Outlines. */
-static void restore_outline(fz_context *ctx, pdf_document *pdf, pdf_obj *outlines, const unsigned char *alive, int alen)
+static void restore_outline(fz_context *ctx, pdf_document *pdf, pdf_obj *outlines, const mk_numset *alive)
 {
     olist top = { NULL, NULL, 0 };
     mk_objset met = { NULL, 0 };
@@ -785,7 +800,7 @@ static void restore_outline(fz_context *ctx, pdf_document *pdf, pdf_obj *outline
     fz_var(top); fz_var(met);
     fz_try(ctx) {
         pdf_dict_put(ctx, root_of(ctx, pdf), PDF_NAME(Outlines), outlines);
-        prune_chain(ctx, pdf, outlines, pdf_dict_get(ctx, outlines, PDF_NAME(First)), alive, alen, 0, &met, &top);
+        prune_chain(ctx, pdf, outlines, pdf_dict_get(ctx, outlines, PDF_NAME(First)), alive, 0, &met, &top);
         if (top.first) {
             pdf_dict_put(ctx, outlines, PDF_NAME(First), top.first);
             pdf_dict_put(ctx, outlines, PDF_NAME(Last), top.last);
@@ -932,25 +947,31 @@ typedef struct {
     pdf_obj      **pref;                              /* kept references to the pages of the result */
     int            npref;
     pdf_graft_map *map[MK_MAX_SOURCES + 1];
-    unsigned char *alive;                             /* object numbers of the pages of the result */
-    int            alive_len;
+    mk_numset      alive;                             /* object numbers of the pages of the result */
+    pdf_obj      **opage;                             /* kept references to the pages before the operation, and to those that were added to them */
+    int            nopage;
+    int           *latest;                            /* mk_origin_index */
+    unsigned char *partial;                           /* per result page: it came from a file of which not every page was taken */
+    mk_gone        gone;                              /* 1.1: what must not stay reachable */
     stash          st;
 } work;
 
 static void work_drop(fz_context *ctx, work *w, int nsources)
 {
     int k;
-    fz_free(ctx, w->order); fz_free(ctx, w->used); fz_free(ctx, w->cnt); fz_free(ctx, w->lab_final); fz_free(ctx, w->alive);
+    fz_free(ctx, w->order); fz_free(ctx, w->used); fz_free(ctx, w->cnt); fz_free(ctx, w->lab_final); fz_free(ctx, w->partial); fz_free(ctx, w->latest);
+    mk_numset_drop(ctx, &w->alive); mk_gone_drop(ctx, &w->gone);
     for (k = 0; k <= nsources; k++) { fz_free(ctx, w->first_dst[k]); fz_free(ctx, w->lab_src[k]); pdf_drop_graft_map(ctx, w->map[k]); }
     if (w->pref) { for (k = 0; k < w->npref; k++) pdf_drop_obj(ctx, w->pref[k]); fz_free(ctx, w->pref); }
+    if (w->opage) { for (k = 0; k < w->nopage; k++) pdf_drop_obj(ctx, w->opage[k]); fz_free(ctx, w->opage); }
     stash_drop(ctx, &w->st);
 }
 
 /* A page that is already in the page tree, listed a second time: its own page object (a copy of the dictionary: the content and
  * the resources are shared, a rotation or a crop is not), without form fields or other annotations; its links are recreated. */
-static void add_copy_of_page(fz_context *ctx, pdf_document *pdf, int page)
+static pdf_obj *add_copy_of_page(fz_context *ctx, pdf_document *pdf, pdf_obj *orig)
 {
-    pdf_obj *orig = pdf_lookup_page_obj(ctx, pdf, page), *copy = NULL, *ref = NULL;
+    pdf_obj *copy = NULL, *ref = NULL;
     fz_var(copy); fz_var(ref);
     fz_try(ctx) {
         int i, n;
@@ -964,24 +985,19 @@ static void add_copy_of_page(fz_context *ctx, pdf_document *pdf, int page)
         }
         ref = pdf_add_object(ctx, pdf, copy);
         copy_links_same_doc(ctx, pdf, orig, ref);
-        pdf_insert_page(ctx, pdf, -1, ref);
+        mk_append_page(ctx, pdf, ref);
     }
-    fz_always(ctx) { pdf_drop_obj(ctx, copy); pdf_drop_obj(ctx, ref); }
-    fz_catch(ctx) fz_rethrow(ctx);
+    fz_always(ctx) pdf_drop_obj(ctx, copy);
+    fz_catch(ctx) { pdf_drop_obj(ctx, ref); fz_rethrow(ctx); }
+    return ref;
 }
 
-static void add_blank_page(fz_context *ctx, pdf_document *pdf, fz_rect box, int rotate)
+static pdf_obj *add_blank_page(fz_context *ctx, pdf_document *pdf, fz_rect box, int rotate)
 {
     pdf_obj *ref = pdf_add_page(ctx, pdf, box, rotate, NULL, NULL);
-    fz_try(ctx) pdf_insert_page(ctx, pdf, -1, ref);
-    fz_always(ctx) pdf_drop_obj(ctx, ref);
-    fz_catch(ctx) fz_rethrow(ctx);
-}
-
-static void add_foreign_page(fz_context *ctx, pdf_document *pdf, work *w, mk_source *src, int k, int page)
-{
-    if (!w->map[k]) w->map[k] = pdf_new_graft_map(ctx, pdf);
-    pdf_graft_mapped_page(ctx, w->map[k], -1, src->pdf, page);
+    fz_try(ctx) mk_append_page(ctx, pdf, ref);
+    fz_catch(ctx) { pdf_drop_obj(ctx, ref); fz_rethrow(ctx); }
+    return ref;
 }
 
 static void apply_body(fz_context *ctx, mk_session *s, void *vp)
@@ -990,7 +1006,7 @@ static void apply_body(fz_context *ctx, mk_session *s, void *vp)
     const mk_plan_entry *plan = a->plan;
     pdf_document *pdf = s->pdf;
     work w;
-    int n = a->n, n0 = pdf_count_pages(ctx, pdf), i, k, appended = 0, keep_struct = 1, any_labels = 0, pass;
+    int n = a->n, n0 = pdf_count_pages(ctx, pdf), i, k, base, xlen, nb = -1, keep_struct = 1, any_labels = 0, pass, foreign = 0, fields = 0;
     int ns = s->nsources;
 
     memset(&w, 0, sizeof w);
@@ -1026,68 +1042,81 @@ static void apply_body(fz_context *ctx, mk_session *s, void *vp)
             }
         }
 
-        /* 3 the catalog aside; /PageLabels goes now so that appending pages does not shift it (it is rebuilt at the end) */
+        /* 3 the pages as they are, looked up once and before anything changes; what goes with those that are not in the result (1.1): fields, and actions and lists that lead to them */
+        w.opage = (pdf_obj **)fz_calloc(ctx, (size_t)n0 + (size_t)n, sizeof(pdf_obj *));
+        for (i = 0; i < n0; i++) {
+            fz_try(ctx) w.opage[i] = pdf_keep_obj(ctx, pdf_lookup_page_obj(ctx, pdf, i));
+            fz_catch(ctx) { fz_rethrow_if(ctx, FZ_ERROR_SYSTEM); fz_ignore_error(ctx); }            /* a page that the tree does not have; it matters only if the plan names it */
+            w.nopage++;
+        }
+        base = pdf_count_pages(ctx, pdf);                         /* where new pages begin: less than n0 when the tree said more than it holds */
+        for (i = 0; i < n; i++) if (plan[i].blank || plan[i].src > 0 || w.used[plan[i].page]++) keep_struct = 0;
+        if (n != n0) keep_struct = 0;
+        memset(w.used, 0, (size_t)n0 * sizeof(int));
+        mk_gone_begin(ctx, &w.gone, pdf, w.opage, w.first_dst[0], n0, !keep_struct);
         root = root_of(ctx, pdf);
+        if (pdf_is_dict(ctx, pdf_dict_get(ctx, root, PDF_NAME(AcroForm)))) fields = prune_form(ctx, pdf, pdf_dict_get(ctx, root, PDF_NAME(AcroForm)), &w.gone);
+        mk_gone_actions(ctx, &w.gone);
+
+        /* 4 the catalog aside; /PageLabels goes now so that appending pages does not shift it (it is rebuilt at the end) */
         stash_take(ctx, root, &w.st);
         pdf_dict_del(ctx, root, PDF_NAME(PageLabels));
         if (w.st.outlines) pdf_dict_del(ctx, root, PDF_NAME(Outlines));          /* MuPDF would prune it wrongly (see restore_outline) */
 
-        /* 4 the pages that are not in the page tree yet go to its end; order[i] is where result page i is before rearranging */
+        /* 5 the pages that are not in the page tree yet go to its end; order[i] is where result page i is before rearranging */
         for (pass = 0; pass < 2; pass++) {                        /* pass 0: pages, pass 1: blank pages (they borrow a neighbour's size) */
             for (i = 0; i < n; i++) {
                 const mk_plan_entry *e = &plan[i];
+                if (pass == 1 && !e->blank) nb = i;
                 if (!!e->blank != pass) continue;
                 if (pass == 0) {
                     if (e->src == 0) {
-                        if (w.used[e->page]++ == 0) w.order[i] = e->page;
-                        else { add_copy_of_page(ctx, pdf, e->page); w.order[i] = n0 + appended++; }
+                        if (!w.opage[e->page]) fz_throw(ctx, FZ_ERROR_FORMAT, "cannot find page %d in page tree", e->page + 1);
+                        if (w.used[e->page]++ == 0) { w.order[i] = e->page; continue; }
+                        w.opage[w.nopage] = add_copy_of_page(ctx, pdf, w.opage[e->page]);
                     } else {
-                        add_foreign_page(ctx, pdf, &w, s->sources[e->src], e->src, e->page);
-                        w.order[i] = n0 + appended++;
+                        if (!w.map[e->src]) w.map[e->src] = pdf_new_graft_map(ctx, pdf);
+                        w.opage[w.nopage] = mk_graft_page(ctx, w.map[e->src], pdf, s->sources[e->src]->pdf, e->page);
+                        foreign = 1;
                     }
                 } else {
                     fz_rect box = e->w > 0 && e->h > 0 ? fz_make_rect(0, 0, e->w, e->h) : fz_make_rect(0, 0, 595, 842);
-                    int rot = 0, j, nb = -1;
+                    int rot = 0;
                     if (!(e->w > 0 && e->h > 0)) {
-                        for (j = i - 1; j >= 0 && nb < 0; j--) if (!plan[j].blank) nb = j;
-                        for (j = i + 1; j < n && nb < 0; j++) if (!plan[j].blank) nb = j;
-                        if (nb >= 0) {
-                            pdf_obj *pg = pdf_lookup_page_obj(ctx, pdf, w.order[nb]);
+                        if (nb < 0) for (nb = i + 1; nb < n && plan[nb].blank; ) nb++;            /* none before it: the next one (and then for every blank page up to there) */
+                        if (nb < n) {
+                            pdf_obj *pg = w.opage[w.order[nb] < base ? w.order[nb] : w.order[nb] - base + n0];
                             box = pdf_dict_get_inheritable_rect(ctx, pg, PDF_NAME(MediaBox));
                             rot = pdf_dict_get_inheritable_int(ctx, pg, PDF_NAME(Rotate));
                         }
                     }
-                    add_blank_page(ctx, pdf, box, rot);
-                    w.order[i] = n0 + appended++;
+                    w.opage[w.nopage] = add_blank_page(ctx, pdf, box, rot);
                 }
+                w.order[i] = base + w.nopage++ - n0;
             }
         }
-        keep_struct = appended == 0 && n == n0;
-        for (i = 0; i < n0 && keep_struct; i++) if (w.used[i] != 1) keep_struct = 0;
 
-        if (w.st.acroform) set_widget_pages(ctx, pdf, n0);
-        explicit_nonascii_dests(ctx, pdf, n0, w.st.outlines, w.st.openaction);
+        if (w.st.acroform) set_widget_pages(ctx, w.opage, n0);
+        explicit_nonascii_dests(ctx, pdf, w.opage, n0, w.st.outlines, w.st.openaction);
 
-        /* 5 MuPDF builds the new page tree and prunes bookmarks, links and named destinations that name removed pages */
+        /* 6 MuPDF builds the new page tree and prunes bookmarks, links and named destinations that name removed pages */
         pdf_rearrange_pages(ctx, pdf, n, w.order, PDF_CLEAN_STRUCTURE_DROP);
         w.pref = (pdf_obj **)fz_calloc(ctx, (size_t)n, sizeof(pdf_obj *));
         for (i = 0; i < n; i++) { w.pref[i] = pdf_keep_obj(ctx, pdf_lookup_page_obj(ctx, pdf, i)); w.npref++; }
+        xlen = pdf_xref_len(ctx, pdf);
+        w.latest = mk_origin_index(ctx, s, xlen);
         for (i = 0; i < n; i++) {                                  /* 1.0.1: where the new pages came from: the save asks whether an error on one of them is old */
             const mk_plan_entry *e = &plan[i];
-            if (w.order[i] < n0) continue;                         /* the page itself, wherever it stands now */
-            if (e->blank) mk_origin_note(ctx, s, w.pref[i], -1, 0);
-            else mk_origin_note(ctx, s, w.pref[i], e->src, e->src > 0 ? e->page : pdf_to_num(ctx, w.pref[w.first_dst[0][e->page]]));
+            if (w.order[i] < base) continue;                       /* the page itself, wherever it stands now */
+            if (e->blank) mk_origin_note(ctx, s, w.pref[i], -1, 0, w.latest, xlen);
+            else mk_origin_note(ctx, s, w.pref[i], e->src, e->src > 0 ? e->page : pdf_to_num(ctx, w.pref[w.first_dst[0][e->page]]), w.latest, xlen);
         }
-        {
-            int xlen = pdf_xref_len(ctx, pdf);
-            w.alive = (unsigned char *)fz_calloc(ctx, (size_t)xlen + 1, 1);
-            w.alive_len = xlen + 1;
-            for (i = 0; i < n; i++) { int num = pdf_to_num(ctx, w.pref[i]); if (num > 0 && num < xlen) w.alive[num] = 1; }
-        }
+        mk_numset_init(ctx, &w.alive, pdf_xref_len(ctx, pdf));
+        for (i = 0; i < n; i++) mk_numset_add(ctx, &w.alive, w.pref[i]);
 
         if (w.st.had_threads) for (i = 0; i < n; i++) pdf_dict_del(ctx, w.pref[i], PDF_NAME(B));      /* beads would keep removed pages reachable */
 
-        /* 6 the catalog back. The structure tree describes pages: it stays only when every page is still there once (a pure
+        /* 7 the catalog back. The structure tree describes pages: it stays only when every page is still there once (a pure
          * reorder or rotation), and then as the original objects (the page objects are the same, so nothing in it changes). */
         root = root_of(ctx, pdf);
         for (i = 0; i < w.st.n; i++) if (!pdf_dict_gets(ctx, root, w.st.item[i].name)) pdf_dict_puts(ctx, root, w.st.item[i].name, w.st.item[i].val);
@@ -1107,20 +1136,20 @@ static void apply_body(fz_context *ctx, mk_session *s, void *vp)
             int len = pdf_dict_len(ctx, w.st.dests);
             for (i = 0; i < len; i++) {
                 pdf_obj *val = pdf_dict_get_val(ctx, w.st.dests, i);
-                if (!dest_live(ctx, pdf, val, w.alive, w.alive_len, 0)) continue;
+                if (!dest_live(ctx, pdf, val, &w.alive, 0)) continue;
                 if (!nd) nd = pdf_dict_put_dict(ctx, root, PDF_NAME(Dests), len);
                 pdf_dict_put(ctx, nd, pdf_dict_get_key(ctx, w.st.dests, i), val);
             }
         }
-        if (w.st.openaction && dest_live(ctx, pdf, w.st.openaction, w.alive, w.alive_len, 0)) pdf_dict_puts(ctx, root, "OpenAction", w.st.openaction);
+        if (w.st.openaction && dest_live(ctx, pdf, w.st.openaction, &w.alive, 0)) pdf_dict_puts(ctx, root, "OpenAction", w.st.openaction);
         if (keep_struct && w.st.structroot) {
             pdf_dict_put(ctx, root, PDF_NAME(StructTreeRoot), w.st.structroot);
             if (w.st.markinfo) pdf_dict_puts(ctx, root, "MarkInfo", w.st.markinfo);
         }
-        if (w.st.acroform) restore_acroform(ctx, pdf, w.st.acroform, w.pref, n);
-        if (w.st.outlines && a->flags != MK_PAGES_BM_NONE) restore_outline(ctx, pdf, w.st.outlines, w.alive, w.alive_len);
+        if (w.st.acroform && fields > 0) pdf_dict_put(ctx, root, PDF_NAME(AcroForm), w.st.acroform);
+        if (w.st.outlines && a->flags != MK_PAGES_BM_NONE) restore_outline(ctx, pdf, w.st.outlines, &w.alive);
 
-        /* 7 bookmarks and links of grafted pages */
+        /* 8 bookmarks and links of grafted pages */
         if (a->flags == MK_PAGES_BM_NONE) pdf_dict_del(ctx, root_of(ctx, pdf), PDF_NAME(Outlines));
         else {
             if (a->flags == MK_PAGES_BM_BYFILE && w.used_src[0]) {
@@ -1139,7 +1168,7 @@ static void apply_body(fz_context *ctx, mk_session *s, void *vp)
             if (!plan[i].blank && plan[i].src > 0)
                 copy_links(ctx, pdf, w.pref[i], s->sources[plan[i].src]->pdf, plan[i].page, w.first_dst[plan[i].src], w.pref);
 
-        /* 8 labels follow their pages, then the rotations */
+        /* 9 labels follow their pages, then the rotations */
         if (any_labels) write_labels(ctx, pdf, w.lab_final, n);
         for (i = 0; i < n; i++) {
             int old, nr;
@@ -1148,6 +1177,16 @@ static void apply_body(fz_context *ctx, mk_session *s, void *vp)
             nr = ((old + plan[i].rotate) % 360 + 360) % 360;
             pdf_dict_put_int(ctx, w.pref[i], PDF_NAME(Rotate), nr);
         }
+
+        /* 10 (1.1) what shared resources still hold of the pages that went, and then whatever else leads to them */
+        w.partial = (unsigned char *)fz_calloc(ctx, (size_t)n, 1);
+        for (k = 1; k <= ns; k++) {
+            int part = 0;
+            for (i = 0; w.used_src[k] && i < s->sources[k]->pages; i++) part |= w.first_dst[k][i] < 0;
+            for (i = 0; part && i < n; i++) if (!plan[i].blank && plan[i].src == k) w.partial[i] = 1;
+        }
+        mk_gone_resources(ctx, &w.gone, w.pref, w.partial, n);
+        if (w.gone.ngone > 0 || foreign) mk_gone_cut(ctx, &w.gone, &w.alive);
     }
     fz_always(ctx) work_drop(ctx, &w, ns);
     fz_catch(ctx) fz_rethrow(ctx);
