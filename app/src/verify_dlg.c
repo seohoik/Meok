@@ -97,6 +97,9 @@ static void steps_of_this_doc(void)
 int red_plan_pending(void) { steps_of_this_doc(); return g_ndone > 0; }
 const struct mk_verify_plan *red_save_plan(void) { return red_plan_pending() ? g_done[g_ndone - 1].plan : NULL; }
 
+/* The plan that the report on the screen speaks of: that of the last redaction, also when Ctrl+Z has just taken it back. */
+const struct mk_verify_plan *red_fix_plan(void) { return red_plan_pending() ? g_done[g_ndone - 1].plan : g_nundone > 0 ? g_undone[g_nundone - 1].plan : NULL; }
+
 /* Room for one more step, asked for before the document is touched: a redaction whose plan could not be kept would be saved unchecked. */
 int red_plan_room(void)
 {

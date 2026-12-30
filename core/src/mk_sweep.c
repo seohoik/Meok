@@ -650,10 +650,9 @@ void mk_sweep_stats_json(mk_json_out *j, const mk_sweep_stats *st)
 
 int mk_sweep_list_add(mk_sweep_list *l, const char *s)
 {
-    int i;
     char *d;
     if (!s || strlen(s) < 3) return 0;
-    for (i = 0; i < l->n; i++) if (strcmp(l->s[i], s) == 0) return 0;
+    if (mk_strix_find(&l->xi, l->s, l->n, s) >= 0) return 0;
     if (l->n == l->cap) {
         int nc = l->cap ? l->cap * 2 : 32;
         char **nv = (char **)realloc(l->s, (size_t)nc * sizeof *nv);
@@ -671,7 +670,7 @@ void mk_sweep_list_free(mk_sweep_list *l)
 {
     int i;
     for (i = 0; i < l->n; i++) free(l->s[i]);
-    free(l->s);
+    free(l->s); mk_strix_free(&l->xi);
     memset(l, 0, sizeof *l);
 }
 

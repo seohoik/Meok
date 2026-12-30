@@ -206,6 +206,7 @@ void        vd_feed_standalone(const char *json);               // WP-2.7: the r
 void        vd_note_warning(int code_id, const wchar_t *text);  // the apply's warnings, listed in the result dialog
 
 /* the doc thread's side of the save (annot_ui.c calls these inside its AJ_SAVE job) */
+const struct mk_verify_plan *red_fix_plan(void);            // 1.1: what "mark all remaining" goes by
 const struct mk_verify_plan *red_save_plan(void);           // the plan of the last redaction, or NULL
 void        red_save_done(unsigned doc, int status, const char *report_json, const char *path, const char *last_error);
 int         red_plan_pending(void);                         // 1.1: a redaction or a cleaning is in the document and not in a file yet

@@ -222,6 +222,17 @@ def pages_went_along(d, state):
     return bad + passed(d, state) + ([] if n == 2 else ["%d marks were applied, not 2" % n])
 
 
+def second_repaired(d, state):
+    """Two redactions wait. The number of the second one is still there (a test puts it on the page), the save fails, and "mark all remaining" marks that number: the page stays text."""
+    out = d / "in_가림.pdf"
+    if not out.exists():
+        return ["not saved: %r" % state["redact"]["dialog"].get("banner_text")]
+    c = content(out)
+    failed = dump(d, "failed")["redact"]["dialog"]
+    bad = [] if failed["banner"] == "fail" else ["the first save did not fail: %r" % failed["banner"]]
+    return bad + (["the page became a picture"] if b"Signed by" not in c else []) + (["the number is still in the file"] if b"345674" in c else []) + passed(d, state)
+
+
 def form_goes(d, state):
     return reads("Name:", gone=("1234568",))(d, state) + (["the number is in the file"] if b"1234568" in content(d / "out.pdf") else [])
 
@@ -284,6 +295,8 @@ CASES = {
     "status_after_save": (TWO, OPEN + SCAN + APPLY + END, status_is(True)),
     "undo_then_save": (TWO, OPEN + SCAN + HOLD + UNDO + "drag-pt 1 41 168 200 168\nwait-idle 5000\ncmd CmdHighlight\nsleep 300\nwait-idle 5000\n" + SAVE + END, undone_then_saved),
     "undo_one_of_two": (TWO, OPEN + SCAN + "pii-row 2\nsleep 100\n" + HOLD + SCAN + HOLD + UNDO + SAVE + END, last_undone_then_saved),
+    "repair_second_of_two": (TWO, OPEN + SCAN + "pii-row 2\nsleep 100\n" + HOLD + SCAN + HOLD + "red-test-leak 1 \"Resident %s end\"\nsleep 500\nwait-idle 5000\n" % B + SAVE + "dump-state failed\nvd-click fix\n"
+                             "sleep 2000\nwait-idle 10000\nsleep 500\n" + END, second_repaired),
     "status_other_file": (TWO, OPEN + SCAN + APPLY + "open other.pdf\nwait-idle 20000\nsleep 300\n" + END, status_is(False)),
 }
 

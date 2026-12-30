@@ -38,7 +38,7 @@ void mk_verify_plan_add_second(struct mk_verify_plan *p, unsigned types) { if (p
 mk_status mk_verify_plan_add_expect(struct mk_verify_plan *p, const char *text_utf8)
 {
     if (!p || !text_utf8 || !text_utf8[0]) return MK_E_ARG;
-    if (mk_vp_add_expect(p, text_utf8, "") != 0) return MK_E_INTERNAL;
+    if (mk_vp_add_expect(p, text_utf8, "") < 0) return MK_E_INTERNAL;                 /* 1.1: it answers with the place in the list: every string after the first was called a failure */
     mk_vp_count(p, "text", 1);
     return MK_OK;
 }
@@ -62,7 +62,7 @@ mk_verify_plan *mk_verify_plan_copy(const mk_verify_plan *p)
     mk_verify_plan *c = p ? (mk_verify_plan *)malloc(sizeof *c) : NULL;
     int i, bad = 0;
     if (!c) return NULL;
-    *c = *p;                                                           /* the plain values; every pointer is replaced below, also when memory runs out: the copy can be freed at any point */
+    *c = *p; memset(&c->xi, 0, sizeof c->xi);                          /* the plain values; every pointer is replaced below, also when memory runs out: the copy can be freed at any point */
     c->area = (mk_vp_area *)dupn(p->area, p->n_area, sizeof *p->area, &bad);
     c->expect = (char **)dupn(p->expect, p->n_expect, sizeof *p->expect, &bad);
     c->etype = (char **)dupn(p->etype, p->n_expect, sizeof *p->etype, &bad);
@@ -81,5 +81,17 @@ mk_verify_plan *mk_verify_plan_copy(const mk_verify_plan *p)
     for (i = 0; i < c->n_kept; i++) { c->kept[i].q = (mk_quad *)dupn(p->kept[i].q, p->kept[i].n, sizeof(mk_quad), &bad); c->kept[i].where = dups(p->kept[i].where, &bad); c->kept[i].text = dups(p->kept[i].text, &bad); }
     for (i = 0; i < c->n_shared; i++) { c->shared[i].blanked = (int *)dupn(p->shared[i].blanked, p->shared[i].nb, sizeof(int), &bad); c->shared[i].other = (int *)dupn(p->shared[i].other, p->shared[i].no, sizeof(int), &bad); }
     if (bad) { mk_verify_plan_free(c); return NULL; }
+    return c;
+}
+
+/* 1.1: only what must be gone from the file and what was left on purpose, without the places that were marked: for a redaction that is made once more after it was undone. */
+mk_verify_plan *mk_verify_plan_words(const mk_verify_plan *p)
+{
+    mk_verify_plan *c = mk_verify_plan_copy(p);
+    int i;
+    if (!c) return NULL;
+    for (i = 0; i < c->n_area; i++) free(c->area[i].q);
+    for (i = 0; i < c->n_shared; i++) { free(c->shared[i].blanked); free(c->shared[i].other); }
+    c->n_area = c->n_shared = c->n_seg = 0;
     return c;
 }

@@ -40,10 +40,12 @@ typedef struct {
     unsigned second;                                                    /* 1.0.1: the types of the search: V11 looks for them again in the saved file */
     int      numbering;                                                 /* the file's numbering that t[].object belongs to */
     int      contents;                                                  /* 1.1: mk_content_count of the pages that the quads belong to */
+    int      again;                                                     /* 1.1: a repair: when Ctrl+Z took the redaction back meanwhile, what it was to remove is still proved */
+    RMsg    *answer;                                                    /* 1.1: made beforehand: without it the window would wait for ever */
 } ApplyArg;
 
 typedef struct { unsigned doc; int id, page; mk_rect r; } SnapArg;
-typedef struct { unsigned doc; int pages[64], ocr[64], np, nex, nkq; char **ex; int *kpage; mk_quad *kq; } FixArg;
+typedef struct { unsigned doc; int np, *page, *ocr; } FixArg;             /* page: from 0; ocr: it has to be read by text recognition again first */
 typedef struct { unsigned doc; int page; char text[200]; } LeakArg;
 typedef struct { unsigned doc; int contents, n; RMark *m; } MarksArg;      /* 1.1: marks to be read or followed; contents: what the pages were when the window sent them */
 
@@ -63,10 +65,8 @@ static struct {
     int      confirm_counts[8];
     int      snaps, snap_overflow, test_hold_save, test_delay, stop_asked, test_stop_no;
     int      over_asked, test_over_yes;                  /* WP-4.8 (C152): how often the "overwrite the original" question was put (Save As, the organiser), and a script's answer to it */
-    char   **expect;                                      /* the strings of the first apply of an unsaved redaction, kept so that "mark all remaining" can look for them again */
-    int      nexpect, nkq, *kpage, nread;
+    int      nread;
     unsigned char *read;                                  /* by page: it was read by text recognition before that apply */
-    mk_quad *kq;                                          /* the quads of the hits left unchecked (the page of each in kpage) */
     int      fixes, fix_marks, layer_words;
     mk_quad *dq;                                          /* WP-2.7 (C31): the glyph boxes the rectangle being dragged would take, shown while it is dragged */
     int      dnq, drag_busy, drag_requests, drag_answers;
@@ -755,8 +755,7 @@ static void apply_free(ApplyArg *a)
 static int apply_job(mk_session *s, void *arg)
 {
     ApplyArg *a = (ApplyArg *)arg;
-    RMsg *m = (RMsg *)calloc(1, sizeof *m);
-    if (!m) { free(a); return 0; }
+    RMsg *m = a->answer;
     m->kind = RM_APPLY; m->doc = a->doc; m->prog = a->prog;
     if (!s || a->doc != dt_job_doc()) dt_no_doc(m->code, sizeof m->code, m->msg, sizeof m->msg);
     else {
@@ -765,7 +764,7 @@ static int apply_job(mk_session *s, void *arg)
         mk_json_out red, rep, all;
         mk_status st;
         const struct mk_verify_plan *before = red_save_plan();                /* the plan of an earlier apply that is still unsaved: a copy of it is extended, so that its strings are still proved */
-        struct mk_verify_plan *kp = mk_verify_plan_copy(before);              /* 1.1: a copy, because Ctrl+Z goes back to the state that the earlier plan speaks of; also for a cleaning, which left the earlier redaction unchecked */
+        struct mk_verify_plan *kp = before || !a->again ? mk_verify_plan_copy(before) : mk_verify_plan_words(red_fix_plan());      /* 1.1: a copy, because Ctrl+Z goes back to the state that the earlier plan speaks of; also for a cleaning, which left the earlier redaction unchecked */
         double t0 = app_ms();
         while (a->delay > 0 && !a->prog->abort) { Sleep(10); a->delay -= 10; }          /* a test makes an apply long enough to cancel */
         mk_json_init(&red); mk_json_init(&rep); mk_json_init(&all);
@@ -819,19 +818,13 @@ static void expect_of(const RHit *h, int rrn_mask, char *out, size_t cap)       
     snprintf(out, cap, "%s", v + (n - take));
 }
 
-static void keep_free(void)
-{
-    int i;
-    for (i = 0; i < rd.nexpect; i++) free(rd.expect[i]);
-    free(rd.expect); free(rd.kpage); free(rd.kq); free(rd.read);
-    rd.expect = NULL; rd.kpage = NULL; rd.kq = NULL; rd.read = NULL; rd.nexpect = rd.nkq = rd.nread = 0;
-}
+static void read_free(void) { free(rd.read); rd.read = NULL; rd.nread = 0; }
 
 static char *need_dup(const char *t, int *oom) { char *d = t ? rd_dup(t) : NULL; if (t && !d) *oom = 1; return d; }
 
-static int build_and_submit(void)                                   // 0: nothing is marked; -1: memory ran out and nothing was started (1.0.3: a mark was left out without a word)
+static int build_and_submit(int again)                              // again: "mark all remaining", the same redaction once more. Returns 0: nothing is marked; -1: memory ran out and nothing was started (1.0.3: a mark was left out without a word)
 {
-    int nh, i, nm = 0, nt = 0, nu = 0, n = 0, rrn_mask, rep, first = !rd.redacted_unsaved, oom = 0;
+    int nh, i, nm = 0, nt = 0, nu = 0, n = 0, rrn_mask, rep, oom = 0;
     const RHit *h = pii_hits(&nh);
     ApplyArg *a = (ApplyArg *)calloc(1, sizeof *a);
     pii_options(&rrn_mask, &rep);
@@ -848,13 +841,9 @@ static int build_and_submit(void)                                   // 0: nothin
     a->t = (mk_np_target *)calloc((size_t)(nt > 0 ? nt : 1), sizeof *a->t);
     a->kept = calloc((size_t)(nu > 0 ? nu : 1), sizeof *a->kept);
     if (!a->m || !a->expect || !a->t || !a->kept) { free(a->m); free(a->expect); free(a->t); free(a->kept); free(a); return 0; }
-    if (first) {                                                     // a new redaction: what the fix needs is this one's strings and kept places
-        keep_free();
-        rd.nread = canvas_pages();
-        rd.read = rd.nread > 0 ? (unsigned char *)calloc((size_t)rd.nread, 1) : NULL;
-        if (!rd.read) rd.nread = 0;
-        for (i = 0; i < rd.nread; i++) rd.read[i] = (unsigned char)pii_page_ocr(i);
-    }
+    if (!again && !rd.redacted_unsaved) read_free();                 // a new redaction: page_was_read speaks of this one
+    if (!rd.read && (rd.read = (unsigned char *)calloc((size_t)canvas_pages() + 1, 1)) != NULL) rd.nread = canvas_pages();
+    for (i = 0; i < rd.nread; i++) rd.read[i] |= (unsigned char)pii_page_ocr(i);
     for (i = 0; i < nh; i++) {
         if (rd.san_only && h[i].loc == MK_LOC_PAGE && h[i].page >= 0 && h[i].nq > 0) continue;
         if (!h[i].checked) {                                          // left on purpose: the verifier counts it and does not fail on it
@@ -866,13 +855,6 @@ static int build_and_submit(void)                                   // 0: nothin
                 if (a->nk > k) {
                     a->kept[k].where = rd_dup(pg >= 0 ? "page" : (h[i].where ? h[i].where : ""));
                     a->kept[k].norm = rd_dup(h[i].norm && h[i].norm[0] ? h[i].norm : (h[i].text ? h[i].text : ""));
-                    if (pg >= 0 && first) {
-                        mk_quad *nq = (mk_quad *)realloc(rd.kq, (size_t)(rd.nkq + h[i].nq) * sizeof(mk_quad));
-                        int *np = (int *)realloc(rd.kpage, (size_t)(rd.nkq + h[i].nq) * sizeof(int)), k2;
-                        if (nq) rd.kq = nq;
-                        if (np) rd.kpage = np;
-                        if (nq && np) { for (k2 = 0; k2 < h[i].nq; k2++) { rd.kq[rd.nkq] = h[i].q[k2]; rd.kpage[rd.nkq] = pg; rd.nkq++; } }
-                    }
                 }
             }
             continue;
@@ -888,11 +870,6 @@ static int build_and_submit(void)                                   // 0: nothin
             a->expect[n] = need_dup(ex, &oom);
             a->m[n].page = h[i].page; a->m[n].n_quads = cnt; a->m[n].quads = q; a->m[n].source_hit = h[i].id; a->m[n].vector_mode = MK_VEC_COVERED;
             a->m[n].expect_gone = a->expect[n];
-            if (first && ex[0]) {
-                int k, dup = 0;
-                for (k = 0; k < rd.nexpect; k++) if (!strcmp(rd.expect[k], ex)) dup = 1;
-                if (!dup) { char **ne = (char **)realloc(rd.expect, (size_t)(rd.nexpect + 1) * sizeof(char *)); if (ne) { rd.expect = ne; rd.expect[rd.nexpect++] = rd_dup(ex); } }
-            }
             n++;
         } else {
             mk_np_target *t = &a->t[a->nt++];
@@ -917,14 +894,15 @@ static int build_and_submit(void)                                   // 0: nothin
         }
         n++;
     }
-    a->n = n;
+    a->n = n; a->again = again;
     a->doc = frame_doc();
     a->profile = rd.profile;
     a->second = pii_searched(&a->numbering);
     a->contents = rd.contents;
     a->dpi = settings_num("RasterDpi");
     a->prog = (mk_progress *)calloc(1, sizeof *a->prog);
-    if (oom || !a->prog) { free(a->prog); apply_free(a); frame_notice(err_text("INTERNAL")); return -1; }
+    a->answer = (RMsg *)calloc(1, sizeof *a->answer);
+    if (oom || !a->prog || !a->answer) { free(a->prog); free(a->answer); apply_free(a); frame_notice(err_text("INTERNAL")); return -1; }
     a->delay = rd.test_delay;
     rd.prog = a->prog;
     rd.applying = 1;
@@ -1057,66 +1035,65 @@ static void on_apply(RMsg *m)
 
 /* ------------------------------------------------------------------ "mark all remaining": what the verifier named, found again and marked */
 
+typedef struct { RMsg *m; int cap, *found; } FixFill;                                 /* found: by page, how many places */
+
+static RMark *fix_mark(FixFill *f, int page0)
+{
+    RMsg *m = f->m;
+    if (m->nfm == f->cap) {
+        int nc = f->cap ? f->cap * 2 : 32;
+        RMark *nf = (RMark *)realloc(m->fm, (size_t)nc * sizeof *nf);
+        if (!nf) return NULL;
+        m->fm = nf; f->cap = nc;
+    }
+    memset(&m->fm[m->nfm], 0, sizeof m->fm[0]);
+    m->fm[m->nfm].page = page0;
+    return &m->fm[m->nfm++];
+}
+
+static int fix_place(void *user, int page0, const mk_quad *q, int n)
+{
+    FixFill *f = (FixFill *)user;
+    RMark *k = fix_mark(f, page0);
+    if (!k || !(k->q = (mk_quad *)malloc((size_t)n * sizeof *q))) return -1;
+    memcpy(k->q, q, (size_t)n * sizeof *q);
+    k->nq = n;
+    f->found[page0]++;
+    return 0;
+}
+
+/* 1.1: the plan that the check failed against is asked what of it is still on the page, by the check's own search: what it named is what is marked, and what the person left on purpose is left by the same
+ * rule. The window had kept strings and places of its own for this: only those of the first of two redactions, each string was looked for by itself, and a place counted as left by its middle alone. */
 static int fix_job(mk_session *s, void *arg)
 {
     FixArg *a = (FixArg *)arg;
     RMsg *m = (RMsg *)calloc(1, sizeof *m);
-    int pi, ei, k, cap = 0;
+    const struct mk_verify_plan *plan = red_fix_plan();
+    FixFill f = {m, 0, NULL};
+    int i, np = s ? mk_page_count(s) : 0;
     if (!m) goto done;
     m->kind = RM_FIX; m->doc = a->doc;
-    if (s && a->doc == dt_job_doc()) {
-        int scans[64], ns = 0;
-        for (pi = 0; pi < a->np; pi++) if (a->ocr[pi]) scans[ns++] = a->pages[pi] - 1;
+    if (s && plan && a->doc == dt_job_doc() && (f.found = (int *)calloc((size_t)np + 1, sizeof(int))) != NULL) {
+        int *scans = (int *)malloc((size_t)(a->np + 1) * sizeof(int)), ns = 0;
+        for (i = 0; scans && i < a->np; i++) if (a->ocr[i]) scans[ns++] = a->page[i];
         if (ns > 1) {                                                          // several pictures are read at a time; the loop below then finds them read
             mk_ocr_batch *b = mk_ocr_batch_new(s, scans, ns, NULL, NULL, NULL);
             int r;
             while (b && (r = mk_ocr_batch_step(s, b, NULL)) != MK_OCR_DONE) if (r == MK_OCR_WAIT) mk_ocr_batch_wait(b, 100);
             mk_ocr_batch_free(b);
         }
-        for (pi = 0; pi < a->np; pi++) {
-            int found = 0, page0 = a->pages[pi] - 1;
-            if (a->ocr[pi]) mk_ocr_page(s, page0, NULL, NULL);               // C54: after the redaction there is no text index of a picture: the module reads it again, and the find below reads what it says (a recognised page is searched through its OCR index)
-            for (ei = 0; ei < a->nex; ei++) {
-                mk_hit *hits = NULL;
-                int nh = 0;
-                if (mk_text_find_page(s, page0, a->ex[ei], MK_FIND_NO_ALT | MK_FIND_LOOSE, &hits, &nh) == MK_OK) {      // the verifier's rule: a telephone number is looked for by its digits and stands on the page with its hyphens
-                    for (k = 0; k < nh; k++) {
-                        int j, kept = 0;
-                        float cx, cy, x0, y0, x1, y1;
-                        if (hits[k].page != page0 || hits[k].n_quads < 1) continue;
-                        rd_quad_rect(&hits[k].quads[0], &x0, &y0, &x1, &y1);
-                        cx = (x0 + x1) / 2; cy = (y0 + y1) / 2;
-                        for (j = 0; j < a->nkq; j++) {
-                            float kx0, ky0, kx1, ky1;
-                            if (a->kpage[j] != page0) continue;
-                            rd_quad_rect(&a->kq[j], &kx0, &ky0, &kx1, &ky1);
-                            if (cx >= kx0 && cx <= kx1 && cy >= ky0 && cy <= ky1) { kept = 1; break; }       // the person left this one on purpose
-                        }
-                        if (kept) continue;
-                        if (m->nfm == cap) { RMark *nf = (RMark *)realloc(m->fm, (size_t)(cap = cap ? cap * 2 : 8) * sizeof *nf); if (!nf) break; m->fm = nf; }
-                        memset(&m->fm[m->nfm], 0, sizeof m->fm[0]);
-                        m->fm[m->nfm].page = page0;
-                        m->fm[m->nfm].nq = hits[k].n_quads;
-                        m->fm[m->nfm].q = (mk_quad *)malloc((size_t)hits[k].n_quads * sizeof(mk_quad));
-                        if (!m->fm[m->nfm].q) break;
-                        memcpy(m->fm[m->nfm].q, hits[k].quads, (size_t)hits[k].n_quads * sizeof(mk_quad));
-                        m->nfm++; found++;
-                    }
-                }
-                mk_text_hits_free(hits, nh);
-                free(hits);
-            }
-            if (!found) {                                                      // nothing to mark by text (a pattern, a picture, glyphs without a map): the whole page becomes a picture (5.4.6)
-                if (m->nfm == cap) { RMark *nf = (RMark *)realloc(m->fm, (size_t)(cap = cap ? cap * 2 : 8) * sizeof *nf); if (nf) m->fm = nf; }
-                if (m->nfm < cap) { memset(&m->fm[m->nfm], 0, sizeof m->fm[0]); m->fm[m->nfm].page = page0; m->fm[m->nfm].raster = 1; m->nfm++; }
-            }
+        free(scans);
+        for (i = 0; i < a->np; i++) if (a->ocr[i]) mk_ocr_page(s, a->page[i], NULL, NULL);      // C54: after the redaction there is no text index of a picture: the module reads it again, and the search reads what it says
+        m->ok = mk_verify_plan_remaining(s, plan, a->page, a->np, fix_place, &f) == MK_OK;
+        for (i = 0; m->ok && i < a->np; i++) if (a->page[i] < np && !f.found[a->page[i]]) {      // nothing to mark by text (a pattern, a picture, glyphs without a map): the whole page becomes a picture (5.4.6)
+            RMark *k = fix_mark(&f, a->page[i]);
+            if (k) k->raster = 1; else m->ok = 0;
         }
-        m->ok = 1;
     }
-    if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { for (k = 0; k < m->nfm; k++) free(m->fm[k].q); free(m->fm); free(m); }
+    if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { for (i = 0; i < m->nfm; i++) free(m->fm[i].q); free(m->fm); free(m); }
 done:
-    for (k = 0; k < a->nex; k++) free(a->ex[k]);
-    free(a->ex); free(a->kpage); free(a->kq); free(a);
+    free(f.found);
+    free(a->page); free(a->ocr); free(a);
     return 0;
 }
 
@@ -1124,16 +1101,10 @@ void red_fix_pages(const int *pages1, const int *ocr, int n)
 {
     FixArg *a = (FixArg *)calloc(1, sizeof *a);
     int i;
-    if (!a) return;
+    if (a) { a->page = (int *)malloc((size_t)(n + 1) * sizeof(int)); a->ocr = (int *)calloc((size_t)n + 1, sizeof(int)); }
+    if (!a || !a->page || !a->ocr) { if (a) { free(a->page); free(a->ocr); free(a); } frame_notice(err_text("INTERNAL")); return; }
     a->doc = frame_doc();
-    for (i = 0; i < n && i < 64; i++) { a->ocr[a->np] = ocr ? ocr[i] : 0; a->pages[a->np++] = pages1[i]; }
-    a->ex = (char **)calloc((size_t)(rd.nexpect > 0 ? rd.nexpect : 1), sizeof(char *));
-    for (i = 0; a->ex && i < rd.nexpect; i++) a->ex[a->nex++] = rd_dup(rd.expect[i]);
-    if (rd.nkq > 0) {
-        a->kq = (mk_quad *)malloc((size_t)rd.nkq * sizeof(mk_quad));
-        a->kpage = (int *)malloc((size_t)rd.nkq * sizeof(int));
-        if (a->kq && a->kpage) { memcpy(a->kq, rd.kq, (size_t)rd.nkq * sizeof(mk_quad)); memcpy(a->kpage, rd.kpage, (size_t)rd.nkq * sizeof(int)); a->nkq = rd.nkq; }
-    }
+    for (i = 0; i < n; i++) if (pages1[i] > 0) { a->ocr[a->np] = ocr ? ocr[i] : 0; a->page[a->np++] = pages1[i] - 1; }
     rd.fixes++;
     dt_job(fix_job, a);
 }
@@ -1171,7 +1142,7 @@ void red_on_msg(RMsg *m)
     case RM_FIX: on_fix(m); break;
     case RM_MARKS: on_marks(m); break;
     case RM_SAVE:
-        if (m->ok) { rd.redacted_unsaved = 0; keep_free(); }
+        if (m->ok) { rd.redacted_unsaved = 0; read_free(); }
         vd_on_save(m);
         break;
     case RM_BACKUPS: vd_on_backups(m); break;
@@ -1190,7 +1161,7 @@ void red_confirm_done(const wchar_t *target, int profile, int report, int overwr
     if (rd.confirm_rev != pii_rev() + rd.marks_rev || catching_up()) { want_apply(rd.san_only); red_settled(); return; }       /* 1.1: the document changed while the question was open: it is asked again */
     rd.overwrite = overwrite; rd.report = report; rd.profile = profile;
     { char *in = app_w_to_utf8(frame_path()); red_report_request(report, in); free(in); }
-    if (!build_and_submit()) frame_notice(rs(R_V_NOMARKS));
+    if (!build_and_submit(0)) frame_notice(rs(R_V_NOMARKS));
 }
 
 static void free_name(wchar_t *out, size_t n)
@@ -1302,7 +1273,7 @@ static void confirm_open(int sanitise_only)
     vd_confirm(body, warn, name, !strcmp(pv, "full") ? PF_FULL : PF_SHARE, settings_num("WriteRedactionReport"), sanitise_only);
 }
 
-void red_reapply(void) { if (!build_and_submit()) frame_notice(rs(R_V_NOMARKS)); }
+void red_reapply(void) { if (!build_and_submit(1)) frame_notice(rs(R_V_NOMARKS)); }
 
 /* The name a redaction is saved under when nobody chose one: "<name>_가림.pdf" (or _redacted), numbered when taken, beside the document (WP-4.8: Ctrl+S, Save As and the organiser share it). */
 void red_new_name_path(wchar_t *full, size_t n)
@@ -1393,7 +1364,7 @@ void red_doc_loading(void)
     rd.tool = rd.drag = 0;
     free(rd.dq); rd.dq = NULL; rd.dnq = 0; rd.drag_busy = 0;
     rd.redacted_unsaved = 0;
-    keep_free();
+    read_free();
     pii_doc_loading();
     vd_doc_loading();                                     // the confirmation goes; the result dialog of a save stays (the save reopens the file)
 }
@@ -1429,8 +1400,6 @@ void red_dump(mk_json_out *j)
     mk_json_kint(j, "drag_snapped", rd.dnq);
     mk_json_kint(j, "drag_requests", rd.drag_requests);
     mk_json_kint(j, "drag_answers", rd.drag_answers);
-    mk_json_kint(j, "kept_quads", rd.nkq);
-    mk_json_kint(j, "expect_strings", rd.nexpect);
     mk_json_kint(j, "selected_mark", rd.sel);
     { char *u = app_w_to_utf8(rd.target); mk_json_kstr(j, "target", u ? u : ""); free(u); }
     mk_json_kbool(j, "overwrite", rd.overwrite);

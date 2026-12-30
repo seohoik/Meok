@@ -4,6 +4,7 @@
 #define MK_VERIFY_H
 
 #include "mk_internal.h"
+#include "mk_strix.h"
 
 /* What the saved file must satisfy. Built by mk_redact_apply_ex (marks, sanitise targets, shared images) and by the CLI (kept by choice, counts),
  * or loaded from a plan or scan document (mk_cmd_verify.c). Every string and array is owned by the plan. Pages are 0-based. */
@@ -14,7 +15,7 @@ typedef struct { int page; float x0, y0, x1, y1; } mk_vp_seg;                  /
 
 struct mk_verify_plan {
     mk_vp_area   *area;   int n_area, cap_area;
-    char        **expect; char **etype; unsigned char *eglobal; int n_expect, cap_expect;  /* distinct normalised strings that must be gone from the whole file; etype: "rrn", "name" ... or ""; eglobal: 1 when confirmed globally (--text, --expect-gone, typed_names) */
+    char        **expect; char **etype; unsigned char *eglobal; int n_expect, cap_expect; mk_strix xi;  /* distinct normalised strings that must be gone from the whole file; etype: "rrn", "name" ... or ""; eglobal: 1 when confirmed globally (--text, --expect-gone, typed_names) */
     mk_vp_kept   *kept;   int n_kept, cap_kept;
     mk_vp_shared *shared; int n_shared, cap_shared;
     mk_vp_seg    *seg;    int n_seg, cap_seg;                                    /* V1: each lies wholly inside the marks of its page, or part of its ink would stay visible */

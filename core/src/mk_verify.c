@@ -67,7 +67,7 @@ void mk_verify_plan_free(mk_verify_plan *p)
     for (i = 0; i < p->n_expect; i++) { free(p->expect[i]); free(p->etype[i]); }
     for (i = 0; i < p->n_kept; i++) { free(p->kept[i].q); free(p->kept[i].where); free(p->kept[i].text); }
     for (i = 0; i < p->n_shared; i++) { free(p->shared[i].blanked); free(p->shared[i].other); }
-    free(p->area); free(p->expect); free(p->etype); free(p->eglobal); free(p->kept); free(p->shared); free(p->seg); free(p->no_text);
+    free(p->area); free(p->expect); free(p->etype); free(p->eglobal); free(p->kept); free(p->shared); free(p->seg); free(p->no_text); mk_strix_free(&p->xi);
     free(p);
 }
 
@@ -86,7 +86,7 @@ int mk_vp_add_expect(mk_verify_plan *p, const char *text, const char *type)
 {
     int i;
     if (!text || !text[0]) return -1;
-    for (i = 0; i < p->n_expect; i++) if (strcmp(p->expect[i], text) == 0) return i;
+    if ((i = mk_strix_find(&p->xi, p->expect, p->n_expect, text)) >= 0) return i;
     if (grow((void **)&p->expect, &p->cap_expect, p->n_expect, sizeof *p->expect) != 0) return -1;
     if (p->n_expect >= p->cap_expect || !(p->etype = (char **)realloc(p->etype, (size_t)p->cap_expect * sizeof *p->etype)) ||
         !(p->eglobal = (unsigned char *)realloc(p->eglobal, (size_t)p->cap_expect * sizeof *p->eglobal))) return -1;
@@ -271,6 +271,16 @@ void mk_verify_plan_options(mk_verify_plan *p, int expect_pages, int cleanup)
 
 typedef struct { uint32_t *c; unsigned char *loose; int n, half; } vpat;
 
+/* The patterns are filed by their first characters, up to four (1.1: by the first one: thirty thousand numbers hang on ten digits, and each digit of the file was held against three thousand of them). */
+enum { PAT_HEADS = 16384, PAT_LEAD = 4 };
+static int pat_key(const uint32_t *c, int n)
+{
+    uint32_t h = 2166136261u + (uint32_t)n;
+    int i;
+    for (i = 0; i < n; i++) h = (h ^ c[i]) * 16777619u;
+    return (int)((h ^ h >> 16) & (PAT_HEADS - 1));
+}
+
 /* 1.1: the back half of a resident registration number (the digit of the century and the six that a mark removes) is what the marks of such a number leave to look for. It has to stand by itself or at
  * the end of the whole number. Only the six digits were looked for before, and in a list of some hundred people they were also the birth date in front of somebody else's black bar, or a figure:
  * the check then failed and nothing was saved. A string that the person typed is looked for as it is. */
@@ -352,7 +362,7 @@ struct vctx {
     char note[NV][200];
     double ms[NV];
     vpat *pat; int npat;
-    int head[4096], *next;                 /* patterns by their first character */
+    int head[PAT_HEADS], *next;            /* patterns by their first characters (pat_key) */
     int pages_checked, kept_n;
     void *cache;                           /* the role map of mk_verify_np.c */
     unsigned char *kept_counted;           /* per kept entry of the plan: counted in kept_n */
@@ -444,16 +454,27 @@ static int digit_near(const uint32_t *s, int n, int j, int dir)
     return 0;
 }
 
-/* The matches of every pattern in the lower-cased stream s[0..n); at most max. */
+/* The characters at i that the first ones of a pattern are held against, without what vpat_at steps over between two of them. */
+static int lead_at(const uint32_t *s, int n, int i, uint32_t *c)
+{
+    int k = 0;
+    for (; i < n && k < PAT_LEAD; i++) if (k == 0 || !(s[i] == ' ' || s[i] == '-' || s[i] == '.' || MK_IS_TOKEN(s[i]))) c[k++] = s[i];
+    return k;
+}
+
+/* The matches of every pattern in the lower-cased stream s[0..n); at most max. Where several begin at one place the last one of the list is taken. */
 static int find_all(const vctx *v, const uint32_t *s, int n, vhit *out, int max)
 {
     int i, k, c = 0;
     for (i = 0; i < n && c < max; i++) {
-        uint32_t ch = s[i];
-        if (MK_IS_TOKEN(ch) || ch == ' ') continue;
-        for (k = v->head[ch & 4095]; k >= 0 && c < max; k = v->next[k]) {
-            int e, dash;
-            if (v->pat[k].c[0] == ch && vpat_at(s, n, i, &v->pat[k], &e, &dash)) {
+        uint32_t lead[PAT_LEAD];
+        int l, nl, best = -1, be = 0;
+        if (MK_IS_TOKEN(s[i]) || s[i] == ' ') continue;
+        nl = lead_at(s, n, i, lead);
+        for (l = 1; l <= nl; l++) {
+            for (k = v->head[pat_key(lead, l)]; k > best; k = v->next[k]) {                          /* the later ones come first */
+                int e, dash;
+                if (!vpat_at(s, n, i, &v->pat[k], &e, &dash)) continue;
                 /* A number matched only by skipping a dash must stand alone: "234567" is not found in "010-1234-5678". */
                 if (dash && (digit_near(s, n, i - 1, -1) || digit_near(s, n, e, 1))) continue;
                 if (v->pat[k].half) {
@@ -461,11 +482,13 @@ static int find_all(const vctx *v, const uint32_t *s, int n, vhit *out, int max)
                     while (left < 6 && i - left > 0 && is_digit(s[i - left - 1])) left++;
                     if (dash || (left > 0 && left < 6) || (e < n && is_digit(s[e]))) continue;
                 }
-                out[c].target = k; out[c].b = i; out[c].e = e; c++;
-                i = e - 1;                                   /* matches of the same pass do not overlap */
+                best = k; be = e;
                 break;
             }
         }
+        if (best < 0) continue;
+        out[c].target = best; out[c].b = i; out[c].e = be; c++;
+        i = be - 1;                                          /* matches of the same pass do not overlap */
     }
     return c;
 }
@@ -522,10 +545,12 @@ static int text_covers(const char *t, const char *kept_text)
 
 int vk_kept_text_matches(const vctx *v, int target, const char *kept_text) { return text_covers(v->pl->expect[target], kept_text); }
 
-static int typed_text(const mk_verify_plan *pl, const char *s)
+static int typed_text(const mk_verify_plan *pl, char *const *expect, int k)              /* expect: mostly the plan's own list, and then the answer is at the same place */
 {
     int i;
-    for (i = 0; pl && pl->eglobal && i < pl->n_expect; i++) if (pl->eglobal[i] && !strcmp(pl->expect[i], s)) return 1;
+    if (!pl || !pl->eglobal) return 0;
+    if (expect == pl->expect) return pl->eglobal[k] != 0;
+    for (i = 0; i < pl->n_expect; i++) if (pl->eglobal[i] && !strcmp(pl->expect[i], expect[k])) return 1;
     return 0;
 }
 
@@ -689,6 +714,27 @@ static void v1_ink(vctx *v, int page)
     }
 }
 
+/* The number of the kept entry (from 1) that the person left on purpose and this occurrence is; 0: none, it had to go. */
+static int left_on_purpose(const vctx *v, int page, const mk_textpage *t, const vhit *h)
+{
+    int k, nin = 0, ncount = 0, entry = 0;
+    if (vk_target_is_global(v, h->target)) return 0;
+    for (k = h->b; k < h->e; k++) {
+        int src = t->norm_src[k], len = t->norm_len ? t->norm_len[k] : 1, q;
+        if (src < 0) continue;
+        for (q = 0; q < (len > 0 ? len : 1) && src + q < t->n; q++) {
+            float x, y;
+            const mk_char *c = &t->ch[src + q];
+            int ke;
+            if (is_space_cp(c->cp)) continue;
+            char_centre(c, &x, &y);
+            ncount++;
+            if ((ke = centre_in_kept(v, page, x, y)) != 0) { nin++; if (!entry) entry = ke; }
+        }
+    }
+    return ncount > 0 && nin * 2 >= ncount ? entry : 0;
+}
+
 static void v2_page(vctx *v, int page, const mk_textpage *t, int alt)
 {
     vhit *hits;
@@ -697,26 +743,11 @@ static void v2_page(vctx *v, int page, const mk_textpage *t, int alt)
     hits = find_every(v, t->norm_lc, t->n_norm, &n);
     if (n < 0) vk_cannot(v, V2, "out of memory while searching a page");
     for (i = 0; i < n; i++) {
-        int b = hits[i].b, e = hits[i].e, k, nin = 0, ncount = 0, entry = 0;
-        for (k = b; k < e; k++) {
-            int src = t->norm_src[k], len = t->norm_len ? t->norm_len[k] : 1, q;
-            if (src < 0) continue;
-            for (q = 0; q < (len > 0 ? len : 1) && src + q < t->n; q++) {
-                float x, y;
-                const mk_char *c = &t->ch[src + q];
-                if (is_space_cp(c->cp)) continue;
-                char_centre(c, &x, &y);
-                ncount++;
-                { int ke = centre_in_kept(v, page, x, y); if (ke) { nin++; if (!entry) entry = ke; } }
-            }
-        }
-        {
-            int kept = !vk_target_is_global(v, hits[i].target) && ncount > 0 && nin * 2 >= ncount ? entry : 0;
-            char where[112], ko[80];
-            snprintf(where, sizeof where, "page %d text%s", page + 1, alt ? " (ActualText ignored)" : "");
-            snprintf(ko, sizeof ko, "%d쪽 본문%s", page + 1, alt ? "(ActualText 무시)" : "");
-            vk_found(v, V2, page, 0, hits[i].target, kept, where, ko, NULL);
-        }
+        int kept = left_on_purpose(v, page, t, &hits[i]);
+        char where[112], ko[80];
+        snprintf(where, sizeof where, "page %d text%s", page + 1, alt ? " (ActualText ignored)" : "");
+        snprintf(ko, sizeof ko, "%d쪽 본문%s", page + 1, alt ? "(ActualText 무시)" : "");
+        vk_found(v, V2, page, 0, hits[i].target, kept, where, ko, NULL);
     }
     free(hits);
 }
@@ -752,26 +783,11 @@ static void v10_page(vctx *v, int page, const mk_textpage *t)
     hits = find_every(v, t->norm_lc, t->n_norm, &n);
     if (n < 0) vk_cannot(v, V10, "out of memory while searching a page");
     for (i = 0; i < n; i++) {
-        int b = hits[i].b, e = hits[i].e, k, nin = 0, ncount = 0, entry = 0;
-        for (k = b; k < e; k++) {
-            int src = t->norm_src[k], len = t->norm_len ? t->norm_len[k] : 1, q;
-            if (src < 0) continue;
-            for (q = 0; q < (len > 0 ? len : 1) && src + q < t->n; q++) {
-                float x, y;
-                const mk_char *c = &t->ch[src + q];
-                if (is_space_cp(c->cp)) continue;
-                char_centre(c, &x, &y);
-                ncount++;
-                { int ke = centre_in_kept(v, page, x, y); if (ke) { nin++; if (!entry) entry = ke; } }
-            }
-        }
-        {
-            int kept = !vk_target_is_global(v, hits[i].target) && ncount > 0 && nin * 2 >= ncount ? entry : 0;
-            char where[112], ko[80];
-            snprintf(where, sizeof where, "page %d, read from the picture by OCR", page + 1);
-            snprintf(ko, sizeof ko, "%d쪽 그림(글자 인식)", page + 1);
-            vk_found(v, V10, page, 0, hits[i].target, kept, where, ko, NULL);
-        }
+        int kept = left_on_purpose(v, page, t, &hits[i]);
+        char where[112], ko[80];
+        snprintf(where, sizeof where, "page %d, read from the picture by OCR", page + 1);
+        snprintf(ko, sizeof ko, "%d쪽 그림(글자 인식)", page + 1);
+        vk_found(v, V10, page, 0, hits[i].target, kept, where, ko, NULL);
     }
     free(hits);
 }
@@ -987,7 +1003,7 @@ static void free_ctx(vctx *v)
     vk_loose_free(v->loose);
 }
 
-/* The patterns of n strings, searchable by their first character (find_all). 0, or -1 when out of memory. */
+/* The patterns of n strings, searchable by their first characters (find_all). 0, or -1 when out of memory. */
 static int pats_init(vctx *v, char *const *expect, const mk_verify_plan *pl, int n)              /* pl, which may be NULL, says which strings the person typed */
 {
     int i;
@@ -995,12 +1011,17 @@ static int pats_init(vctx *v, char *const *expect, const mk_verify_plan *pl, int
     v->next = (int *)malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
     if (!v->pat || !v->next) return -1;
     v->npat = n;
-    for (i = 0; i < 4096; i++) v->head[i] = -1;
+    for (i = 0; i < PAT_HEADS; i++) v->head[i] = -1;
     for (i = 0; i < n; i++) {
         if (vpat_make(&v->pat[i], expect[i]) != 0) return -1;
-        v->pat[i].half = is_half(expect[i]) && !typed_text(pl, expect[i]);
+        v->pat[i].half = is_half(expect[i]) && !typed_text(pl, expect, i);
         v->next[i] = -1;
-        if (v->pat[i].n > 0) { int h = (int)(v->pat[i].c[0] & 4095); v->next[i] = v->head[h]; v->head[h] = i; }
+        if (v->pat[i].n > 0) {
+            int l = 1, h;
+            while (l < v->pat[i].n && l < PAT_LEAD && !MK_IS_TOKEN(v->pat[i].c[l])) l++;       /* (lead_at steps over a line break that belongs to the pattern) */
+            h = pat_key(v->pat[i].c, l);
+            v->next[i] = v->head[h]; v->head[h] = i;
+        }
     }
     return 0;
 }
@@ -1155,6 +1176,75 @@ mk_status mk_verify_image(const unsigned char *img, size_t n, const char *passwo
     if (s) mk_close(s);
     free_ctx(&v);
     return MK_OK;
+}
+
+/* ================================================================ public: what of a plan is still there (1.1) */
+
+typedef struct { mk_quad *q; int n, cap; } vplaces;                          /* what one page has given so far */
+
+static int remaining_in(vctx *v, int page, const mk_textpage *t, vplaces *had, int again, mk_remaining_fn fn, void *user)
+{
+    vhit *hits;
+    int n, i, k, j, rc = 0;
+    hits = find_every(v, t->norm_lc, t->n_norm, &n);
+    if (n < 0) return -1;
+    for (i = 0; i < n && !rc; i++) {
+        mk_quad *q = NULL;
+        int nq, seen = again;
+        if (left_on_purpose(v, page, t, &hits[i])) continue;
+        if ((nq = mk_text_quads(t, hits[i].b, hits[i].e, &q)) < 0) { rc = -1; break; }
+        for (k = 0; k < nq && seen; k++) {                                   /* another reading of the same page finds the same places */
+            float x = (q[k].ulx + q[k].urx + q[k].llx + q[k].lrx) / 4, y = (q[k].uly + q[k].ury + q[k].lly + q[k].lry) / 4;
+            for (j = 0; j < had->n && !in_quad(&had->q[j], x, y, 0.0f); j++) { }
+            seen = j < had->n;
+        }
+        if (nq > 0 && !seen) {
+            if (had->n + nq > had->cap) {
+                int nc = had->cap ? had->cap * 2 : 64;
+                mk_quad *nv;
+                while (nc < had->n + nq) nc *= 2;
+                if (!(nv = (mk_quad *)realloc(had->q, (size_t)nc * sizeof *nv))) { free(q); rc = -1; break; }
+                had->q = nv; had->cap = nc;
+            }
+            memcpy(had->q + had->n, q, (size_t)nq * sizeof *q); had->n += nq;
+            rc = fn(user, page, q, nq);
+        }
+        free(q);
+    }
+    free(hits);
+    return rc;
+}
+
+mk_status mk_verify_plan_remaining(mk_session *s, const mk_verify_plan *p, const int *pages0, int n, mk_remaining_fn fn, void *user)
+{
+    vctx v;
+    mk_vopts none;
+    int i, k, rc = 0;
+    if (!s || !p || !fn || (n > 0 && !pages0)) return MK_E_ARG;
+    if (p->n_expect == 0) return MK_OK;
+    memset(&v, 0, sizeof v);
+    memset(&none, 0, sizeof none);
+    v.pl = p; v.vo = &none;
+    if (pats_init(&v, p->expect, p, p->n_expect) != 0) { free_ctx(&v); return MK_E_INTERNAL; }
+    v.pg = vpage_new(p);
+    for (i = 0; i < n && !rc; i++) {
+        mk_textpage *t = NULL;
+        vplaces had = { NULL, 0, 0 };
+        if (mk_text_page(s, pages0[i], 0, &t) != MK_OK) continue;            /* nothing can be named on it; the caller has to take the page whole */
+        rc = remaining_in(&v, pages0[i], t, &had, 0, fn, user);
+        if (!rc && t->alt) rc = remaining_in(&v, pages0[i], t->alt, &had, 1, fn, user);
+        for (k = 0; k < MK_OCR_READS && !rc; k++) {                          /* what was read from its pictures, when it was read */
+            int bad = 0;
+            mk_textpage *oc = mk_ocr_cached_text(s, pages0[i], k, t, &bad);
+            if (oc) rc = remaining_in(&v, pages0[i], oc, &had, 1, fn, user);
+            else if (bad) rc = -1;
+            mk_text_free(oc);
+        }
+        mk_text_free(t);
+        free(had.q);
+    }
+    free_ctx(&v);
+    return rc < 0 ? MK_E_INTERNAL : MK_OK;
 }
 
 /* ================================================================ public: mk_verify_file (design 4.5) */

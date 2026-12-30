@@ -155,6 +155,64 @@ static void t_kept(mk_test *t)
     mk_verify_plan_free(p); mk_verify_plan_free(p2);
 }
 
+/* 1.1: a plan with thousands of strings: the same string is the same target, every one is found where it stands, and the later of two that begin at one place is the one that is named. */
+static void t_many(mk_test *t)
+{
+    mk_verify_plan *p = mk_verify_plan_new(), *c;
+    mk_pfind *f;
+    const char *far = "5000 - - - - - - - - - - 123 and 5001042 and 50010421 and 7007007";
+    int i, n, b[8], e[8], tg[8];
+    char s[24];
+    for (i = 0; i < 5000; i++) { snprintf(s, sizeof s, "%07d", 5000000 + i); MK_CHECK_INT(t, mk_vp_add_expect(p, s, ""), i); }
+    for (i = 0; i < 5000; i += 7) { snprintf(s, sizeof s, "%07d", 5000000 + i); MK_CHECK_INT(t, mk_vp_add_expect(p, s, ""), i); }
+    MK_CHECK_INT(t, mk_vp_add_expect(p, "50010421", ""), 5000);
+    MK_CHECK_INT(t, p->n_expect, 5001);
+    MK_CHECK_INT(t, mk_verify_plan_add_expect(p, "7007007"), MK_OK);               /* any string after the first was called a failure */
+    c = mk_verify_plan_copy(p);
+    MK_CHECK_INT(t, mk_vp_add_expect(c, "5000123", ""), 123);                      /* a copy finds its strings too, and has a list of its own */
+    MK_CHECK_INT(t, mk_vp_add_expect(c, "nothing like this", ""), 5002);
+    MK_CHECK_INT(t, p->n_expect, 5002);
+    f = mk_pfind_new((const char *const *)p->expect, p->n_expect, NULL);
+    n = mk_pfind_spans(f, far, b, e, tg, 8);
+    MK_CHECK_INT(t, n, 3);                                                         /* "5001042" of the longer number is a part of it, and a half of a number has to stand by itself */
+    MK_CHECK_INT(t, tg[0], 1042); MK_CHECK_INT(t, tg[1], 5000); MK_CHECK_INT(t, tg[2], 5001);
+    mk_pfind_free(f);
+    mk_verify_plan_free(c); mk_verify_plan_free(p);
+}
+
+typedef struct { int n, nq; float x0, x1; } left_t;
+static int note_left(void *user, int page0, const mk_quad *q, int n) { left_t *l = (left_t *)user; (void)page0; l->n++; l->nq += n; l->x0 = q[0].ulx; l->x1 = q[n - 1].urx; return 0; }
+
+/* 1.1: what "mark all remaining" marks: what the check would name, and not what was left on purpose. */
+static void t_remaining(mk_test *t)
+{
+    const char *body = "BT /F1 12 Tf 20 150 Td (Tel 010-1234-5678 end) Tj 0 -40 Td (Tel 010-1234-5678 end) Tj 0 -40 Td (Hong) Tj 0 -14 Td (Gildong here) Tj ET";
+    char pdf[8192];
+    size_t len = build_doc(pdf, sizeof pdf, body, 0);
+    mk_session *s = NULL;
+    mk_verify_plan *p = mk_verify_plan_new(), *w;
+    mk_quad first = { 15, 38, 150, 38, 15, 56, 150, 56 };
+    left_t l;
+    int page = 0;
+    MK_CHECK_INT(t, mk_open_memory((const unsigned char *)pdf, len, NULL, NULL, &s), MK_OK);
+    mk_vp_add_expect(p, "01012345678", "phone");
+    memset(&l, 0, sizeof l);
+    MK_CHECK_INT(t, mk_verify_plan_remaining(s, p, &page, 1, note_left, &l), MK_OK);
+    MK_CHECK_INT(t, l.n, 2);
+    MK_CHECK(t, l.x0 > 40 && l.x0 < 48 && l.x1 > 110 && l.x1 < 130);               /* the number, not the words beside it */
+    mk_vp_add_kept(p, 0, &first, 1, "page", "01012345678");
+    mk_vp_add_expect(p, "hong gildong", "name");
+    mk_vp_add_area(p, 0, &first, 1, 0);
+    memset(&l, 0, sizeof l);
+    MK_CHECK_INT(t, mk_verify_plan_remaining(s, p, &page, 1, note_left, &l), MK_OK);
+    MK_CHECK_INT(t, l.n, 2);                                                       /* the second number and the name */
+    MK_CHECK_INT(t, l.nq, 3);                                                      /* the name stands on two lines */
+    w = mk_verify_plan_words(p);
+    MK_CHECK(t, w && w->n_area == 0 && w->n_expect == 2 && w->n_kept == 1 && p->n_area == 1);
+    mk_verify_plan_free(w); mk_verify_plan_free(p);
+    mk_close(s);
+}
+
 static void t_areas(mk_test *t)
 {
     mk_verify_plan *p = mk_verify_plan_new(), *p2 = mk_verify_plan_new(), *p3 = mk_verify_plan_new();
@@ -289,6 +347,8 @@ const mk_test_case mk_tests_verify[] = {
     { "verify.search", t_search },
     { "verify.half", t_half },
     { "verify.kept", t_kept },
+    { "verify.many", t_many },
+    { "verify.remaining", t_remaining },
     { "verify.areas", t_areas },
     { "verify.revisions_raw", t_revisions_and_raw },
     { "verify.refuse", t_refuse },

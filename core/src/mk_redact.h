@@ -3,6 +3,7 @@
 #define MK_REDACT_H
 
 #include "mk_priv.h"
+#include "mk_strix.h"
 
 /* ------------------------------------------------------------------ the content walker (mk_redact_scan.c)
  * One MuPDF content processor that follows q, Q, cm and Do (Form XObjects, with their /Matrix) and records what the redaction needs to
@@ -105,7 +106,7 @@ typedef struct { int strings, destinations, links, fonts; } mk_sweep_stats;
 typedef struct { const char *const *strings; int n; const struct mk_verify_plan *plan; } mk_sweep_in;
 void mk_sweep_run(fz_context *ctx, pdf_document *doc, const mk_sweep_in *in, mk_sweep_stats *out);
 void mk_sweep_stats_json(mk_json_out *j, const mk_sweep_stats *st);                      /* writes the key "sweep" and its object */
-typedef struct { char **s; int n, cap; } mk_sweep_list;                                  /* a list of distinct strings it owns (shorter than 3 bytes are not kept) */
+typedef struct { char **s; int n, cap; mk_strix xi; } mk_sweep_list;                                  /* a list of distinct strings it owns (shorter than 3 bytes are not kept) */
 int  mk_sweep_list_add_opts(mk_sweep_list *l, const struct mk_sanitize_opts *o);          /* the targets' strings and o->confirm */
 int  mk_sweep_list_add(mk_sweep_list *l, const char *s);                                 /* 0, or -1 when out of memory */
 void mk_sweep_list_free(mk_sweep_list *l);
