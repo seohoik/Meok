@@ -207,7 +207,7 @@ static int parse_core(const mk_pii_stream *st, int i, const mk_pii_cfg *cfg, pca
         note_sep(pc, kind);
         q = p + n;
         m = run(st, q);
-        if (m < k_pre[ix].mmin || m > k_pre[ix].mmax) return 0;
+        if (m < k_pre[ix].mmin || m > k_pre[ix].mmax || (kind == K_CE && AT(q) == '0')) return 0;        /* a cell with "049-6501" is a code: no exchange begins with 0 */
         q += m;
         if ((n = cell_at(st, q, &k2)) == 0) return 0;
         if ((k2 >= K_SL && k2 != kind) || (kind == K_DT && k2 != kind) || (kind == K_CE && k2 != kind && k2 != K_HY)) return 0;
@@ -358,6 +358,7 @@ int mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml 
             pc.begin = i;
             if (!(cfg->phone_rep && parse_rep15(st, i, &pc)) && !parse_spaced(st, i, cfg, last, 0, &pc) && !parse_broken(st, i, cfg, &pc)) continue;
         }
+        if (pc.odd && pc.bare) continue;                                         /* "02/1234" and a figure at the start of the next line */
         if (pc.table && !(st->cp[pc.nat + 1] == '1' && st->cp[pc.nat + 2] == '0')) {      /* cells: "02 | 123 | 4567" is also the second month and two figures; the cell before has to say what it is */
             const char *own[4];
             if (!(mk_pii_owner(st, i, k_labels, own) & (L_CTX | L_FAX))) continue;

@@ -1256,7 +1256,7 @@ static void t_pdf_broken(mk_test *t)
         MK_CHECK_INT(t, cnt, 5);
         for (i = 0; i < cnt && i < 5; i++) {
             MK_CHECK_STR(t, h[i].normalized, want[i]);
-            MK_CHECK_INT(t, h[i].checked, 1);
+            MK_CHECK_INT(t, h[i].checked, i != 2);                                  /* broken inside its second half, with no label: listed, not ticked */
         }
         if (cnt == 5) {
             MK_CHECK_STR(t, h[0].text, "900101-\n1234568");

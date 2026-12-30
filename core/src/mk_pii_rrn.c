@@ -76,7 +76,7 @@ int mk_rrn_implausible(int century, int yy, int mm, int dd, int ty, int tm, int 
 
 enum { SEP_NONE, SEP_HYPHEN, SEP_SPACE, SEP_LB, SEP_ODD, SEP_CELL };
 typedef struct { int dp[13]; int begin, end, sep, masked, chain_before, chain_after, loose;               /* 1.0.2: loose: letter-spaced and no hyphen (parse_spaced) */
-                 int dated, b2, e2; } rcand;                                                              /* 1.1: from parse_dated; the second piece of parse_broken, end is then where the first one ends */
+                 int dated, b2, e2, inside; } rcand;                                                      /* 1.1: from parse_dated; the second piece of parse_broken, end is then where the first one ends; broken inside a group */
 
 static int is_mask(uint32_t c) { return c == '*' || c == 'x' || c == 'X' || c == 0x25CF || c == 0x25CB || c == '#' || c == 0x25A0 || c == 0x25EF || c == 0x25A1 || c == 0x2022 || c == 0xD7; }
 
@@ -194,6 +194,8 @@ static int parse_broken(const mk_pii_stream *st, int i, rcand *r)
     for (k = 0; k < 13; k++) r->dp[k] = v.at[r->dp[k]];
     r->begin = i; r->end = v.at[cut - 1] + 1;
     r->b2 = v.at[cut]; r->e2 = v.at[e - 1] + 1;
+    r->inside = ISD(v.cp[cut - 1]) && ISD(v.cp[cut]);
+    if (r->inside && r->dated) return 0;                                       /* "2016-03-27-3704" and "869": a document of that day */
     r->chain_before = i > 1 && AT(i - 1) == '-' && ISD(AT(i - 2));
     return 1;
 }
@@ -294,6 +296,7 @@ int mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *o
         if (owner & L_SERIAL) lvl--;
         if ((owner & L_CORP) && !(owner & L_CTX)) lvl--;
         if (lvl < 1) lvl = 1;
+        if (r.inside && !(owner & L_CTX)) lvl = 1;                                 /* "180608-32107" is also a day and the number of a letter, and the two digits below it are something else */
         if (r.sep == SEP_CELL) lvl = pass && (owner & L_CTX) && lvl > 1 ? 2 : 1;
         if (m->tags & MK_TAG_LONG_CHAIN) lvl = 1;
         m->conf = (mk_conf)lvl;
