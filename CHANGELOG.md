@@ -1,6 +1,6 @@
 # Changes
 
-## 1.1.0 (2026-12-24)
+## 1.1.0 (2026-12-30)
 
 Meok now reads scanned documents by itself and searches them for personal data. One press of a button reads the whole document, without an internet connection and without anything to install.
 
@@ -126,6 +126,8 @@ This version also corrects four faults that left private data behind on the comp
 - The text of a scan can be searched after it was read, but not selected or copied.
 - The copies in the backup folder are matched by file name. A file of the same name from another folder is counted and deleted with them, and copies made under another name are not found.
 - Windows and other programs, such as a PDF viewer that Meok hands a file to, may keep records of their own.
+- The name of a layer stays in the file when the last page that used the layer is removed. What was drawn on the layer goes with the page.
+- Files, sounds and films attached to a page of an added file come along as a picture only.
 - Deleting a file does not wipe the disk.
 
 ### 한국어 요약
