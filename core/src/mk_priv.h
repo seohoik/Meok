@@ -43,6 +43,7 @@ struct mk_session {
     int           repaired;          /* pdf_was_repaired seen at open or later */
     char         *damaged_src;       /* path of a source file that needed repair: mk_save never writes to it (6.9), for the life of the session */
     int           generation;        /* incremented by every mutation, undo, redo and reload (design 4.2) */
+    int           contents;          /* 1.1: the same for the changes of what the pages say: not for annotations and properties (mk_content_count) */
     int           reloads;           /* 1.0.1: incremented when the saved file takes the place of the document: the save renumbers the objects */
     unsigned char *changed;          /* per page: 1 = changed since the last save (step 4 renders these) */
     int           changed_cap;

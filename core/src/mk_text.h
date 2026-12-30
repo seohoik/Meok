@@ -133,4 +133,8 @@ mk_status mk_text_find_shown(mk_session *s, int page, const char *needle_utf8, i
  * English text and the Korean text of design 6.9). Returns how many it wrote. PII scans and the CLI share this. */
 int  mk_text_warnings_json(const mk_textpage *t, mk_json_out *j);
 
+/* 1.1: does a redaction mark with these quads take the character? The rule of the engine (mk_redact.c), for mk_under.c. */
+int     mk_mark_takes(const mk_char *c, const mk_quad *q, int nq);
+mk_quad mk_run_quad(const mk_char *c, int n);                /* the union of consecutive characters of one row, as one quad (rotated text stays rotated) */
+
 #endif /* MK_TEXT_H */

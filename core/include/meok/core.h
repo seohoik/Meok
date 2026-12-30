@@ -798,10 +798,23 @@ mk_status   mk_verify_plan_add_expect(mk_verify_plan *p, const char *text_utf8);
 void        mk_verify_plan_set_cleanup(mk_verify_plan *p, int on);
 
 /* ===== 1.1 additions: what the window needs so that a mark is never applied to a page that has changed under it =====
- * mk_change_count: a number that goes up with every change of the document, undo, redo and save that replaced it: what was read from the pages is good as long as it is the same (mk_session.c).
- * mk_verify_plan_copy: a plan of its own with the same contents, NULL without memory (mk_verify_pub.c). */
+ * mk_change_count: a number that goes up with every change of the document, undo, redo and save that replaced it. mk_content_count: the same for the changes of what the pages say (text, stamps, pages,
+ *   flattening, redaction), not for annotations and properties, and not for a save. What was read from the pages, and a place on them, is good as long as the number is the same (mk_session.c).
+ * mk_verify_plan_copy: a plan of its own with the same contents, NULL without memory (mk_verify_pub.c).
+ * mk_under: the text that a mark takes, so that the mark can be followed when the page changes (mk_under.c). mk_under_read: what the quads take on this page now (a page's index made with MK_TEXT_NO_ALT, as the
+ *   engine reads it); NULL without memory; a mark that lies on no text has no rows. mk_under_follow: where that text is on the page as it is now. MK_UNDER_SAME: still under the mark; MK_UNDER_MOVED: in another
+ *   place, *out (malloc'd, *nout) are its quads there; MK_UNDER_LOST: it is not there any more, or it cannot be told which one it is; -1: no memory. After SAME and MOVED, u says where the text is now.
+ *   mk_under_box: the box around it, 0 when there is no text. */
 int             mk_change_count(mk_session *s);
+int             mk_content_count(mk_session *s);
 mk_verify_plan *mk_verify_plan_copy(const mk_verify_plan *p);
+typedef struct mk_under mk_under;
+enum { MK_UNDER_SAME = 0, MK_UNDER_MOVED = 1, MK_UNDER_LOST = 2 };
+mk_under       *mk_under_read(const mk_textpage *t, const mk_quad *q, int n);
+mk_under       *mk_under_copy(const mk_under *u);
+void            mk_under_free(mk_under *u);
+int             mk_under_follow(const mk_textpage *t, mk_under *u, const mk_quad *q, int n, mk_quad **out, int *nout);
+int             mk_under_box(const mk_under *u, mk_rect *box);
 
 /* ===== WP-2.2 addition (mk_sweep.c): the sweep =====
  * After the marks, the clean-up and the sanitise step (inside the same "redact" journal operation; also at the end of mk_sanitize), one sweep reads every object of the file that is not a

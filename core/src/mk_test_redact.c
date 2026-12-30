@@ -654,7 +654,56 @@ static void t_jpeg(mk_test *t)
     }
 }
 
+/* 1.1, mk_under.c: a mark is followed when the text under it moves, stays when something is added over it, and is given up when its text is gone or cannot be told apart. */
+static void t_under(mk_test *t)
+{
+    static const struct { const char *was, *now; float x0, x1; int res; float to; } k[] = {        /* a line of Helvetica 12 at x = 20; the mark is x0 .. x1; `to` is the left edge of the text afterwards */
+        { "Tel 010-1234-5678 end", "Tel 010-1234-5678 end",      40.5f, 121, MK_UNDER_SAME, 0 },
+        { "Tel 010-1234-5678 end", "Tel No. 010-1234-5678 end",  40.5f, 121, MK_UNDER_MOVED, 62.0f },
+        { "Tel 010-1234-5678 end", "Tel 010-1234-9999 end",      40.5f, 121, MK_UNDER_LOST, 0 },
+        { "Tel 010-1234-5678 end", "",                           40.5f, 121, MK_UNDER_LOST, 0 },
+        { "77 a 77 b 77", "xxxxxxxxxxxx 77 a 77 b 77",           48, 60,  MK_UNDER_MOVED, 122.04f },      /* the second of three stays the second, though the first is nearer now */
+        { "77 a 77 b", "aaaaaaaaaa 77 b",                        48, 60,  MK_UNDER_LOST, 0 },             /* one of two is gone: it may be this one */
+        { "", "Tel 010-1234-5678 end",                           40.5f, 121, MK_UNDER_SAME, 0 },             /* no text was under it: the place is the mark */
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof k / sizeof k[0]); i++) {
+        mk_quad q = {k[i].x0, 40, k[i].x1, 40, k[i].x0, 52, k[i].x1, 52}, *to = NULL;
+        mk_under *u = NULL, *c;
+        mk_rect b;
+        int run, n = 0;
+        for (run = 0; run < 2; run++) {
+            const char *objs[5] = { "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>", NULL, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>" };
+            char pdf[4096], c4[512], body[256];
+            mk_session *s = NULL;
+            mk_textpage *tp = NULL;
+            size_t len;
+            snprintf(body, sizeof body, "BT /F1 12 Tf 20 150 Td (%s) Tj 0 -40 Td (Another line) Tj ET", run ? k[i].now : k[i].was);
+            objs[3] = stream_obj(c4, sizeof c4, "", body);
+            len = build_doc(pdf, sizeof pdf, objs, 5);
+            if (mk_open_memory(pdf, len, NULL, NULL, &s) != MK_OK || mk_text_page(s, 0, MK_TEXT_NO_ALT, &tp) != MK_OK) { MK_CHECK(t, 0 && "the page could not be read"); mk_close(s); mk_under_free(u); return; }
+            if (!run) { u = mk_under_read(tp, &q, 1); MK_CHECK(t, u != NULL); c = mk_under_copy(u); mk_under_free(u); u = c; }
+            else {
+                int res = mk_under_follow(tp, u, &q, 1, &to, &n);
+                MK_CHECK_INT(t, res, k[i].res);
+                if (res == MK_UNDER_MOVED) {
+                    MK_CHECK_INT(t, n, 1);
+                    MK_CHECK(t, n == 1 && NEAR(to[0].ulx, k[i].to, 0.6) && NEAR(to[0].urx - to[0].ulx, k[i].x1 - k[i].x0, 1.7));
+                    MK_CHECK(t, mk_under_box(u, &b) && NEAR(b.x0, to[0].ulx, 0.1));
+                    { mk_quad *again = NULL; int na = 0; MK_CHECK_INT(t, mk_under_follow(tp, u, to, n, &again, &na), MK_UNDER_SAME); free(again); }        /* and it is under its new place */
+                }
+            }
+            mk_text_free(tp);
+            mk_close(s);
+        }
+        free(to);
+        mk_under_free(u);
+    }
+}
+
 const mk_test_case mk_tests_redact[] = {
+    { "redact.under", t_under },
     { "redact.snap", t_snap },
     { "redact.apply", t_apply },
     { "redact.invisible_raster", t_invisible_and_raster },

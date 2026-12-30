@@ -481,6 +481,10 @@ void mk_close(mk_session *s) { free_session(s); }
 
 int mk_reload_count(mk_session *s) { return s ? s->reloads : 0; }
 int mk_change_count(mk_session *s) { return s ? s->generation : -1; }
+int mk_content_count(mk_session *s) { return s ? s->contents : -1; }
+
+/* 1.1: a change with this title may leave the page's text and pictures other than they were, or in another place (mk_content_count) */
+static int moves_content(const char *title) { return !title || (strncmp(title, "annot.", 6) && strcmp(title, "properties.set")); }
 
 int mk_page_count(mk_session *s)
 {
@@ -536,6 +540,7 @@ mk_status mk_run_op(mk_session *s, const char *title, mk_op_fn fn, void *arg)
         pdf_end_operation(ctx, s->pdf);
         begun = 0;
         s->generation++;
+        if (moves_content(title)) s->contents++;
     }
     fz_catch(ctx) {
         st = mk_fail_fz(s, ctx, MK_E_INTERNAL, "INTERNAL", title);
@@ -560,6 +565,7 @@ void mk_after_cutoff(mk_session *s)
     if (was && !mk_is_dirty(s)) mk_recovery_force_dirty(s);          /* unsaved work must not look saved */
     mk_forget_resources(s);
     s->generation++;
+    s->contents++;
 }
 
 int mk_can_undo(mk_session *s)
@@ -584,6 +590,7 @@ mk_status mk_undo(mk_session *s)
 {
     mk_status st = MK_OK;
     if (!s) return MK_E_ARG;
+    if (moves_content(mk_undo_title(s))) s->contents++;                    /* the step that is taken back */
     fz_try(s->ctx) { pdf_undo(s->ctx, s->pdf); s->generation++; mk_mark_all_changed(s); mk_forget_resources(s); }
     fz_catch(s->ctx) st = mk_fail_fz(s, s->ctx, MK_E_ARG, "NOTHING_TO_UNDO", "undo failed");
     return st;
@@ -595,6 +602,7 @@ mk_status mk_redo(mk_session *s)
     if (!s) return MK_E_ARG;
     fz_try(s->ctx) { pdf_redo(s->ctx, s->pdf); s->generation++; mk_mark_all_changed(s); mk_forget_resources(s); }
     fz_catch(s->ctx) st = mk_fail_fz(s, s->ctx, MK_E_ARG, "NOTHING_TO_REDO", "redo failed");
+    if (st != MK_OK || moves_content(mk_undo_title(s))) s->contents++;     /* the step that was done again */
     return st;
 }
 

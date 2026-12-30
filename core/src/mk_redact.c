@@ -109,6 +109,21 @@ static fz_rect middle_of(const mk_quad *q)
     return aabb(&m);
 }
 
+/* Does a mark over this rectangle take this character? The one rule: snapping, removing and following a mark (mk_under.c) ask here. */
+static int takes(const mk_char *c, fz_rect r)
+{
+    return !(c->flags & MK_CH_SYNTHETIC) && !MK_IS_TOKEN(c->cp) && overlap(aabb(&c->quad), r, 0.02f) && overlap(middle_of(&c->quad), r, 0.0f);
+}
+
+int mk_mark_takes(const mk_char *c, const mk_quad *q, int nq)
+{
+    int k;
+    for (k = 0; k < nq; k++) if (takes(c, aabb(&q[k]))) return 1;
+    return 0;
+}
+
+mk_quad mk_run_quad(const mk_char *c, int n) { return union_quad(c, n); }
+
 /* Design 5.4.1: the full quad of every character whose box, less its upper and lower quarter, meets the rectangle by any amount (more than 0.02 pt, so that a rectangle that ends
  * exactly on a glyph boundary does not take the neighbour). One quad per run of such characters in one row. Returns the count (0 if none), -1 on
  * out of memory; *out is malloc'd. */
@@ -119,11 +134,7 @@ static int snap_chars(const mk_textpage *t, fz_rect r, mk_quad **out)
     *out = q;
     if (!q) return -1;
     for (i = 0; i <= t->n; i++) {
-        int hit = 0;
-        if (i < t->n) {
-            const mk_char *c = &t->ch[i];
-            hit = !(c->flags & MK_CH_SYNTHETIC) && !MK_IS_TOKEN(c->cp) && overlap(aabb(&c->quad), r, 0.02f) && overlap(middle_of(&c->quad), r, 0.0f);
-        }
+        int hit = i < t->n && takes(&t->ch[i], r);
         if (hit && start >= 0 && t->ch[i].row == t->ch[start].row) continue;
         if (start >= 0) {
             if (n == cap) {
