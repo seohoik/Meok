@@ -202,6 +202,10 @@ mk_status mk_faults_check(mk_session *s, const mk_page_fault *f, int n);
 int mk_pages_outline_starts(mk_session *s, int level, int *out, int cap);
 /* mk_pages_extract with the save report (what the CLI prints for each part of a split). */
 mk_status mk_pages_extract_ex(mk_session *s, const int *pages, int n, const char *target_utf8, const mk_save_opts *o, mk_json_out *report);
+/* 1.1: the whole document in parts, which follow one another and hold every page once (0-based, both ends included). done: after part k was saved, with the save report. */
+typedef struct { int first, last; const char *target; } mk_part;
+typedef void (*mk_part_done)(void *arg, int k, mk_json_out *report);
+mk_status mk_pages_split(mk_session *s, const mk_part *part, int nparts, const mk_save_opts *o, mk_part_done done, void *arg);
 
 /* mk_render.c: PNG bytes from the BGRA bitmap of mk_render_list. Caller frees *png with mk_free(). */
 mk_status mk_png_from_bgra(mk_session *s, const unsigned char *bgra, int w, int h, float dpi, unsigned char **png, size_t *n);

@@ -458,6 +458,23 @@ static int count_conversions(const char *pat)
     return c;
 }
 
+typedef struct { mk_json_out *parts; const mk_part *part; int made; } split_list;
+
+static void split_done(void *arg, int k, mk_json_out *report)
+{
+    split_list *l = (split_list *)arg;
+    const mk_part *p = &l->part[k];
+    mk_jv *r = mk_json_parse(mk_json_cstr(report), report->len, NULL, 0);
+    l->made++;
+    mk_json_begin_object(l->parts);
+    mk_json_kstr(l->parts, "file", p->target);
+    mk_json_kint(l->parts, "first", p->first + 1);
+    mk_json_kint(l->parts, "last", p->last + 1);
+    mk_json_kint(l->parts, "pages", p->last - p->first + 1);
+    if (r) { mk_json_kint(l->parts, "bytes", (long long)mk_jv_num(mk_jv_get(r, "bytes"))); mk_jv_free(r); }
+    mk_json_end_object(l->parts);
+}
+
 int mk_cmd_split(mk_cli *cli, int argc, char **argv)
 {
     static const char *usage = "split <in> (--every N | --at \"5,10\" | --by-bookmark LEVEL) [--pattern \"out_%03d.pdf\"] [--overwrite] [--password P]";
@@ -474,7 +491,9 @@ int mk_cmd_split(mk_cli *cli, int argc, char **argv)
     mk_json_out parts;
     mk_save_opts so;
     long long v;
-    int made = 0;
+    mk_part *part = NULL;
+    split_list list = { &parts, NULL, 0 };
+    mk_status st;
 
     mk_json_init(&parts);
     if ((rc = parse(cli, argc, argv, o, no, pos, 1, &npos, usage)) != 0) goto out;
@@ -535,30 +554,16 @@ int mk_cmd_split(mk_cli *cli, int argc, char **argv)
 
     mk_save_opts_init(&so);
     so.allow_overwrite = overwrite;
+    part = (mk_part *)malloc((size_t)nparts * sizeof *part);
+    if (!part) { rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory"); goto out; }
+    for (k = 0; k < nparts; k++) { part[k].first = starts.v[k]; part[k].last = (k + 1 < nparts ? starts.v[k + 1] : n) - 1; part[k].target = names[k]; }
+    list.part = part;
     mk_json_begin_array(&parts);
-    for (k = 0; k < nparts; k++) {
-        int first = starts.v[k], last = (k + 1 < nparts ? starts.v[k + 1] : n) - 1, cnt = last - first + 1;
-        mk_json_out rep;
-        mk_status st;
-        pg.n = 0;
-        for (i = first; i <= last; i++) ilist_push(&pg, i);
-        mk_json_init(&rep);
-        st = mk_pages_extract_ex(s, pg.v, cnt, names[k], &so, &rep);
-        if (st != MK_OK) {
-            rc = fail_session(cli, s, st);
-            mk_json_free(&rep);
-            if (!overwrite) for (i = 0; i < made; i++) mk_os_delete(names[i]);          /* every earlier part was new: take them back */
-            goto out;
-        }
-        made++;
-        mk_json_begin_object(&parts);
-        mk_json_kstr(&parts, "file", names[k]);
-        mk_json_kint(&parts, "first", first + 1);
-        mk_json_kint(&parts, "last", last + 1);
-        mk_json_kint(&parts, "pages", cnt);
-        { mk_jv *r = mk_json_parse(mk_json_cstr(&rep), rep.len, NULL, 0); if (r) { mk_json_kint(&parts, "bytes", (long long)mk_jv_num(mk_jv_get(r, "bytes"))); mk_jv_free(r); } }
-        mk_json_end_object(&parts);
-        mk_json_free(&rep);
+    st = mk_pages_split(s, part, nparts, &so, split_done, &list);
+    if (st != MK_OK) {
+        rc = fail_session(cli, s, st);
+        if (!overwrite) for (i = 0; i < list.made; i++) mk_os_delete(names[i]);          /* every earlier part was new: take them back */
+        goto out;
     }
     mk_json_end_array(&parts);
     mk_cli_begin_ok(cli, "split");
@@ -572,6 +577,7 @@ int mk_cmd_split(mk_cli *cli, int argc, char **argv)
     rc = MK_EXIT_OK;
 out:
     mk_json_free(&parts);
+    free(part);
     free(names);
     free(starts.v);
     free(pg.v);

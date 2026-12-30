@@ -1225,7 +1225,9 @@ mk_status mk_pages_apply(mk_session *s, const mk_plan_entry *plan, int n, int fl
 
 /* ================================================================== extract and split */
 
-static mk_status doc_image(mk_session *s, pdf_document *pdf, int encrypt, size_t hint, unsigned char **img, size_t *len)          /* the document as it is, written into memory */
+/* The document as it is now, written into memory inside an operation that is abandoned. garbage 0: nothing is renumbered, so the session goes on as it was; 2: without the objects that nothing
+ * leads to, the others in their old order; only for a session that is closed afterwards. hint: about how many bytes it takes. The caller owns *img. */
+static mk_status doc_image(mk_session *s, pdf_document *pdf, int encrypt, int garbage, size_t hint, unsigned char **img, size_t *len)
 {
     fz_context *ctx = s->ctx;
     unsigned char *copy = NULL;
@@ -1238,7 +1240,7 @@ static mk_status doc_image(mk_session *s, pdf_document *pdf, int encrypt, size_t
         pdf_write_options wo = pdf_default_write_options;
         unsigned char *data;
         wo.do_incremental = 0;
-        wo.do_garbage = 0;
+        wo.do_garbage = garbage;
         wo.do_compress = 0;
         wo.do_use_objstms = 0;
         wo.do_clean = 0;
@@ -1269,24 +1271,67 @@ static mk_status doc_image(mk_session *s, pdf_document *pdf, int encrypt, size_t
     return MK_OK;
 }
 
-/* The document as it is now (unsaved edits included) as a file image: the bytes it was opened from when nothing changed, else a
- * snapshot written without garbage collection (so that nothing is renumbered under the session) inside an operation that is
- * abandoned. The caller owns *img. */
+static unsigned char *bytes_dup(const unsigned char *b, size_t n)
+{
+    unsigned char *c = (unsigned char *)malloc(n + 1);
+    if (c) { memcpy(c, b, n); c[n] = 0; }
+    return c;
+}
+
+/* The document as it is now (unsaved edits included) as a file image: the bytes it was opened from when nothing changed, else a snapshot. The caller owns *img. */
 static mk_status session_image(mk_session *s, unsigned char **img, size_t *len)
 {
-    unsigned char *copy;
     *img = NULL;
     *len = 0;
     if (s->streamed || !s->bytes)        /* WP-2.4: a file above MK_MAX_FILE is read in place and never copied into memory (design 4.3) */
         return mk_fail(s, MK_E_UNSUPPORTED, "FILE_TOO_LARGE_TASK", "This task needs the whole file in memory and cannot be done on a file above %u MB. Split the file or shrink it first.", MK_MAX_FILE >> 20);
-    if (mk_is_dirty(s)) return doc_image(s, s->pdf, PDF_ENCRYPT_KEEP, s->nbytes, img, len);
-    copy = (unsigned char *)malloc(s->nbytes + 1);
-    if (!copy) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
-    memcpy(copy, s->bytes, s->nbytes);
-    copy[s->nbytes] = 0;
-    *img = copy;
+    if (mk_is_dirty(s)) return doc_image(s, s->pdf, PDF_ENCRYPT_KEEP, 0, s->nbytes, img, len);
+    *img = bytes_dup(s->bytes, s->nbytes);
+    if (!*img) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
     *len = s->nbytes;
     return MK_OK;
+}
+
+/* A session on a file image (which it takes, also on failure) with nothing but the given pages of it left. A failure is reported in s, whose password the image has. */
+static mk_status pages_alone(mk_session *s, unsigned char *img, size_t len, const int *pages, int n, mk_session **out)
+{
+    mk_session *s2 = NULL;
+    mk_plan_entry *plan;
+    mk_status st = mk_open_owned(img, len, s->password, NULL, &s2);
+    int i;
+    *out = NULL;
+    if (st != MK_OK) return mk_fail(s, st, "INTERNAL", "the copy of the document could not be opened: %s", mk_last_error(NULL));
+    plan = (mk_plan_entry *)calloc((size_t)n, sizeof *plan);
+    if (!plan) { mk_close(s2); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
+    for (i = 0; i < n; i++) plan[i].page = pages[i];
+    st = mk_pages_apply(s2, plan, n, MK_PAGES_BM_KEEP, NULL);
+    free(plan);
+    if (st != MK_OK) { snprintf(s->err, sizeof s->err, "%s", s2->err); mk_close(s2); return st; }
+    *out = s2;
+    return MK_OK;
+}
+
+static mk_status save_part(mk_session *s, unsigned char *img, size_t len, const int *pages, int n, const char *target_utf8, const mk_save_opts *o, mk_json_out *report)
+{
+    mk_session *s2 = NULL;
+    mk_status st = pages_alone(s, img, len, pages, n, &s2);
+    if (st == MK_OK) st = mk_save(s2, target_utf8, o, report, NULL);
+    if (st != MK_OK && s2) snprintf(s->err, sizeof s->err, "%s", s2->err);
+    mk_close(s2);
+    return st;
+}
+
+static mk_status part_target(mk_session *s, const char *target_utf8)
+{
+    if (s->damaged_src && mk_os_same_file(target_utf8, s->damaged_src))
+        return mk_fail(s, MK_E_PERMISSION, "DAMAGED_SOURCE", "The source file is damaged and was only partly recovered, so it is not overwritten. "
+                       "Save under another file name; the original stays as it is.");
+    return MK_OK;
+}
+
+static void signed_notice(mk_session *s)
+{
+    if ((s->signed_known && s->signed_n > 0) || mk_signed_fields(s) > 0) mk_signed_notice_raise();     /* WP-2.9 (C14): the pieces of a signed document hold no valid signature */
 }
 
 mk_status mk_pages_extract_plan(mk_session *s, const mk_plan_entry *plan, int n, const char *target_utf8, const mk_save_opts *o, mk_json_out *report)
@@ -1305,11 +1350,8 @@ mk_status mk_pages_extract_plan(mk_session *s, const mk_plan_entry *plan, int n,
         if (plan[i].src > 0) continue;                                       /* mk_pages_apply looks at the page itself */
         if (plan[i].page < 0 || plan[i].page >= count) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "page %d is outside 1..%d", plan[i].page + 1, count);
     }
-    if (s->damaged_src && mk_os_same_file(target_utf8, s->damaged_src))
-        return mk_fail(s, MK_E_PERMISSION, "DAMAGED_SOURCE", "The source file is damaged and was only partly recovered, so it is not overwritten. "
-                       "Save under another file name; the original stays as it is.");
-    st = session_image(s, &img, &len);
-    if (st != MK_OK) return st;
+    if ((st = part_target(s, target_utf8)) != MK_OK) return st;
+    if ((st = session_image(s, &img, &len)) != MK_OK) return st;
     st = mk_open_owned(img, len, s->password, NULL, &s2);                 /* takes img, also on failure */
     if (st != MK_OK) return mk_fail(s, st, "INTERNAL", "the copy of the document could not be opened: %s", mk_last_error(NULL));
     to = (mk_plan_entry *)malloc((size_t)n * sizeof *to);
@@ -1318,7 +1360,7 @@ mk_status mk_pages_extract_plan(mk_session *s, const mk_plan_entry *plan, int n,
         to[i] = plan[i];
         src = plan[i].blank ? 0 : plan[i].src;
         if (src > 0 && !at[src]) {
-            st = doc_image(s, s->sources[src]->pdf, PDF_ENCRYPT_NONE, 0, &img, &len);
+            st = doc_image(s, s->sources[src]->pdf, PDF_ENCRYPT_NONE, 0, 0, &img, &len);
             if (st != MK_OK) { snprintf(s2->err, sizeof s2->err, "%s", s->err); break; }
             st = attach_bytes(s2, img, len, s->sources[src]->name, NULL, &at[src]);
             if (st == MK_OK) mk_pages_source_name(s2, at[src], s->sources[src]->name);
@@ -1328,8 +1370,8 @@ mk_status mk_pages_extract_plan(mk_session *s, const mk_plan_entry *plan, int n,
     if (st == MK_OK) st = mk_pages_apply(s2, to, n, MK_PAGES_BM_KEEP, NULL);
     free(to);
     if (st == MK_OK) st = mk_save(s2, target_utf8, o, report, NULL);
-    if (st == MK_OK && ((s->signed_known && s->signed_n > 0) || mk_signed_fields(s) > 0)) mk_signed_notice_raise();     /* WP-2.9 (C14): the pieces of a signed document hold no valid signature */
-    if (st != MK_OK) snprintf(s->err, sizeof s->err, "%s", s2->err);
+    if (st == MK_OK) signed_notice(s);
+    else snprintf(s->err, sizeof s->err, "%s", s2->err);
     mk_close(s2);
     return st;
 }
@@ -1349,6 +1391,83 @@ mk_status mk_pages_extract_ex(mk_session *s, const int *pages, int n, const char
 mk_status mk_pages_extract(mk_session *s, const int *pages, int n, const char *target_utf8, const mk_save_opts *o)
 {
     return mk_pages_extract_ex(s, pages, n, target_utf8, o, NULL);
+}
+
+/* 1.1: a part was made from the whole document each time: a file of 5,000 pages was opened, taken apart and thrown away 5,000 times for single pages. Now a file with many parts is halved first,
+ * in memory, and the halves again, until a piece is small enough; the parts are made from these pieces. What a part holds is the same: to leave out the pages of the other half and then
+ * those beside the part is to leave out all of them, and the objects that stay keep their order. */
+#define PIECE_PARTS 4                        /* so few parts are made from one piece */
+#define PIECE_BYTES (64u << 10)              /* and any number from a piece of this size: opening it costs less than halving it */
+
+typedef struct { mk_session *s; const mk_part *part; const mk_save_opts *o; mk_part_done done; void *arg; } splitter;
+
+/* The parts [a, b) from an image whose first page is page `base` of the document. Takes the image. */
+static mk_status split_piece(splitter *w, unsigned char *img, size_t len, int base, int a, int b)
+{
+    mk_session *s = w->s;
+    int n = w->part[b - 1].last - base + 1, i, k, *pages = (int *)malloc((size_t)n * sizeof(int));
+    mk_status st = MK_OK;
+    if (!pages) { free(img); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
+    if (b - a <= PIECE_PARTS || len <= PIECE_BYTES) {
+        for (k = a; k < b && st == MK_OK; k++) {
+            const mk_part *p = &w->part[k];
+            mk_json_out rep;
+            unsigned char *copy = k + 1 < b ? bytes_dup(img, len) : img;                       /* the last one takes the image itself */
+            if (k + 1 == b) img = NULL;
+            if (!copy) { st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); break; }
+            for (i = p->first; i <= p->last; i++) pages[i - p->first] = i - base;
+            mk_json_init(&rep);
+            st = part_target(s, p->target);
+            if (st == MK_OK) st = save_part(s, copy, len, pages, p->last - p->first + 1, p->target, w->o, &rep); else free(copy);
+            if (st == MK_OK) w->done(w->arg, k, &rep);
+            mk_json_free(&rep);
+        }
+    } else {
+        int mid = a + 1, half, half_n;
+        while (mid < b - 1 && w->part[mid].first - base < n / 2) mid++;
+        for (half = 0; half < 2 && st == MK_OK; half++) {
+            int lo = half ? mid : a, hi = half ? b : mid, first = w->part[lo].first;
+            mk_session *s2 = NULL;
+            unsigned char *copy = half ? img : bytes_dup(img, len), *sub = NULL;
+            size_t sublen = 0;
+            if (half) img = NULL;
+            if (!copy) { st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); break; }
+            half_n = w->part[hi - 1].last - first + 1;
+            for (i = 0; i < half_n; i++) pages[i] = first - base + i;
+            st = pages_alone(s, copy, len, pages, half_n, &s2);
+            if (st == MK_OK && (st = doc_image(s2, s2->pdf, PDF_ENCRYPT_KEEP, 2, 1 << 16, &sub, &sublen)) != MK_OK) snprintf(s->err, sizeof s->err, "%s", s2->err);
+            mk_close(s2);
+            if (st == MK_OK) st = split_piece(w, sub, sublen, first, lo, hi);
+        }
+    }
+    free(img);
+    free(pages);
+    return st;
+}
+
+/* The parts, which follow one another and hold every page once, each as a file of its own; done is called after each with its number and the save report. */
+mk_status mk_pages_split(mk_session *s, const mk_part *part, int nparts, const mk_save_opts *o, mk_part_done done, void *arg)
+{
+    splitter w;
+    unsigned char *img = NULL;
+    size_t len = 0;
+    mk_status st;
+    int k, at = 0;
+    if (!s || !part || nparts < 1) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "No pages were given to extract.");
+    for (k = 0; k < nparts; at = part[k++].last + 1)
+        if (part[k].first != at || part[k].last < at || part[k].last >= mk_page_count(s) || !part[k].target || !part[k].target[0]) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "part %d is not in order", k + 1);
+    if ((st = session_image(s, &img, &len)) != MK_OK) return st;
+    w.s = s; w.part = part; w.o = o; w.done = done; w.arg = arg;
+    if (s->repaired) {                                   /* a damaged file: each part from the file itself, as before */
+        for (k = 0; k < nparts && st == MK_OK; k++) {
+            unsigned char *copy = bytes_dup(img, len);
+            if (!copy) { st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); break; }
+            st = split_piece(&w, copy, len, 0, k, k + 1);
+        }
+        free(img);
+    } else st = split_piece(&w, img, len, 0, 0, nparts);
+    if (st == MK_OK) signed_notice(s);
+    return st;
 }
 
 /* First pages (0-based, each once, in outline order) of the bookmarks at the given level (1 = top). Returns the count, at most cap. */
