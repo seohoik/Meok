@@ -71,7 +71,6 @@ typedef struct {                                 /* one queued organiser command
     int             tag, n, flags, allow, backup;
     char            path[1040];
     mk_plan_entry  *plan;
-    int            *pages;
 } OJob;
 
 typedef struct { float scale; int whole, w, h; double list_ms, render_ms; } Samp;
@@ -817,7 +816,7 @@ int dt_post_to(HWND h, UINT msg, void *p)
 
 /* ------------------------------------------------------------------ WP-1.19: the organiser's jobs */
 
-static void oq_free_job(OJob *j) { free(j->plan); free(j->pages); j->plan = NULL; j->pages = NULL; }
+static void oq_free_job(OJob *j) { free(j->plan); j->plan = NULL; }
 static void oq_clear(void)                                  /* under cs */
 {
     int i;
@@ -870,6 +869,7 @@ static void do_org_save(const OJob *j)
     dt_osaved *r = (dt_osaved *)calloc(1, sizeof *r);
     mk_status st = MK_E_INTERNAL;
     if (!r) return;
+    const struct mk_verify_plan *proof = NULL;
     r->doc = j->doc; r->kind = 0; r->tag = j->tag;
     snprintf(r->target, sizeof r->target, "%s", j->path);
     if (g_org_delay > 0) Sleep((DWORD)g_org_delay);
@@ -878,7 +878,8 @@ static void do_org_save(const OJob *j)
         int identity = j->n == mk_page_count(dt.s) && j->flags == MK_PAGES_BM_KEEP, i, applied;
         double t0 = app_ms(), t1;
         for (i = 0; i < j->n && identity; i++) if (j->plan[i].blank || j->plan[i].src != 0 || j->plan[i].page != i || j->plan[i].rotate != 0) identity = 0;
-        st = mk_pages_apply(dt.s, j->plan, j->n, j->flags, NULL);
+        st = red_plan_now(dt.s, j->plan, j->n, &proof);          /* 1.1: asked before the pages move: its places go with them (every save after an unsaved redaction failed when a page was taken out) */
+        if (st == MK_OK) st = mk_pages_apply(dt.s, j->plan, j->n, j->flags, NULL); else snprintf(r->code, sizeof r->code, "INTERNAL");
         applied = st == MK_OK && !identity;
         dt_release_for_save(dt.s);                                   /* WP-3.5 (C46): the display lists as before, and MuPDF's store with them */
         t1 = app_ms();
@@ -890,7 +891,7 @@ static void do_org_save(const OJob *j)
             mk_save_opts_init(&o);
             o.keep_locked_copy = 0;                                  /* WP-2.4 (C27): a refused save leaves no .~mk<pid>.tmp behind */
             o.allow_overwrite = j->allow;
-            o.verify = red_save_plan();                              /* WP-4.8 (C152 / R16): attach active redaction verifier plan */
+            o.verify = proof;                                        /* WP-4.8 (C152 / R16): attach active redaction verifier plan */
             o.keep_backup = j->backup && !o.verify;
             mk_json_init(&vrep);
             wipe = rec_dt_before_save(dt.s, j->path);
@@ -900,14 +901,16 @@ static void do_org_save(const OJob *j)
             st = mk_save(dt.s, j->path, &o, o.verify ? &vrep : NULL, NULL);
             dt.org_applied = 0;
             rec_dt_after_save(wipe, st == MK_OK, j->path);
-            if (red_plan_pending()) red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(dt.s) : "");
+            if (red_plan_pending()) red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(dt.s) : "", j->plan, j->n);
             mk_json_free(&vrep);
             r->save_ms = app_ms() - t1;
             if (st != MK_OK && applied) { if (mk_undo(dt.s) == MK_OK) r->undone = 1; }
         }
-        if (st != MK_OK) split_error(mk_last_error(dt.s), r->code, sizeof r->code, r->msg, sizeof r->msg);
+        if (st != MK_OK && !r->code[0]) split_error(mk_last_error(dt.s), r->code, sizeof r->code, r->msg, sizeof r->msg);
+        mk_verify_plan_free((struct mk_verify_plan *)proof);
         r->ok = st == MK_OK;
         r->pages = mk_page_count(dt.s);
+        r->state = mk_change_count(dt.s); r->contents = mk_content_count(dt.s);
         dt.npages = r->pages;
         dl_clear();
     }
@@ -923,11 +926,17 @@ static void do_org_extract(const OJob *j)
     if (!dt.s || j->doc != dt.doc) dt_no_doc(r->code, sizeof r->code, r->msg, sizeof r->msg);
     else {
         mk_save_opts o;
+        mk_json_out vrep;
         mk_status st;
         mk_save_opts_init(&o);
         o.keep_locked_copy = 0;                                  /* WP-2.4 (C27): a refused save leaves no .~mk<pid>.tmp behind */
         dt_job_writes(1);
-        st = mk_pages_extract(dt.s, j->pages, j->n, j->path, &o);
+        if (red_plan_now(dt.s, j->plan, j->n, &o.verify) != MK_OK) { snprintf(r->code, sizeof r->code, "INTERNAL"); post(WM_MK_ORG_SAVED, r); return; }      /* 1.1: pages of a redaction that is not saved yet are proved as well */
+        mk_json_init(&vrep);
+        st = mk_pages_extract_plan(dt.s, j->plan, j->n, j->path, &o, o.verify ? &vrep : NULL);
+        if (st == MK_E_VERIFY_FAILED) red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, mk_last_error(dt.s), j->plan, j->n);      /* the message names the result: here it is (a proved extract says so in its own notice: the document itself is still unsaved) */
+        mk_json_free(&vrep);
+        mk_verify_plan_free((struct mk_verify_plan *)o.verify);
         if (st != MK_OK) split_error(mk_last_error(dt.s), r->code, sizeof r->code, r->msg, sizeof r->msg);
         r->ok = st == MK_OK;
         r->pages = j->n;
@@ -1445,14 +1454,14 @@ void dt_org_save(const mk_plan_entry *plan, int n, int flags, const char *target
     oq_push(&j);
 }
 
-void dt_org_extract(const int *pages0, int n, const char *target_utf8, unsigned doc, int tag)
+void dt_org_extract(const mk_plan_entry *plan, int n, const char *target_utf8, unsigned doc, int tag)
 {
     OJob j;
     memset(&j, 0, sizeof j);
     j.kind = 3; j.doc = doc; j.tag = tag; j.n = n;
     snprintf(j.path, sizeof j.path, "%s", target_utf8);
-    j.pages = (int *)malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
-    if (j.pages) memcpy(j.pages, pages0, (size_t)n * sizeof(int));
+    j.plan = (mk_plan_entry *)malloc((size_t)(n > 0 ? n : 1) * sizeof *j.plan);
+    if (j.plan) memcpy(j.plan, plan, (size_t)n * sizeof *j.plan);
     oq_push(&j);
 }
 

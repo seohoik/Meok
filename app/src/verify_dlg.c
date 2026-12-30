@@ -47,6 +47,7 @@ static struct {
     char     orig_path[1040];                                         /* 1.0.3: the file that was redacted; its earlier copies in the backup folder, and what became of them */
     int      nbak, bak_dropped;
     int      opens, fixes, confirms;
+    const int *from; int nfrom;                                       /* 1.1: the report counts the pages of the file that the organiser wrote; the repair works on those of the document */
     HFONT    bold;
 } vd;
 
@@ -97,6 +98,13 @@ static void steps_of_this_doc(void)
 int red_plan_pending(void) { steps_of_this_doc(); return g_ndone > 0; }
 const struct mk_verify_plan *red_save_plan(void) { return red_plan_pending() ? g_done[g_ndone - 1].plan : NULL; }
 
+mk_status red_plan_now(mk_session *s, const mk_plan_entry *pages, int n, const struct mk_verify_plan **out)
+{
+    const struct mk_verify_plan *p = red_save_plan();
+    *out = p ? mk_verify_plan_now(s, p, pages, n) : NULL;
+    return p && !*out ? MK_E_INTERNAL : MK_OK;
+}
+
 /* The plan that the report on the screen speaks of: that of the last redaction, also when Ctrl+Z has just taken it back. */
 const struct mk_verify_plan *red_fix_plan(void) { return red_plan_pending() ? g_done[g_ndone - 1].plan : g_nundone > 0 ? g_undone[g_nundone - 1].plan : NULL; }
 
@@ -128,9 +136,10 @@ void red_plan_moved(const char *title, int redo)                                
     }
 }
 
-void red_save_done(unsigned doc, int status, const char *report_json, const char *path, const char *last_error)
+void red_save_done(unsigned doc, int status, const char *report_json, const char *path, const char *last_error, const mk_plan_entry *pages, int n)
 {
     RMsg *m;
+    int i;
     if (doc != dt_job_doc() || !red_plan_pending()) return;
     m = (RMsg *)calloc(1, sizeof *m);
     if (!m) return;
@@ -141,6 +150,7 @@ void red_save_done(unsigned doc, int status, const char *report_json, const char
     snprintf(m->path, sizeof m->path, "%s", path ? path : "");
     if (!m->ok) err_split(last_error, m->code, sizeof m->code, m->msg, sizeof m->msg);
     m->json = rd_dup(report_json ? report_json : "");
+    if (pages && (m->from = (int *)calloc((size_t)n + 1, sizeof(int))) != NULL) for (m->nfrom = n, i = 0; i < n; i++) m->from[i] = pages[i].blank || pages[i].src != 0 ? 0 : pages[i].page + 1;
     if (m->ok && g_report_on && !m->c && report_json && strstr(report_json, "\"verify\"")) {          /* the record beside the output; its path goes to the result dialog in msg */
         char rp[1100], *sfx = app_w_to_utf8(rs(R_SFX_REPORT));                               /* WP-2.9c (C83): .가림보고서.txt or .redaction-report.txt */
         snprintf(rp, sizeof rp, "%s%s", path ? path : "", sfx ? sfx : ".txt");
@@ -149,7 +159,7 @@ void red_save_done(unsigned doc, int status, const char *report_json, const char
     }
     if (m->ok) { PurgeStat s; m->backups = settings_backups_of(g_report_in, 0, &s); }                  /* 1.0.3: an earlier save of the original left copies that still hold everything */
     if (m->ok) { steps_clear(g_done, &g_ndone); steps_clear(g_undone, &g_nundone); }                    /* the journal begins anew with the saved file */
-    if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { free(m->json); free(m); }
+    if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { free(m->json); free(m->from); free(m); }
 }
 
 /* ------------------------------------------------------------------ small helpers */
@@ -292,6 +302,8 @@ static void add_line(const wchar_t *t) { line_put(&vd.lines, &vd.nlines, &vd.lin
 static void add_fix_page(int page1, int ocr)                          /* ocr: the text is readable in a picture (C54) */
 {
     int k, *p, *o;
+    if (vd.from) page1 = page1 <= vd.nfrom ? vd.from[page1 - 1] : 0;
+    if (page1 < 1) { vd.nfix_other++; return; }                       /* a page of another file: not one that can be marked here */
     for (k = 0; k < vd.nfix_pages; k++) if (vd.fix_pages[k] == page1) { if (ocr) vd.fix_ocr[k] = 1; return; }
     p = (int *)realloc(vd.fix_pages, (size_t)(vd.nfix_pages + 1) * sizeof(int));
     if (p) vd.fix_pages = p;
@@ -643,7 +655,9 @@ static void show_result(const char *json, int unverified, int failed)
 
 void vd_on_save(RMsg *m)
 {
-    if (m->doc != frame_doc()) { free(m->json); free(m); return; }
+    if (m->doc != frame_doc()) { free(m->json); free(m->from); free(m); return; }
+    vd.standalone = 0;                                           /* 1.1: after "check a file" the repair button was missing for good */
+    vd.from = m->from; vd.nfrom = m->nfrom;                      /* (for show_result) */
     snprintf(vd.saved_path, sizeof vd.saved_path, "%s", m->path);
     vd.report_path[0] = 0;
     if (m->ok && m->a) snprintf(vd.report_path, sizeof vd.report_path, "%s", m->msg);
@@ -656,7 +670,8 @@ void vd_on_save(RMsg *m)
         vd.saved_ok = vd.nbak = 0;
         show_result(m->json, 0, 1);
     }                                                            // any other failure (target exists, locked ...) is shown once by annot_ui.c through err_show
-    free(m->json);
+    vd.from = NULL; vd.nfrom = 0;
+    free(m->json); free(m->from);
     free(m);
 }
 

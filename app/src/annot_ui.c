@@ -273,7 +273,8 @@ static int job_run(mk_session *s, void *arg)
         mk_save_opts_init(&o);
         o.keep_locked_copy = 0;                                  /* WP-2.4 (C27): a refused save leaves no .~mk<pid>.tmp behind */
         o.allow_overwrite = j->overwrite;
-        o.verify = red_save_plan();                                 /* WP-1.16: the verifier's plan of the redaction that is waiting to be saved, else NULL */
+        if (red_plan_now(s, NULL, 0, &o.verify) != MK_OK) { snprintf(r->code, sizeof r->code, "INTERNAL"); whole = 1; break; }      /* 1.1: without it the file would be saved unchecked */
+                                                                    /* WP-1.16: the verifier's plan of the redaction that is waiting to be saved, else NULL */
         o.keep_backup = j->backup && !o.verify;                     /* WP-4.8 (C152 / R16): never write an unredacted backup during a redaction save */
         mk_json_init(&vrep);
         dt_release_for_save(s);                                     /* WP-3.5 (C46): the display lists and MuPDF's store go before the save; the window keeps the bitmaps it shows */
@@ -281,7 +282,8 @@ static int job_run(mk_session *s, void *arg)
         wipe = rec_dt_before_save(s, j->path);
         st = mk_save(s, j->path, &o, &vrep, NULL);                  /* the session reloads from the saved bytes: ids are new */
         rec_dt_after_save(wipe, st == MK_OK, j->path);
-        red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(s) : "");
+        red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(s) : "", NULL, 0);
+        mk_verify_plan_free((struct mk_verify_plan *)o.verify);
         mk_json_free(&vrep);
         rec_dt_after_job(s);                                        /* 1.0.3: before the list is read, which may take long */
         dt_job_writes(0);

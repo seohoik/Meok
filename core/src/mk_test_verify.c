@@ -323,6 +323,63 @@ static void loose(mk_test *t, const char *in, const char *expect)
     mk_test_check_str(t, got, expect, __FILE__, __LINE__);
 }
 
+static mk_rect box_q(const mk_quad *q)
+{
+    const float *f = &q->ulx;
+    mk_rect r = { f[0], f[1], f[0], f[1] };
+    int i;
+    for (i = 1; i < 4; i++) { if (f[2 * i] < r.x0) r.x0 = f[2 * i]; if (f[2 * i] > r.x1) r.x1 = f[2 * i]; if (f[2 * i + 1] < r.y0) r.y0 = f[2 * i + 1]; if (f[2 * i + 1] > r.y1) r.y1 = f[2 * i + 1]; }
+    return r;
+}
+
+static int same_box(mk_rect a, mk_rect b) { return a.x0 - b.x0 < 0.2f && b.x0 - a.x0 < 0.2f && a.y0 - b.y0 < 0.2f && b.y0 - a.y0 < 0.2f && a.x1 - b.x1 < 0.2f && b.x1 - a.x1 < 0.2f && a.y1 - b.y1 < 0.2f && b.y1 - a.y1 < 0.2f; }
+
+/* 1.1: the plan between the redaction and its save: its places go with the pages that the organiser moves, turns, takes out and doubles, and lie on the same characters there. */
+static void t_moved(mk_test *t)
+{
+    char pdf[8192];
+    size_t len = build_doc(pdf, sizeof pdf, TEXT, 0);
+    int turn;
+    for (turn = 0; turn < 360; turn += 90) {
+        mk_session *s = NULL;
+        mk_verify_plan *p = mk_verify_plan_new(), *m;
+        mk_plan_entry e[3];
+        mk_textpage *x = NULL;
+        mk_quad a, k;
+        float seg[4];
+        int two[2] = { 0, 0 };
+        memset(e, 0, sizeof e);
+        e[0].blank = 1; e[1].rotate = turn; e[2].rotate = -90;
+        MK_CHECK_INT(t, mk_open_memory((const unsigned char *)pdf, len, NULL, NULL, &s), MK_OK);
+        MK_CHECK_INT(t, mk_text_page(s, 0, MK_TEXT_NO_ALT, &x), MK_OK);
+        a = x->ch[0].quad; k = x->ch[5].quad;
+        seg[0] = box_q(&k).x0; seg[1] = box_q(&k).y0; seg[2] = box_q(&k).x1; seg[3] = box_q(&k).y1;
+        mk_text_free(x); x = NULL;
+        mk_vp_add_expect(p, "01012345678", "phone");
+        mk_vp_add_area(p, 0, &a, 1, 0); mk_vp_add_kept(p, 0, &k, 1, "page", "x"); mk_vp_add_kept(p, -1, NULL, 0, "info", "y"); mk_vp_add_seg(p, 0, seg); mk_vp_add_shared(p, two, 1, two + 1, 1);
+        mk_verify_plan_options(p, 1, 1);
+        m = mk_verify_plan_now(s, p, e, 3);
+        MK_CHECK_INT(t, mk_pages_apply(s, e, 3, MK_PAGES_BM_KEEP, NULL), MK_OK);
+        MK_CHECK(t, m != NULL);
+        MK_CHECK_INT(t, m->n_area, 2); MK_CHECK_INT(t, m->n_kept, 3); MK_CHECK_INT(t, m->n_seg, 2); MK_CHECK_INT(t, m->n_expect, 1); MK_CHECK_INT(t, m->expect_pages, 3);
+        MK_CHECK_INT(t, m->n_shared, 1); MK_CHECK_INT(t, m->shared[0].nb, 2);
+        MK_CHECK_INT(t, m->area[0].page, 1); MK_CHECK_INT(t, m->area[1].page, 2); MK_CHECK_INT(t, m->kept[1].page, 2); MK_CHECK_INT(t, m->kept[2].page, -1);
+        MK_CHECK_INT(t, mk_text_page(s, 1, MK_TEXT_NO_ALT, &x), MK_OK);
+        MK_CHECK(t, same_box(box_q(&m->area[0].q[0]), box_q(&x->ch[0].quad)));
+        MK_CHECK(t, same_box(box_q(&m->kept[0].q[0]), box_q(&x->ch[5].quad)));
+        { mk_rect g = { m->seg[0].x0, m->seg[0].y0, m->seg[0].x1, m->seg[0].y1 }; MK_CHECK(t, same_box(g, box_q(&x->ch[5].quad))); }
+        mk_text_free(x); x = NULL;
+        MK_CHECK_INT(t, mk_text_page(s, 2, MK_TEXT_NO_ALT, &x), MK_OK);
+        MK_CHECK(t, same_box(box_q(&m->area[1].q[0]), box_q(&x->ch[0].quad)));
+        mk_text_free(x);
+        mk_verify_plan_free(m);
+        m = mk_verify_plan_now(s, p, e, 1);                                          /* its page is taken out: the strings still have to be gone */
+        MK_CHECK_INT(t, m->n_area, 0); MK_CHECK_INT(t, m->n_kept, 1); MK_CHECK_INT(t, m->n_shared, 0); MK_CHECK_INT(t, m->n_expect, 1); MK_CHECK_INT(t, m->expect_pages, 1);
+        mk_verify_plan_free(m); mk_verify_plan_free(p);
+        mk_close(s);
+    }
+}
+
 static void t_loose(mk_test *t)
 {
     loose(t, "900101-1234567", "R9001011234567");
@@ -382,6 +439,7 @@ const mk_test_case mk_tests_verify[] = {
     { "verify.many", t_many },
     { "verify.full_list", t_full_list },
     { "verify.remaining", t_remaining },
+    { "verify.moved", t_moved },
     { "verify.areas", t_areas },
     { "verify.revisions_raw", t_revisions_and_raw },
     { "verify.refuse", t_refuse },

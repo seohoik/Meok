@@ -77,6 +77,7 @@ typedef struct RMsg {                                       /* one answer of a j
     char      path[1040];
     int       a, b, c;                                      /* apply: pages touched, warnings counted; save: unverified */
     RMark    *fm;  int nfm;                                 /* fix: the marks found on the pages the verifier named */
+    int      *from, nfrom;                                  /* save: 1.1, a save of the organiser: which page (1-based; 0: none) of the document each page of the file is */
     int       backups;                                      /* save: 1.0.3, the copies of the original in the backup folder; backups: how many could not be deleted (a: deleted) */
     mk_progress *prog;                                      /* scan and apply: the progress block the UI polled (freed with the message) */
 } RMsg;
@@ -212,7 +213,8 @@ void        vd_note_warning(int code_id, const wchar_t *text);  // the apply's w
 /* the doc thread's side of the save (annot_ui.c calls these inside its AJ_SAVE job) */
 const struct mk_verify_plan *red_fix_plan(void);            // 1.1: what "mark all remaining" goes by
 const struct mk_verify_plan *red_save_plan(void);           // the plan of the last redaction, or NULL
-void        red_save_done(unsigned doc, int status, const char *report_json, const char *path, const char *last_error);
+mk_status   red_plan_now(mk_session *s, const mk_plan_entry *pages, int n, const struct mk_verify_plan **out);      // 1.1: the same for the document as it is now and the pages that the save is about to write (NULL: all); the caller frees it; not MK_OK: do not save
+void        red_save_done(unsigned doc, int status, const char *report_json, const char *path, const char *last_error, const mk_plan_entry *pages, int n);
 int         red_plan_pending(void);                         // 1.1: a redaction or a cleaning is in the document and not in a file yet
 int         red_plan_room(void);                            // 1.1: 0 when there is no memory to keep the plan of one more redaction
 void        red_plan_push(struct mk_verify_plan *plan, const char *san_json);   // the apply job hands over what the file must satisfy now (NULL: only cleaned) and the sanitise report that the record lists

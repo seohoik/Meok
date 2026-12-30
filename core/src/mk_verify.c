@@ -65,7 +65,7 @@ void mk_verify_plan_free(mk_verify_plan *p)
     if (!p) return;
     for (i = 0; i < p->n_area; i++) free(p->area[i].q);
     for (i = 0; i < p->n_expect; i++) { free(p->expect[i]); free(p->etype[i]); }
-    for (i = 0; i < p->n_kept; i++) { free(p->kept[i].q); free(p->kept[i].where); free(p->kept[i].text); }
+    for (i = 0; i < p->n_kept; i++) { free(p->kept[i].q); free(p->kept[i].where); free(p->kept[i].text); mk_under_free(p->kept[i].under); }
     for (i = 0; i < p->n_shared; i++) { free(p->shared[i].blanked); free(p->shared[i].other); }
     free(p->area); free(p->expect); free(p->etype); free(p->eglobal); free(p->kept); free(p->shared); free(p->seg); free(p->no_text); mk_strix_free(&p->xi);
     free(p);
@@ -120,7 +120,7 @@ void mk_vp_prune_kept(mk_verify_plan *p)
             if (text_covers(p->expect[i], p->kept[k].text) || text_covers(p->kept[k].text, p->expect[i])) drop = 1;
         }
         if (drop) {
-            free(p->kept[k].q); free(p->kept[k].where); free(p->kept[k].text);
+            free(p->kept[k].q); free(p->kept[k].where); free(p->kept[k].text); mk_under_free(p->kept[k].under);
         } else {
             if (w != k) p->kept[w] = p->kept[k];
             w++;
@@ -194,7 +194,7 @@ int mk_vp_add_kept(mk_verify_plan *p, int page, const mk_quad *q, int n, const c
     mk_vp_kept *k;
     if (grow((void **)&p->kept, &p->cap_kept, p->n_kept, sizeof *p->kept) != 0) return -1;
     k = &p->kept[p->n_kept];
-    k->page = page; k->n = n; k->q = n > 0 ? dupq(q, n) : NULL; k->where = dup(where); k->text = dup(text);
+    k->page = page; k->n = n; k->q = n > 0 ? dupq(q, n) : NULL; k->where = dup(where); k->text = dup(text); k->under = NULL;
     p->n_kept++;
     return 0;
 }

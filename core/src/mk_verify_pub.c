@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "mk_text.h"
 #include "mk_verify.h"
 
 mk_status mk_verify_plan_add_kept(struct mk_verify_plan *p, int page0, const mk_quad *q, int n, const char *where, const char *text_utf8)
@@ -78,7 +79,7 @@ mk_verify_plan *mk_verify_plan_copy(const mk_verify_plan *p)
     c->cap_area = c->n_area; c->cap_expect = c->n_expect; c->cap_kept = c->n_kept; c->cap_shared = c->n_shared; c->cap_seg = c->seg ? c->n_seg : 0;
     for (i = 0; i < c->n_area; i++) c->area[i].q = (mk_quad *)dupn(p->area[i].q, p->area[i].n, sizeof(mk_quad), &bad);
     for (i = 0; i < c->n_expect; i++) { c->expect[i] = dups(p->expect[i], &bad); c->etype[i] = dups(p->etype[i], &bad); }
-    for (i = 0; i < c->n_kept; i++) { c->kept[i].q = (mk_quad *)dupn(p->kept[i].q, p->kept[i].n, sizeof(mk_quad), &bad); c->kept[i].where = dups(p->kept[i].where, &bad); c->kept[i].text = dups(p->kept[i].text, &bad); }
+    for (i = 0; i < c->n_kept; i++) { c->kept[i].q = (mk_quad *)dupn(p->kept[i].q, p->kept[i].n, sizeof(mk_quad), &bad); c->kept[i].where = dups(p->kept[i].where, &bad); c->kept[i].text = dups(p->kept[i].text, &bad); c->kept[i].under = mk_under_copy(p->kept[i].under); }
     for (i = 0; i < c->n_shared; i++) { c->shared[i].blanked = (int *)dupn(p->shared[i].blanked, p->shared[i].nb, sizeof(int), &bad); c->shared[i].other = (int *)dupn(p->shared[i].other, p->shared[i].no, sizeof(int), &bad); }
     if (bad) { mk_verify_plan_free(c); return NULL; }
     return c;
@@ -94,4 +95,143 @@ mk_verify_plan *mk_verify_plan_words(const mk_verify_plan *p)
     for (i = 0; i < c->n_shared; i++) { free(c->shared[i].blanked); free(c->shared[i].other); }
     c->n_area = c->n_shared = c->n_seg = 0;
     return c;
+}
+
+/* 1.1: a plan speaks of places, and between the redaction and its save the pages may change: a line is edited, a page is taken out or turned in the organiser. The marked places go with their pages; what
+ * was left on purpose is looked for where it is now, as a mark of the window is (mk_under.c), or a number that only moved would count as one that was missed. */
+
+/* What the places that were left on purpose hold, read right after the redaction. One that cannot be read stays where it is, which is the strict side: it excuses less. */
+void mk_verify_plan_note_kept(mk_session *s, mk_verify_plan *p)
+{
+    mk_textpage *t = NULL;
+    int i, at = -1;
+    for (i = 0; s && p && i < p->n_kept; i++) {
+        mk_vp_kept *k = &p->kept[i];
+        if (k->page < 0 || k->under || !k->q) continue;
+        if (k->page != at) { mk_text_free(t); t = NULL; at = k->page; if (mk_text_page(s, at, MK_TEXT_NO_ALT, &t) != MK_OK) t = NULL; }
+        if (t) k->under = mk_under_read(t, k->q, k->n);
+    }
+    mk_text_free(t);
+}
+
+static void kept_follow(mk_session *s, mk_verify_plan *c)
+{
+    mk_textpage *t = NULL;
+    int i, at = -1;
+    for (i = 0; i < c->n_kept; i++) {
+        mk_vp_kept *k = &c->kept[i];
+        mk_quad *to = NULL;
+        int n = 0;
+        if (k->page < 0 || !k->under) continue;
+        if (k->page != at) { mk_text_free(t); t = NULL; at = k->page; if (mk_text_page(s, at, MK_TEXT_NO_ALT, &t) != MK_OK) t = NULL; }
+        if (t && mk_under_follow(t, k->under, k->q, k->n, &to, &n) == MK_UNDER_MOVED) { free(k->q); k->q = to; k->n = n; } else free(to);
+    }
+    mk_text_free(t);
+}
+
+void mk_quads_turn(mk_quad *q, int n, int turn, float w, float h)
+{
+    int i, k;
+    turn = (turn % 360 + 360) % 360;
+    for (i = 0; i < n; i++) for (k = 0; k < 4; k++) {
+        float *p = &q[i].ulx + 2 * k, x = p[0], y = p[1];
+        if (turn == 90) { p[0] = h - y; p[1] = x; }
+        else if (turn == 180) { p[0] = w - x; p[1] = h - y; }
+        else if (turn == 270) { p[0] = y; p[1] = w - x; }
+    }
+}
+
+typedef struct { const mk_plan_entry *e; int np, *first, *next; float *w, *h; } pmap;            /* first[page]: the first place that shows it, next[place]: another one; -1: none */
+
+static int pmap_init(pmap *m, mk_session *s, const mk_plan_entry *e, int n)
+{
+    int i, k;
+    m->e = e; m->np = mk_page_count(s);
+    m->first = (int *)malloc((size_t)(m->np + 1) * sizeof(int)); m->next = (int *)malloc((size_t)(n + 1) * sizeof(int));
+    m->w = (float *)calloc((size_t)m->np + 1, sizeof(float)); m->h = (float *)calloc((size_t)m->np + 1, sizeof(float));
+    if (!m->first || !m->next || !m->w || !m->h) return -1;
+    for (i = 0; i < m->np; i++) m->first[i] = -1;
+    for (k = n - 1; k >= 0; k--) {
+        mk_rect r;
+        int pg = e[k].page;
+        m->next[k] = -1;
+        if (e[k].blank || e[k].src != 0 || pg < 0 || pg >= m->np) continue;
+        m->next[k] = m->first[pg]; m->first[pg] = k;
+        if (e[k].rotate % 360 && m->w[pg] <= 0) { if (mk_page_box(s, pg, &r) != MK_OK) return -1; m->w[pg] = r.x1 - r.x0; m->h[pg] = r.y1 - r.y0; }
+    }
+    return 0;
+}
+
+static int pmap_first(const pmap *m, int page) { return page >= 0 && page < m->np ? m->first[page] : -1; }
+
+static int ints_map(const pmap *m, const int *from, int n, int **out, int *nout)
+{
+    int i, k, c = 0;
+    for (i = 0; i < n; i++) for (k = pmap_first(m, from[i]); k >= 0; k = m->next[k]) c++;
+    if (!(*out = (int *)malloc((size_t)(c + 1) * sizeof(int)))) return -1;
+    for (c = 0, i = 0; i < n; i++) for (k = pmap_first(m, from[i]); k >= 0; k = m->next[k]) (*out)[c++] = k;
+    *nout = c;
+    return 0;
+}
+
+static int plan_map(mk_verify_plan *c, const mk_verify_plan *p, const pmap *m, int n)              /* c: a copy of p without the parts that belong to a page */
+{
+    int i, k, r = 0;
+    for (i = 0; i < p->n_area && !r; i++) for (k = pmap_first(m, p->area[i].page); k >= 0 && !r; k = m->next[k]) {
+        const mk_vp_area *a = &p->area[i];
+        r = mk_vp_add_area(c, k, a->q, a->n, a->raster);
+        if (!r && c->area[c->n_area - 1].q) mk_quads_turn(c->area[c->n_area - 1].q, a->n, m->e[k].rotate, m->w[a->page], m->h[a->page]);
+    }
+    for (i = 0; i < p->n_kept && !r; i++) {
+        const mk_vp_kept *a = &p->kept[i];
+        if (a->page < 0) { r = mk_vp_add_kept(c, a->page, a->q, a->n, a->where, a->text); continue; }
+        for (k = pmap_first(m, a->page); k >= 0 && !r; k = m->next[k]) {
+            r = mk_vp_add_kept(c, k, a->q, a->n, a->where, a->text);
+            if (!r && c->kept[c->n_kept - 1].q) mk_quads_turn(c->kept[c->n_kept - 1].q, a->n, m->e[k].rotate, m->w[a->page], m->h[a->page]);
+        }
+    }
+    for (i = 0; i < p->n_seg && !r; i++) for (k = pmap_first(m, p->seg[i].page); k >= 0 && !r; k = m->next[k]) {
+        const mk_vp_seg *g = &p->seg[i];
+        mk_quad q = {g->x0, g->y0, g->x1, g->y0, g->x0, g->y1, g->x1, g->y1};
+        float b[4];
+        mk_quads_turn(&q, 1, m->e[k].rotate, m->w[g->page], m->h[g->page]);
+        b[0] = q.ulx < q.lrx ? q.ulx : q.lrx; b[1] = q.uly < q.lry ? q.uly : q.lry; b[2] = q.ulx < q.lrx ? q.lrx : q.ulx; b[3] = q.uly < q.lry ? q.lry : q.uly;
+        r = mk_vp_add_seg(c, k, b);
+    }
+    for (i = 0; i < p->n_shared && !r; i++) {
+        int *b = NULL, *o = NULL, nb = 0, no = 0;
+        r = ints_map(m, p->shared[i].blanked, p->shared[i].nb, &b, &nb) || ints_map(m, p->shared[i].other, p->shared[i].no, &o, &no) || (nb > 0 && no > 0 && mk_vp_add_shared(c, b, nb, o, no) != 0) ? -1 : 0;
+        free(b); free(o);
+    }
+    if (!r && p->no_text) {
+        if (!(c->no_text = (unsigned char *)calloc((size_t)n + 1, 1))) return -1;
+        c->n_no_text = n;
+        for (i = 0; i < p->n_no_text; i++) for (k = pmap_first(m, i); k >= 0; k = m->next[k]) c->no_text[k] = p->no_text[i];
+    }
+    return r;
+}
+
+/* The plan for the document as it is now, and for the pages that a save is about to put in this order (e, n; NULL: as they are). A plan of its own; NULL: no memory, and nothing may be saved then. */
+mk_verify_plan *mk_verify_plan_now(mk_session *s, const mk_verify_plan *p, const mk_plan_entry *e, int n)
+{
+    mk_verify_plan *c = mk_verify_plan_copy(p), *d;
+    pmap m;
+    int i, bad;
+    if (!s || !c) { mk_verify_plan_free(c); return NULL; }
+    kept_follow(s, c);
+    if (!e) return c;
+    memset(&m, 0, sizeof m);
+    d = mk_verify_plan_words(c);
+    bad = !d || pmap_init(&m, s, e, n) != 0;
+    if (d) {
+        for (i = 0; i < d->n_kept; i++) { free(d->kept[i].q); free(d->kept[i].where); free(d->kept[i].text); mk_under_free(d->kept[i].under); }
+        d->n_kept = 0;
+        free(d->no_text); d->no_text = NULL; d->n_no_text = 0;
+        if (d->expect_pages > 0) d->expect_pages = n;
+        if (!bad) bad = plan_map(d, c, &m, n) != 0;
+    }
+    free(m.first); free(m.next); free(m.w); free(m.h);
+    mk_verify_plan_free(c);
+    if (bad) { mk_verify_plan_free(d); return NULL; }
+    return d;
 }

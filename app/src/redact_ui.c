@@ -770,7 +770,7 @@ static int apply_job(mk_session *s, void *arg)
         mk_json_out red, rep, all;
         mk_status st;
         const struct mk_verify_plan *before = red_save_plan();                /* the plan of an earlier apply that is still unsaved: a copy of it is extended, so that its strings are still proved */
-        struct mk_verify_plan *kp = before || !a->again ? mk_verify_plan_copy(before) : mk_verify_plan_words(red_fix_plan());      /* 1.1: a copy, because Ctrl+Z goes back to the state that the earlier plan speaks of; also for a cleaning, which left the earlier redaction unchecked */
+        struct mk_verify_plan *kp = before ? mk_verify_plan_now(s, before, NULL, 0) : a->again ? mk_verify_plan_words(red_fix_plan()) : NULL;      /* 1.1: a copy, because Ctrl+Z goes back to the state that the earlier plan speaks of; also for a cleaning, which left the earlier redaction unchecked */
         double t0 = app_ms();
         while (a->delay > 0 && !a->prog->abort) { Sleep(10); a->delay -= 10; }          /* a test makes an apply long enough to cancel */
         mk_json_init(&red); mk_json_init(&rep); mk_json_init(&all);
@@ -797,6 +797,7 @@ static int apply_job(mk_session *s, void *arg)
         } else {
             m->ok = 1;
             if (a->n == 0 && !before) { mk_verify_plan_free(kp); kp = NULL; }      /* a cleaning without marks has nothing to prove: that save is reported as not verified */
+            mk_verify_plan_note_kept(s, kp);                                       /* 1.1: what was left on purpose is found again when its line is edited before the save */
             red_plan_push(kp, mk_json_complete(&rep) ? mk_json_cstr(&rep) : NULL);
             mk_json_begin_object(&all);
             mk_json_key(&all, "red");
@@ -1081,7 +1082,7 @@ static int fix_job(mk_session *s, void *arg)
 {
     FixArg *a = (FixArg *)arg;
     RMsg *m = (RMsg *)calloc(1, sizeof *m);
-    const struct mk_verify_plan *plan = red_fix_plan();
+    struct mk_verify_plan *plan = s && red_fix_plan() ? mk_verify_plan_now(s, red_fix_plan(), NULL, 0) : NULL;
     FixFill f = {m, 0, NULL};
     int i, np = s ? mk_page_count(s) : 0;
     if (!m) goto done;
@@ -1105,6 +1106,7 @@ static int fix_job(mk_session *s, void *arg)
     }
     if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { for (i = 0; i < m->nfm; i++) free(m->fm[i].q); free(m->fm); free(m); }
 done:
+    mk_verify_plan_free(plan);
     free(f.found);
     free(a->page); free(a->ocr); free(a);
     return 0;

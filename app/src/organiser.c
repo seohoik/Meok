@@ -63,7 +63,7 @@ static const wchar_t *const k_tko[OT__COUNT] = {
     [OT_E_DAMAGED] = L"파일이 손상되어 일부만 읽었습니다. 원본은 그대로 두고, 저장할 때는 새 파일로 저장합니다. 「다른 이름으로…」를 누르세요.",
     [OT_F_PDF] = L"PDF 파일", [OT_F_IMG] = L"그림 파일", [OT_E_LIMIT] = L"한 번에 %d개까지만 추가할 수 있습니다.", [OT_BLANK_LABEL] = L"빈 쪽", [OT_SAVE_AS_SUFFIX] = L"_정리",
     [OT_EXTRACT] = L"선택한 쪽만 새 파일로…", [OT_EXTRACT_SUFFIX] = L"_추출",
-    [OT_E_EXTRACT_NONE] = L"뽑을 쪽이 없습니다. 이 문서의 쪽을 하나 이상 고른 뒤 다시 누르세요(범위로 선택… 도 쓸 수 있습니다).",
+    [OT_E_EXTRACT_NONE] = L"뽑을 쪽이 없습니다. 쪽을 하나 이상 고른 뒤 다시 누르세요(범위로 선택… 도 쓸 수 있습니다).",
 };
 static const wchar_t *const k_ten[OT__COUNT] = {
     [OT_TITLE] = L"Organise pages · %ls", [OT_ADD_PDF] = L"Add PDF…", [OT_BLANK] = L"Blank page", [OT_ADD_IMG] = L"Add picture…", [OT_UNDO] = L"↶", [OT_REDO] = L"↷",
@@ -77,7 +77,7 @@ static const wchar_t *const k_ten[OT__COUNT] = {
     [OT_E_DAMAGED] = L"The file is damaged and was partly recovered. The original stays as it is; saving writes a new file. Choose \"Save as…\".",
     [OT_F_PDF] = L"PDF files", [OT_F_IMG] = L"Pictures", [OT_E_LIMIT] = L"At most %d files can be added at once.", [OT_BLANK_LABEL] = L"Blank", [OT_SAVE_AS_SUFFIX] = L"_organised",
     [OT_EXTRACT] = L"Save selected pages as…", [OT_EXTRACT_SUFFIX] = L"_extract",
-    [OT_E_EXTRACT_NONE] = L"No page to extract. Select one or more pages of this document, then press it again (Select range… also works).",
+    [OT_E_EXTRACT_NONE] = L"No page to extract. Select one or more pages, then press it again (Select range… also works).",
 };
 static const wchar_t *TX(int id) { return ui_is_ko() ? k_tko[id] : k_ten[id]; }
 
@@ -793,18 +793,33 @@ static void drop_files(wchar_t **paths, int n, int slot) { begin_insert(paths, n
 
 /* ------------------------------------------------------------------ extract the selected pages into a new file (WP-2.7, C40) */
 
+/* The pages of the plan as a save takes them. sel: only the selected ones. *n: how many. */
+static mk_plan_entry *plan_entries(int sel, int *n)
+{
+    mk_plan_entry *pl = (mk_plan_entry *)calloc((size_t)og.plan.n + 1, sizeof *pl);
+    int i, k = 0;
+    for (i = 0; pl && i < og.plan.n; i++) {
+        const OEnt *e = &og.plan.e[i];
+        if (e->removed || (sel && !e->sel)) continue;
+        pl[k].src = e->blank ? 0 : e->src;
+        pl[k].page = e->blank ? 0 : e->page;
+        pl[k].rotate = e->rot;
+        pl[k].blank = e->blank;
+        if (e->blank) { pl[k].w = e->w; pl[k].h = e->h; }
+        k++;
+    }
+    *n = k;
+    return pl;
+}
+
 static void act_extract(const wchar_t *given)
 {
-    int *pages, n = 0, i;
+    mk_plan_entry *pages;
+    int n = 0;
     wchar_t file[1040], dir[1040], *dot;
     char *u;
     if (busy() || red_busy_say()) return;
-    pages = (int *)malloc((size_t)(og.plan.n > 0 ? og.plan.n : 1) * sizeof(int));
-    if (!pages) return;
-    for (i = 0; i < og.plan.n; i++) {                                    /* the pages of this document, in the order of the window; added files and blank pages are not in the file on disk */
-        const OEnt *e = &og.plan.e[i];
-        if (e->sel && !e->blank && e->src == 0) pages[n++] = e->page;
-    }
+    if (!(pages = plan_entries(1, &n))) { say(err_text("INTERNAL"), 1); return; }      /* 1.1: the pages as the window shows them, turned ones, blank ones and those of added files too; these were left out without a word */
     if (n == 0) { say(TX(OT_E_EXTRACT_NONE), 1); free(pages); return; }
     _snwprintf(file, 1040, L"%ls", base_name(frame_path()));
     dot = wcsrchr(file, L'.');
@@ -838,7 +853,7 @@ static void do_save(int as_new, const wchar_t *given)
 {
     wchar_t target[1040];
     mk_plan_entry *pl;
-    int i, k = 0, same, allow, flags, kept = op_kept(&og.plan), red = red_redacted_unsaved(), keep_bak;
+    int k = 0, same, allow, flags, kept = op_kept(&og.plan), red = red_redacted_unsaved(), keep_bak;
     char *u;
     if (busy() || red_busy_say()) return;
     if (kept < 1) { say(TX(OT_E_NONE), 1); return; }
@@ -884,18 +899,7 @@ static void do_save(int as_new, const wchar_t *given)
     else allow = same || !(as_new && given && given[0]);                                               /* the dialog already asked before replacing; a script's name must be free */
     keep_bak = (hist_profile()[0] || og.has_backup_dir) && settings_num("BackupDays") != 0 && !red && !frame_is_private();
     flags = og.bm && og.has_foreign ? MK_PAGES_BM_BYFILE : MK_PAGES_BM_KEEP;
-    pl = (mk_plan_entry *)calloc((size_t)kept, sizeof *pl);
-    if (!pl) return;
-    for (i = 0; i < og.plan.n; i++) {
-        const OEnt *e = &og.plan.e[i];
-        if (e->removed) continue;
-        pl[k].src = e->blank ? 0 : e->src;
-        pl[k].page = e->blank ? 0 : e->page;
-        pl[k].rotate = e->rot;
-        pl[k].blank = e->blank;
-        if (e->blank) { pl[k].w = e->w; pl[k].h = e->h; }
-        k++;
-    }
+    if (!(pl = plan_entries(0, &k))) { say(err_text("INTERNAL"), 1); return; }
     u = app_w_to_utf8(target);
     if (u && !red_busy_say()) {                                                /* asked again: a redaction may have been started while the file dialog was open */
         og.saving = 1;
@@ -968,6 +972,7 @@ static void on_saved(dt_osaved *r)
         } else {
             save_error_text(r, m, 420);
             say(m, 1);
+            if (r->contents > 0) red_doc_state(red_state(), r->state, r->contents, 0);          /* 1.1: the pages were moved and moved back, which counts as a change: a mark that is made now belongs to them */
         }
         update_state();
     }
@@ -1924,7 +1929,7 @@ void org_save_page(int page0)
     ofn.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_EXPLORER | OFN_NOCHANGEDIR | frame_dialog_flags();
     if (!GetSaveFileNameW(&ofn)) return;
     u = app_w_to_utf8(file);
-    if (u) dt_org_extract(&page0, 1, u, frame_doc(), 2);
+    if (u) { mk_plan_entry e = {0, page0, 0, 0, 0, 0}; dt_org_extract(&e, 1, u, frame_doc(), 2); }
     free(u);
 }
 
@@ -2102,7 +2107,7 @@ int org_selftest(char **t, int n)
         int p = atoi(t[1]) - 1;
         st_resolve(t[2], w, 1040);
         u = app_w_to_utf8(w);
-        if (u) dt_org_extract(&p, 1, u, frame_doc(), 2);
+        if (u) { mk_plan_entry e = {0, p, 0, 0, 0, 0}; dt_org_extract(&e, 1, u, frame_doc(), 2); }
         free(u);
         return 1;
     }

@@ -247,29 +247,16 @@ static pdf_document *document_from_image(fz_context *ctx, const unsigned char *b
     return pdf;
 }
 
-mk_status mk_pages_attach(mk_session *s, const char *path_utf8, const char *password, int *src_index)
+static mk_status attach_bytes(mk_session *s, unsigned char *bytes, size_t len, const char *path_utf8, const char *password, int *src_index)        /* takes bytes, also on failure */
 {
-    unsigned char *bytes = NULL;
-    size_t len = 0;
-    mk_oserr e;
     mk_source *src = NULL;
-    fz_context *ctx;
+    fz_context *ctx = s->ctx;
     fz_stream *stm = NULL;
     fz_document *doc = NULL;
     mk_status st = MK_OK;
     int needs_pw = 0, wrong_pw = 0, is_pdf;
 
-    if (!s || !path_utf8 || !path_utf8[0]) return mk_fail(s, MK_E_ARG, "FILE_NOT_FOUND", "No file name was given.");
-    if (s->nsources >= MK_MAX_SOURCES) return mk_fail(s, MK_E_ARG, "TOO_MANY_SOURCES", "At most %d files can be added to one document.", MK_MAX_SOURCES);
-    ctx = s->ctx;
-    if (mk_os_read_all(path_utf8, MK_MAX_FILE, &bytes, &len, &e) != 0) {
-        switch (e.cls) {
-        case MK_OSE_NOT_FOUND: case MK_OSE_BAD_PATH: return mk_fail(s, MK_E_IO, "FILE_NOT_FOUND", "The file was not found: %s", path_utf8);
-        case MK_OSE_LOCKED: return mk_fail(s, MK_E_IO, "FILE_LOCKED", "The file is in use by another program and cannot be read: %s", path_utf8);
-        case MK_OSE_TOO_LARGE: return mk_fail(s, MK_E_UNSUPPORTED, "FILE_TOO_LARGE", "The file is larger than %u MB, the limit of this version: %s", MK_MAX_FILE >> 20, path_utf8);
-        default: return mk_fail(s, MK_E_IO, "CANNOT_READ", "The file cannot be read (%s): %s", mk_os_err_name(e.cls), path_utf8);
-        }
-    }
+    if (s->nsources >= MK_MAX_SOURCES) { free(bytes); return mk_fail(s, MK_E_ARG, "TOO_MANY_SOURCES", "At most %d files can be added to one document.", MK_MAX_SOURCES); }
     src = (mk_source *)calloc(1, sizeof *src);
     if (!src) { free(bytes); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
     default_name(src->name, sizeof src->name, path_utf8);
@@ -321,6 +308,24 @@ mk_status mk_pages_attach(mk_session *s, const char *path_utf8, const char *pass
     s->sources[++s->nsources] = src;
     if (src_index) *src_index = s->nsources;
     return MK_OK;
+}
+
+mk_status mk_pages_attach(mk_session *s, const char *path_utf8, const char *password, int *src_index)
+{
+    unsigned char *bytes = NULL;
+    size_t len = 0;
+    mk_oserr e;
+    if (!s || !path_utf8 || !path_utf8[0]) return mk_fail(s, MK_E_ARG, "FILE_NOT_FOUND", "No file name was given.");
+    if (s->nsources >= MK_MAX_SOURCES) return mk_fail(s, MK_E_ARG, "TOO_MANY_SOURCES", "At most %d files can be added to one document.", MK_MAX_SOURCES);
+    if (mk_os_read_all(path_utf8, MK_MAX_FILE, &bytes, &len, &e) != 0) {
+        switch (e.cls) {
+        case MK_OSE_NOT_FOUND: case MK_OSE_BAD_PATH: return mk_fail(s, MK_E_IO, "FILE_NOT_FOUND", "The file was not found: %s", path_utf8);
+        case MK_OSE_LOCKED: return mk_fail(s, MK_E_IO, "FILE_LOCKED", "The file is in use by another program and cannot be read: %s", path_utf8);
+        case MK_OSE_TOO_LARGE: return mk_fail(s, MK_E_UNSUPPORTED, "FILE_TOO_LARGE", "The file is larger than %u MB, the limit of this version: %s", MK_MAX_FILE >> 20, path_utf8);
+        default: return mk_fail(s, MK_E_IO, "CANNOT_READ", "The file cannot be read (%s): %s", mk_os_err_name(e.cls), path_utf8);
+        }
+    }
+    return attach_bytes(s, bytes, len, path_utf8, password, src_index);
 }
 
 /* ================================================================== the catalog, taken aside and put back (appendix B3) */
@@ -1178,10 +1183,7 @@ mk_status mk_pages_apply(mk_session *s, const mk_plan_entry *plan, int n, int fl
 
 /* ================================================================== extract and split */
 
-/* The document as it is now (unsaved edits included) as a file image: the bytes it was opened from when nothing changed, else a
- * snapshot written without garbage collection (so that nothing is renumbered under the session) inside an operation that is
- * abandoned. The caller owns *img. */
-static mk_status session_image(mk_session *s, unsigned char **img, size_t *len)
+static mk_status doc_image(mk_session *s, pdf_document *pdf, int encrypt, size_t hint, unsigned char **img, size_t *len)          /* the document as it is, written into memory */
 {
     fz_context *ctx = s->ctx;
     unsigned char *copy = NULL;
@@ -1189,19 +1191,6 @@ static mk_status session_image(mk_session *s, unsigned char **img, size_t *len)
     fz_buffer *buf = NULL;
     fz_output *out = NULL;
     int begun = 0, failed = 0;
-    *img = NULL;
-    *len = 0;
-    if (s->streamed || !s->bytes)        /* WP-2.4: a file above MK_MAX_FILE is read in place and never copied into memory (design 4.3) */
-        return mk_fail(s, MK_E_UNSUPPORTED, "FILE_TOO_LARGE_TASK", "This task needs the whole file in memory and cannot be done on a file above %u MB. Split the file or shrink it first.", MK_MAX_FILE >> 20);
-    if (!mk_is_dirty(s)) {
-        copy = (unsigned char *)malloc(s->nbytes + 1);
-        if (!copy) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
-        memcpy(copy, s->bytes, s->nbytes);
-        copy[s->nbytes] = 0;
-        *img = copy;
-        *len = s->nbytes;
-        return MK_OK;
-    }
     fz_var(buf); fz_var(out); fz_var(begun);
     fz_try(ctx) {
         pdf_write_options wo = pdf_default_write_options;
@@ -1213,11 +1202,12 @@ static mk_status session_image(mk_session *s, unsigned char **img, size_t *len)
         wo.do_clean = 0;
         wo.do_sanitize = 0;
         wo.do_appearance = 0;
-        pdf_begin_operation(ctx, s->pdf, "pages.snapshot");
+        wo.do_encrypt = encrypt;
+        pdf_begin_operation(ctx, pdf, "pages.snapshot");
         begun = 1;
-        buf = fz_new_buffer(ctx, s->nbytes + 4096);
+        buf = fz_new_buffer(ctx, hint + 4096);
         out = fz_new_output_with_buffer(ctx, buf);
-        pdf_write_document(ctx, s->pdf, out, &wo);
+        pdf_write_document(ctx, pdf, out, &wo);
         fz_close_output(ctx, out);
         n = fz_buffer_storage(ctx, buf, &data);
         copy = (unsigned char *)malloc(n + 1);
@@ -1228,7 +1218,7 @@ static mk_status session_image(mk_session *s, unsigned char **img, size_t *len)
     fz_always(ctx) {
         fz_drop_output(ctx, out);
         fz_drop_buffer(ctx, buf);
-        if (begun) { fz_try(ctx) pdf_abandon_operation(ctx, s->pdf); fz_catch(ctx) failed = 1; }
+        if (begun) { fz_try(ctx) pdf_abandon_operation(ctx, pdf); fz_catch(ctx) failed = 1; }
     }
     fz_catch(ctx) { free(copy); return mk_fail_fz(s, ctx, MK_E_INTERNAL, "INTERNAL", "the current state of the document could not be copied"); }
     if (failed) { free(copy); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "the snapshot operation could not be closed"); }
@@ -1237,18 +1227,42 @@ static mk_status session_image(mk_session *s, unsigned char **img, size_t *len)
     return MK_OK;
 }
 
-mk_status mk_pages_extract_ex(mk_session *s, const int *pages, int n, const char *target_utf8, const mk_save_opts *o, mk_json_out *report)
+/* The document as it is now (unsaved edits included) as a file image: the bytes it was opened from when nothing changed, else a
+ * snapshot written without garbage collection (so that nothing is renumbered under the session) inside an operation that is
+ * abandoned. The caller owns *img. */
+static mk_status session_image(mk_session *s, unsigned char **img, size_t *len)
+{
+    unsigned char *copy;
+    *img = NULL;
+    *len = 0;
+    if (s->streamed || !s->bytes)        /* WP-2.4: a file above MK_MAX_FILE is read in place and never copied into memory (design 4.3) */
+        return mk_fail(s, MK_E_UNSUPPORTED, "FILE_TOO_LARGE_TASK", "This task needs the whole file in memory and cannot be done on a file above %u MB. Split the file or shrink it first.", MK_MAX_FILE >> 20);
+    if (mk_is_dirty(s)) return doc_image(s, s->pdf, PDF_ENCRYPT_KEEP, s->nbytes, img, len);
+    copy = (unsigned char *)malloc(s->nbytes + 1);
+    if (!copy) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
+    memcpy(copy, s->bytes, s->nbytes);
+    copy[s->nbytes] = 0;
+    *img = copy;
+    *len = s->nbytes;
+    return MK_OK;
+}
+
+mk_status mk_pages_extract_plan(mk_session *s, const mk_plan_entry *plan, int n, const char *target_utf8, const mk_save_opts *o, mk_json_out *report)
 {
     mk_session *s2 = NULL;
-    mk_plan_entry *plan;
+    mk_plan_entry *to = NULL;
     unsigned char *img = NULL;
     size_t len = 0;
     mk_status st;
-    int i, count;
-    if (!s || !pages || n < 1 || !target_utf8 || !target_utf8[0]) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "No pages were given to extract.");
+    int i, count, src, at[MK_MAX_SOURCES + 1] = { 0 };                     /* the place of each attached file among those of the copy: only the ones that are used go along */
+    if (!s || !plan || n < 1 || !target_utf8 || !target_utf8[0]) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "No pages were given to extract.");
     count = mk_page_count(s);
-    for (i = 0; i < n; i++)
-        if (pages[i] < 0 || pages[i] >= count) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "page %d is outside 1..%d", pages[i] + 1, count);
+    for (i = 0; i < n; i++) {
+        if (plan[i].blank) continue;
+        if (plan[i].src < 0 || plan[i].src > s->nsources) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "source %d was not added", plan[i].src);
+        if (plan[i].src > 0) continue;                                       /* mk_pages_apply looks at the page itself */
+        if (plan[i].page < 0 || plan[i].page >= count) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "page %d is outside 1..%d", plan[i].page + 1, count);
+    }
     if (s->damaged_src && mk_os_same_file(target_utf8, s->damaged_src))
         return mk_fail(s, MK_E_PERMISSION, "DAMAGED_SOURCE", "The source file is damaged and was only partly recovered, so it is not overwritten. "
                        "Save under another file name; the original stays as it is.");
@@ -1256,15 +1270,37 @@ mk_status mk_pages_extract_ex(mk_session *s, const int *pages, int n, const char
     if (st != MK_OK) return st;
     st = mk_open_owned(img, len, s->password, NULL, &s2);                 /* takes img, also on failure */
     if (st != MK_OK) return mk_fail(s, st, "INTERNAL", "the copy of the document could not be opened: %s", mk_last_error(NULL));
-    plan = (mk_plan_entry *)calloc((size_t)n, sizeof *plan);
-    if (!plan) { mk_close(s2); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
-    for (i = 0; i < n; i++) plan[i].page = pages[i];
-    st = mk_pages_apply(s2, plan, n, MK_PAGES_BM_KEEP, NULL);
-    free(plan);
+    to = (mk_plan_entry *)malloc((size_t)n * sizeof *to);
+    if (!to) st = mk_fail(s2, MK_E_INTERNAL, "INTERNAL", "out of memory");
+    for (i = 0; i < n && st == MK_OK; i++) {
+        to[i] = plan[i];
+        src = plan[i].blank ? 0 : plan[i].src;
+        if (src > 0 && !at[src]) {
+            st = doc_image(s, s->sources[src]->pdf, PDF_ENCRYPT_NONE, 0, &img, &len);
+            if (st != MK_OK) { snprintf(s2->err, sizeof s2->err, "%s", s->err); break; }
+            st = attach_bytes(s2, img, len, s->sources[src]->name, NULL, &at[src]);
+            if (st == MK_OK) mk_pages_source_name(s2, at[src], s->sources[src]->name);
+        }
+        to[i].src = at[src];
+    }
+    if (st == MK_OK) st = mk_pages_apply(s2, to, n, MK_PAGES_BM_KEEP, NULL);
+    free(to);
     if (st == MK_OK) st = mk_save(s2, target_utf8, o, report, NULL);
     if (st == MK_OK && ((s->signed_known && s->signed_n > 0) || mk_signed_fields(s) > 0)) mk_signed_notice_raise();     /* WP-2.9 (C14): the pieces of a signed document hold no valid signature */
     if (st != MK_OK) snprintf(s->err, sizeof s->err, "%s", s2->err);
     mk_close(s2);
+    return st;
+}
+
+mk_status mk_pages_extract_ex(mk_session *s, const int *pages, int n, const char *target_utf8, const mk_save_opts *o, mk_json_out *report)
+{
+    mk_plan_entry *plan = pages && n > 0 ? (mk_plan_entry *)calloc((size_t)n, sizeof *plan) : NULL;
+    mk_status st;
+    int i;
+    if (pages && n > 0 && !plan) return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory");
+    for (i = 0; plan && i < n; i++) plan[i].page = pages[i];
+    st = mk_pages_extract_plan(s, plan, n, target_utf8, o, report);
+    free(plan);
     return st;
 }
 

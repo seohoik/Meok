@@ -2142,16 +2142,7 @@ void pii_show(int on)
 }
 
 /* 1.1: a quarter turn or more, clockwise, of quads on a page that was shown w points wide and h high. The corners keep their names: the upper left one of a turned word is where the word begins. */
-void pii_turn_quads(mk_quad *q, int n, int turn, float w, float h)
-{
-    int i, k;
-    for (i = 0; i < n; i++) for (k = 0; k < 4; k++) {
-        float *p = &q[i].ulx + 2 * k, x = p[0], y = p[1];
-        if (turn == 90) { p[0] = h - y; p[1] = x; }
-        else if (turn == 180) { p[0] = w - x; p[1] = h - y; }
-        else if (turn == 270) { p[0] = y; p[1] = w - x; }
-    }
-}
+void pii_turn_quads(mk_quad *q, int n, int turn, float w, float h) { mk_quads_turn(q, n, turn, w, h); }
 
 /* 1.1: the items with the pages as they are now: one that stood on a page goes with it, one whose page was taken out goes, a page that is there twice has them twice */
 static void park_hits(RHit **h, int *n, const RPark *p)

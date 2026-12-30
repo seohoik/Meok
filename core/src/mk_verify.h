@@ -9,7 +9,7 @@
 /* What the saved file must satisfy. Built by mk_redact_apply_ex (marks, sanitise targets, shared images) and by the CLI (kept by choice, counts),
  * or loaded from a plan or scan document (mk_cmd_verify.c). Every string and array is owned by the plan. Pages are 0-based. */
 typedef struct { int page, n, raster; mk_quad *q; } mk_vp_area;                 /* a mark: its quads; raster with n == 0: the whole page was burnt into an image */
-typedef struct { int page, n; mk_quad *q; char *where; char *text; } mk_vp_kept;   /* a hit the person unchecked: page and quads, or (page -1) the place and text of a non-page hit */
+typedef struct { int page, n; mk_quad *q; char *where; char *text; mk_under *under; } mk_vp_kept;   /* a hit the person unchecked: page and quads, or (page -1) the place and text of a non-page hit */
 typedef struct { int nb, no; int *blanked, *other; } mk_vp_shared;              /* one image: the pages where it was blanked, the pages that still draw the original */
 typedef struct { int page; float x0, y0, x1, y1; } mk_vp_seg;                  /* WP-2.5 rework: the ink box of one character that a mark names and that was read from a picture (the slice mk_ocr.c cut from the pixels) */
 

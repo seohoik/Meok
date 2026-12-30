@@ -416,11 +416,11 @@ int         palette_match(const wchar_t *query, int *ids, int max);   /* the com
 typedef struct { unsigned doc; int src, page, rot, fw, fh; } dt_oitem;          /* page `page` of source `src` (0 = the document), turned by rot, fitted in fw x fh device pixels */
 typedef struct { dt_oitem key; int w, h; unsigned char *bgra; } dt_obitmap;
 typedef struct { unsigned doc; int tag, ok, src, pages; float *wh; char code[48], msg[640], path[1040]; } dt_oattached;     /* wh: pages pairs of width, height in points */
-typedef struct { unsigned doc; int kind, tag, ok, pages, undone; char code[48], msg[640], target[1040]; double apply_ms, save_ms; } dt_osaved;   /* kind 0 save, 1 extract */
+typedef struct { unsigned doc; int kind, tag, ok, pages, undone, state, contents; char code[48], msg[640], target[1040]; double apply_ms, save_ms; } dt_osaved;   /* kind 0 save, 1 extract; state, contents: 1.1, mk_change_count and mk_content_count after it */
 void        dt_org_attach(const char *path_utf8, unsigned doc, int tag);
 void        dt_org_set_thumbs(const dt_oitem *items, int n, unsigned doc);       /* replaces the whole wanted list */
 void        dt_org_save(const mk_plan_entry *plan, int n, int flags, const char *target_utf8, int allow_overwrite, int keep_backup, unsigned doc, int tag);
-void        dt_org_extract(const int *pages0, int n, const char *target_utf8, unsigned doc, int tag);
+void        dt_org_extract(const mk_plan_entry *plan, int n, const char *target_utf8, unsigned doc, int tag);
 void        dt_org_detach(unsigned doc);                                          /* drop the attached sources (the organiser was closed) */
 
 void        org_on_message(UINT msg, LPARAM lp);        /* WM_MK_ORG_*: from the frame, which has counted the result as handled */

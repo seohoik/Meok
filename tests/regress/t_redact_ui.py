@@ -310,6 +310,60 @@ def box_in_sight(d, state):
     return bad + ([] if e["open"] and e["visible"] and e["text"] == "At the edge" else ["the note's box: %r" % e])
 
 
+def went_along(*names, kept):
+    """What was left on purpose is still in the saved file, what was redacted is not, and the check says so: the pages or the line changed between the redaction and its save."""
+    def check(d, state):
+        v = state["redact"]["dialog"]
+        out = [p for p in d.glob("in_*.pdf")] + ([d / "part.pdf"] if (d / "part.pdf").exists() else [])
+        if len(out) != len(names):
+            return ["written: %r, not %d files: %r %r" % ([p.name for p in out], len(names), v.get("banner_text"), [s for s in v["lines"] if "\u2716" in s])]
+        bad = []
+        for p, (want, gone) in zip(out, names):
+            c = content(p)
+            bad += ["%s: %r is not in it" % (p.name, w) for w in want if w.encode() not in c] + ["%s: %r is still in it" % (p.name, w) for w in gone if w.encode() in c]
+        return bad + passed(d, state) + ([] if v["kept"] == kept else ["%d kept, not %d" % (v["kept"], kept)])
+    return check
+
+
+def kept_text(d, state):
+    """One of two equal numbers was left, and its line edited before the save: it is found where it is now, not named as one that was missed."""
+    t = words(state)
+    return went_along(([], []), kept=1)(d, state) + ([] if "The late resident %s end" % A in t and "Copy 900101-" in t and t.count("234568") == 1 else ["the page says %r" % t])
+
+
+def right_page_repaired(d, state):
+    """The organiser's save finds a number on the third page of the document, which is the second one of the file it writes: the repair marks it there, and no other page."""
+    f = dump(d, "failed")["redact"]["dialog"]
+    bad = [] if f["banner"] == "fail" and f["fix_button"] and f["fix_pages"] == 1 else ["the first save: %r, %d pages to repair" % (f["banner"], f["fix_pages"])]
+    out = d / "in_가림.pdf"
+    if not out.exists():
+        return bad + ["not saved: %r" % state["redact"]["dialog"].get("banner_text")]
+    c = content(out)
+    return bad + ["%r is not in the file" % w for w in ("P1 ", "P2 ", "P3 ", "P4 ") if w.encode() not in c] + (["the number is still in the file"] if b"234568" in c or b"345674" in c else []) + passed(d, state)
+
+
+def shown_is_extracted(d, state):
+    """Six pages, the second one turned, the third one to be removed, a blank one, and three of another file: what is selected is written as it is shown."""
+    c = content(d / "part.pdf")
+    bad = ["%s is not in the file" % w for w in ("P1", "P2", "P4", "B1", "B2", "B3") if b"(%s)" % w.encode() not in c] + (["P3, which was taken out, is in the file"] if b"(P3)" in c else [])
+    n, turned = c.count(b"/Type/Page/") + c.count(b"/Type/Page>") + c.count(b"/Type /Page ") + c.count(b"/Type/Page\n"), b"/Rotate 90" in c
+    return bad + ([] if turned else ["the page is not turned"]) + ([] if "9" in state["organiser"]["message"] else ["the organiser says %r" % state["organiser"]["message"]]) + ([] if n in (0, 9) else ["%d pages" % n])
+
+
+def two_files(path):
+    make_pages(path, [[(200, 400, 60, "P%d" % n)] for n in range(1, 7)])
+    make_pages(path.parent / "b.pdf", [[(200, 400, 60, "B%d" % n)] for n in range(1, 4)])
+
+
+def extract_is_checked(d, state):
+    """A redaction that is not saved yet: two of its pages are written to a file of their own and proved; with a number put back on purpose nothing is written, and the result says where."""
+    ok = d / "part.pdf"
+    c = content(ok) if ok.exists() else b""
+    f = state["redact"]["dialog"]
+    return ([] if b"P2 " in c and b"P4 " in c and b"P1 " not in c else ["the pages were not written"]) + (["the number is in the extract"] if b"234568" in c else []) + \
+           (["an extract with a number that was missed was written"] if (d / "bad.pdf").exists() else []) + ([] if f["banner"] == "fail" else ["the result says %r" % f["banner"]])
+
+
 def form_goes(d, state):
     return reads("Name:", gone=("1234568",))(d, state) + (["the number is in the file"] if b"1234568" in content(d / "out.pdf") else [])
 
@@ -388,6 +442,16 @@ CASES = {
     "many_marks": (AGENT, OPEN + FIT + "cmd CmdMarkArea\n" + "".join("drag-pt 1 %d %d %d %d\n" % (40 + n % 27 * 20, 150 + n // 27 * 35, 55 + n % 27 * 20, 170 + n // 27 * 35) for n in range(405)) + "key Esc\nwait-idle 5000\n" + END, many_marks),
     "box_in_sight": (WIDE, OPEN + "zoom 150\ncmd CmdFirstPage\nwait-idle 5000\ncmd CmdEditText\nclick-pt 1 88 88\nsleep 200\nwait-idle 5000\ndump-state cut\ngoto 2\nwait-idle 5000\ntype \"Second\"\nsleep 200\nwait-idle 5000\n"
                      "dump-state typed\nkey Esc\nsleep 100\nkey Esc\nsleep 100\ncmd CmdFirstPage\nwait-idle 5000\ncmd CmdNote\nclick-pt 1 600 300\nsleep 300\ntype \"At the edge\"\nsleep 100\ndump-state note\nkey Esc\n" + END, box_in_sight),
+    "page_out_before_save": (PAGES, OPEN + SCAN + "pii-row 4\nsleep 100\n" + HOLD + "org-open\nwait-idle 10000\norg-click 1\norg-cmd delete\norg-click 3\norg-cmd rotate-right\norg-save\nsleep 1500\nwait-idle 20000\n" + END,
+                             went_along((["P2 ", "P3 ", "P4 %s" % B], ["P1", "234568", "P2 %s" % B]), kept=1)),
+    "kept_line_edited": ([(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Copy %s end" % A)], OPEN + FIT + SCAN + "pii-row 1\nsleep 100\n" + HOLD + EDIT % ("The late resident %s end" % A) + SAVE +
+                         "vd-click close\ncmd CmdSelectAll\nsleep 200\nwait-idle 5000\ncmd CmdCopy\nsleep 100\n" + END, kept_text),
+    "repair_after_organiser": (PAGES, OPEN + SCAN + HOLD + "red-test-leak 3 \"Resident %s end\"\nsleep 500\nwait-idle 5000\n" % A + "org-open\nwait-idle 10000\norg-click 1\norg-cmd delete\norg-save\nsleep 1500\nwait-idle 20000\n"
+                               "dump-state failed\nvd-click fix\nsleep 2500\nwait-idle 10000\nsleep 500\n" + END, right_page_repaired),
+    "extract_as_shown": (two_files, OPEN + "org-open\nwait-idle 10000\norg-click 2\norg-cmd rotate-right\norg-click 3\norg-cmd delete\norg-cmd blank\norg-add b.pdf\nsleep 500\nwait-idle 10000\norg-key Ctrl+A\nsleep 100\n"
+                         "org-extract-sel part.pdf\nsleep 800\nwait-idle 10000\n" + END, shown_is_extracted),
+    "extract_is_checked": (PAGES, OPEN + SCAN + HOLD + "org-open\nwait-idle 10000\norg-click 2\norg-click 4 ctrl\norg-extract-sel part.pdf\nsleep 800\nwait-idle 10000\nred-test-leak 4 \"Resident %s end\"\nsleep 500\nwait-idle 5000\n" % A +
+                           "org-extract-sel bad.pdf\nsleep 1000\nwait-idle 10000\n" + END, extract_is_checked),
     "status_other_file": (TWO, OPEN + SCAN + APPLY + "open other.pdf\nwait-idle 20000\nsleep 300\n" + END, status_is(False)),
 }
 

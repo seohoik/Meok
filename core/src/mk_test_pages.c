@@ -370,6 +370,54 @@ static void t_blank_foreign_extract(mk_test *t)
     rm_scratch(dir, names, 2);
 }
 
+/* 1.1: what the organiser shows is written to another file: pages of another document and of a picture, a blank one, turned ones, one page twice. The document stays as it is. */
+static void t_extract_plan(mk_test *t)
+{
+    char dir[1024], other[1100], pic[1100], target[1100], img[16384];
+    const char *const names[] = { "other.pdf", "pic.ppm", "part.pdf" };
+    const char ppm[] = "P6\n2 2\n255\nabcdefghijkl";
+    mk_session *s = open_doc(t, 3, 1, 0), *r = NULL;
+    mk_plan_entry plan[5];
+    mk_save_opts so;
+    int a = 0, b = 0;
+    size_t n;
+    if (!s) return;
+    scratch(dir, sizeof dir);
+    snprintf(other, sizeof other, "%s\\other.pdf", dir);
+    snprintf(pic, sizeof pic, "%s\\pic.ppm", dir);
+    snprintf(target, sizeof target, "%s\\part.pdf", dir);
+    n = build_pdf(img, sizeof img, 3, 101, 0);
+    MK_CHECK_INT(t, mk_os_write_file(other, img, n, NULL), 0);
+    MK_CHECK_INT(t, mk_os_write_file(pic, ppm, sizeof ppm - 1, NULL), 0);
+    MK_CHECK_INT(t, mk_pages_attach(s, other, NULL, &a), MK_OK);
+    MK_CHECK_INT(t, mk_pages_attach(s, pic, NULL, &b), MK_OK);
+    plan[0] = E(b, 0, 0); plan[1] = E(a, 1, 90); memset(&plan[2], 0, sizeof plan[2]); plan[2].blank = 1; plan[3] = E(0, 2, 0); plan[4] = E(0, 2, 180);
+    mk_save_opts_init(&so);
+    MK_CHECK_INT(t, mk_pages_extract_plan(s, plan, 5, target, &so, NULL), MK_OK);
+    MK_CHECK_INT(t, mk_page_count(s), 3);
+    MK_CHECK_INT(t, mk_can_undo(s), 0);
+    MK_CHECK_INT(t, mk_pages_source_pages(s, a), 3);
+    MK_CHECK_INT(t, mk_open(target, NULL, &r), MK_OK);
+    if (r) {
+        MK_CHECK_INT(t, mk_page_count(r), 5);
+        MK_CHECK_INT(t, token_of(r, 0), -1);
+        MK_CHECK_INT(t, token_of(r, 1), 102); MK_CHECK_INT(t, page_rotate(r, 1), 90);
+        MK_CHECK_INT(t, token_of(r, 2), -1);
+        MK_CHECK_INT(t, token_of(r, 3), 3); MK_CHECK_INT(t, page_rotate(r, 3), 0);
+        MK_CHECK_INT(t, token_of(r, 4), 3); MK_CHECK_INT(t, page_rotate(r, 4), 180);
+        MK_CHECK_INT(t, r->repaired, 0);
+        mk_close(r);
+    }
+    plan[1].page = 3;
+    so.allow_overwrite = 1;
+    MK_CHECK_INT(t, mk_pages_extract_plan(s, plan, 5, target, &so, NULL), MK_E_ARG);
+    plan[1].src = 3;
+    MK_CHECK_INT(t, mk_pages_extract_plan(s, plan, 5, target, &so, NULL), MK_E_ARG);
+    MK_CHECK(t, strncmp(mk_last_error(s), "PAGE_RANGE: ", 12) == 0);
+    mk_close(s);
+    rm_scratch(dir, names, 3);
+}
+
 static void t_attach_not_pdf(mk_test *t)
 {
     char dir[1024], f[1100];
@@ -694,6 +742,7 @@ const mk_test_case mk_tests_pages[] = {
     { "pages.apply.duplicate", t_duplicate },
     { "pages.apply.errors", t_errors },
     { "pages.apply.blank_foreign_extract", t_blank_foreign_extract },
+    { "pages.extract.plan", t_extract_plan },
     { "pages.attach.not_pdf", t_attach_not_pdf },
     { "pages.source.read_detach", t_source_read_detach },
     { NULL, NULL }
