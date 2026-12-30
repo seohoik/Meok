@@ -69,8 +69,10 @@ struct mk_textpage {
 
 /* ---- the normaliser (design 5.2 table), usable on plain strings ----
  * mk_norm_put() appends one source character with its index `src` (-1: invented). Characters that normalise to nothing
- * (soft hyphen, zero-width) leave no entry; a character that combines with the previous entry extends it (norm_len grows). */
-typedef struct mk_norm { uint32_t *cp, *lc; int32_t *src, *len; int n, cap, oom; } mk_norm;
+ * (soft hyphen, zero-width) leave no entry; a character that combines with the previous entry extends it (norm_len grows).
+ * 1.1: a soft hyphen, the vowel ㅡ, a box line, or one of the dots ㆍ ∙ ⋅ • between two digits is the hyphen or the full stop that it stands for ("02ㅡ123ㅡ4567"); join, join_at, join_src and join_new hold one until the next
+ * digit comes. */
+typedef struct mk_norm { uint32_t *cp, *lc; int32_t *src, *len; int n, cap, oom; uint32_t join; int join_at, join_src, join_new; } mk_norm;
 void     mk_norm_init(mk_norm *m);
 void     mk_norm_free(mk_norm *m);
 void     mk_norm_put(mk_norm *m, uint32_t cp, int src);
@@ -120,6 +122,7 @@ int  mk_text_word_gap(const mk_textpage *t, int i);
  * on a page and its ActualText-ignored second pass (a second-pass hit overlapping a first-pass hit is dropped). The hits' strings and
  * quad arrays are malloc'd; free them with mk_text_hits_free(). *hits grows by realloc; both functions return 0, or -1 when out of memory. */
 int  mk_text_hit_from_span(const mk_textpage *t, mk_span sp, mk_hit *h);
+int  mk_text_hit_from_spans(const mk_textpage *t, mk_span sp, mk_span more, mk_hit *h);      /* 1.1: a hit in two pieces with other text between them (a number broken in a table cell); more may be empty */
 int  mk_text_find_on(mk_session *s, int page, const mk_textpage *t, const char *needle_utf8, int flags, mk_hit **hits, int *n, int *cap);      /* the same, and what was read of the page when it is a scan */
 int  mk_text_find_in_page(const mk_textpage *t, const char *needle_utf8, int flags, mk_hit **hits, int *n, int *cap);
 /* The text that lies over the page on the screen: what is typed into its form fields, text boxes and other annotations that show text. MK_TEXT_DISPLAYED | MK_TEXT_NO_ALT, which the find bar and the

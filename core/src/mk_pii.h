@@ -26,9 +26,10 @@ struct mk_name_ctx;
  * date the age rule uses (all three zero = the system date). names (WP-1.5): the prepared name queries and switches, or NULL. */
 typedef struct { int rrn_mask, phone_rep, phone_ext, year, month, day; const struct mk_name_ctx *names; } mk_pii_cfg;
 
-/* One match: begin/end is everything it covers, mb/me what a mark removes (design 5.3.1 presets), both stream ranges [b, e). */
+/* One match: begin/end is everything it covers, mb/me what a mark removes (design 5.3.1 presets), both stream ranges [b, e). 1.1: b2/e2 and mb2/me2 are the same of the piece that stands in the
+ * next line of a cell (mk_pii_wrapped), zero for none. */
 typedef struct mk_pii_m {
-    int begin, end, mb, me;
+    int begin, end, mb, me, b2, e2, mb2, me2;
     mk_pii_type type; int subtype;
     mk_conf conf; int checked;
     unsigned flags;              /* MK_HIT_* */
@@ -80,6 +81,11 @@ int  mk_pii_row_beside(const mk_pii_stream *st, const mk_pii_compact *v, int a, 
 /* Do the digits of v in [a, b) stand at even distances on the page? That is letter spacing, whichever of them were far enough apart to get a space; figures side by side ("0 10 20 30 40 50") are not
  * even. s1, s2: entries that begin a group: the distance before them does not count, and white space there alone is no letter spacing. 0 also where the stream has no positions. */
 int  mk_pii_even_pitch(const mk_pii_stream *st, const mk_pii_compact *v, int a, int b, int s1, int s2);
+
+/* 1.1: a number that is broken in a narrow cell of a table ("900101-", and below it in the same cell "1234568"). The stream has the other cells of the row between the pieces. This is the text of the
+ * cell from position i to its end, digits and the marks of numbers and with a hyphen, and what the lines below it (the next three at most) begin with in the same place across the page. The number of
+ * entries of the first piece, or 0: no such thing, or a stream without positions. */
+int  mk_pii_wrapped(const mk_pii_stream *st, int i, mk_pii_compact *v);
 
 /* ---- the matchers (mk_pii_rrn.c, mk_pii_phone.c): append to *out, return the number appended ---- */
 int  mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *out);

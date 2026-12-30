@@ -4,7 +4,8 @@
  * 070, 안심번호 (0502 to 0508), the +82 / 0082 / 82 forms with an optional "(0)", the bracketed prefix "(02) 123-4567" and "010)1234-5678"
  * (1.0.1: any prefix), numbers without separators or with one after the prefix only ("010-12345678", 1.0.1), and an extension ("내선 123", "ext 12", "x12", "교환 5"). Representative numbers (15xx, 16xx, 18xx, 080) are found only
  * with cfg->phone_rep. 1.0.2: a number that is set with wide letter spacing ("0 1 0 - 2 3 4 5 - 6 7 8 9") is read by the same grammar without its white space
- * (parse_spaced). Every candidate starts at the first digit of a digit run (or at "+" or "("), and each group is a maximal digit
+ * (parse_spaced). 1.1: the country code may stand in brackets ("(+82) 10-1234-5678", "(82-2) 723-4567", "+82 (2) 723-4567"), the groups may be marked off by a slash or a spaced full stop, or stand in a cell each
+ * (parse_core says what each of them is worth), and a number may go on in the next line of a narrow cell (mk_pii_wrapped). Every candidate starts at the first digit of a digit run (or at "+" or "("), and each group is a maximal digit
  * run of the exact length the grammar allows, so nothing backtracks and "010-1234-56789" is never a phone number.
  *
  * Deviations from the grammar text, all small and listed in the build notes: the +82 form is also accepted for 070 and 안심번호 and
@@ -58,18 +59,29 @@ int mk_phone_prefix(const char *s, int *subtype)
 }
 
 /* ---- separators and runs ---- */
-enum { K_NONE = 0, K_HY, K_WK, K_BL };                /* hyphen (also with a line break), dot or space, bare line break */
+enum { K_NONE = 0, K_HY, K_WK, K_BL, K_SL, K_DT, K_CE };       /* hyphen (also with a line break), dot or space, bare line break; 1.1: slash, dot with a space, cell gap (cell_at) */
 
 static int sep_at(const mk_pii_stream *st, int p, int *kind)
 {
     uint32_t c = AT(p);
     *kind = K_NONE;
+    if ((c == '-' || c == '.') && (AT(p + 1) == '-' || AT(p + 1) == '.') && ISD(AT(p + 2))) { *kind = K_WK; return 2; }       /* 1.1: "010--1234--5678", "010.-1234-5678" */
+    if (c == '/' || (c == ' ' && AT(p + 1) == '/')) { int q = p + (c == ' ') + 1; *kind = K_SL; return q + (AT(q) == ' ') - p; }
+    if ((c == '.' || (c == ' ' && AT(p + 1) == '.')) && AT(p + (c == ' ') + 1) == ' ') { *kind = K_DT; return (c == ' ') + 2; }
     if (c == '-' && AT(p + 1) != ' ') { *kind = K_HY; return AT(p + 1) == MK_TOK_LB ? 2 : 1; }
     if (c == '-') { *kind = K_WK; return 2; }                                               /* "010- 1234" and "010 -1234" (1.0.1) */
     if (c == ' ' && AT(p + 1) == '-') { *kind = K_WK; return AT(p + 2) == ' ' || AT(p + 2) == MK_TOK_LB ? 3 : 2; }      /* "010 - 1234 - 5678" (WP-2.3): the spaced hyphen of 5.3.1 is as common in phone numbers */
     if (c == '.' || c == ' ') { *kind = K_WK; return 1; }
     if (c == MK_TOK_LB) { if (AT(p + 1) == '-') { *kind = K_HY; return 2; } *kind = K_BL; return 1; }
     return 0;
+}
+
+/* As sep_at, or the boundary of two cells. */
+static int cell_at(const mk_pii_stream *st, int p, int *kind)
+{
+    if (AT(p) != MK_TOK_GAP) return sep_at(st, p, kind);
+    *kind = K_CE;
+    return 1;
 }
 
 static int run(const mk_pii_stream *st, int p)
@@ -90,23 +102,6 @@ static int prefix_at(const mk_pii_stream *st, int p, int zero, int *plen)
         if (!s[n] && n > 0) { *plen = n; return i; }
     }
     return -1;
-}
-
-/* An extension after the number: SEP? (내선 | 교환 | ext | x) SEP? D{1,5}. Returns its length, 0 if there is none. */
-static int ext_at(const mk_pii_stream *st, int e)
-{
-    int q = e, kind, n, d;
-    uint32_t a, b;
-    if ((n = sep_at(st, q, &kind)) != 0) q += n;
-    a = LC(q); b = LC(q + 1);
-    if ((a == 0xB0B4 && b == 0xC120) || (a == 0xAD50 && b == 0xD658)) q += 2;
-    else if (a == 'e' && b == 'x' && LC(q + 2) == 't') { q += 3; if (AT(q) == '.') q++; }          /* "ext" and "ext." */
-    else if (a == 'x') q += 1;
-    else return 0;
-    if ((n = sep_at(st, q, &kind)) != 0) q += n;
-    d = run(st, q);
-    if (d < 1 || d > 5) return 0;
-    return q + d - e;
 }
 
 /* Does the label `lab` end at stream position e, with only white space inside it ignored? *start gets its first position. */
@@ -150,53 +145,73 @@ typedef struct {
     int sub, intl, paren, nosep, weak, bare, chain_before, chain_after, ext;
     int plen;                                           /* digits of the prefix after nat */
     int spaced, cells, flags01;                         /* 1.0.2: from parse_spaced; with cell gaps between the digits (and not 010, which says enough); nothing but the digits 0 and 1 */
+    int zero;                                           /* 1.1: the national digits begin with their 0 after a country code too ("+82-010-1234-5678") */
+    int odd;                                            /* 1.1: marked off by slashes or by dots with a space, or "82)" before it: for a landline that says little */
+    int b2, e2;                                         /* 1.1: from parse_broken: the piece in the next line of the cell; core_end is then where the first piece ends */
+    int table;                                          /* 1.1: groups in cells of their own: 1 with a hyphen between the last two, 2 without one */
 } pcand;
 
-static void note_sep(pcand *pc, int kind) { if (kind == K_WK) pc->weak = 1; else if (kind == K_BL) pc->bare = 1; }
+static void note_sep(pcand *pc, int kind)
+{
+    if (kind == K_WK) pc->weak = 1; else if (kind == K_BL) pc->bare = 1; else if (kind == K_SL || kind == K_DT) pc->weak = pc->odd = 1;
+}
 
 /* The 15xx, 16xx, 18xx numbers: "1" [5-8] D2 SEP D4. */
 static int parse_rep15(const mk_pii_stream *st, int i, pcand *pc)
 {
     int kind, n;
     if (AT(i) != '1' || AT(i + 1) < '5' || AT(i + 1) > '8' || run(st, i) != 4) return 0;
-    if ((n = sep_at(st, i + 4, &kind)) == 0 || run(st, i + 4 + n) != 4) return 0;
+    if ((n = sep_at(st, i + 4, &kind)) == 0 || kind == K_SL || kind == K_DT || run(st, i + 4 + n) != 4) return 0;
     pc->sub = MK_PHONE_REPRESENTATIVE; pc->nat = i; pc->core_end = i + 4 + n + 4;
     note_sep(pc, kind);
     return 1;
 }
 
+/* 1.1: the country code at p: "+82", "0082" or "82" (*intl 2, 2, 1). Its length, or 0. */
+static int country_at(const mk_pii_stream *st, int p, int *intl)
+{
+    int n = AT(p) == '+' ? 1 : AT(p) == '0' && AT(p + 1) == '0' ? 2 : 0;
+    if (AT(p + n) != '8' || AT(p + n + 1) != '2') return 0;
+    *intl = n ? 2 : 1;
+    return n + 2;
+}
+
 static int parse_core(const mk_pii_stream *st, int i, const mk_pii_cfg *cfg, pcand *pc)
 {
-    int p = i, kind, n, ix, plen, zero = 1, q, m, e, r;
-    if (AT(p) == '+' && AT(p + 1) == '8' && AT(p + 2) == '2') { pc->intl = 2; p += 3; }
-    else if (AT(p) == '0' && AT(p + 1) == '0' && AT(p + 2) == '8' && AT(p + 3) == '2') { pc->intl = 2; p += 4; }
-    else if (AT(p) == '8' && AT(p + 1) == '2' && sep_at(st, p + 2, &kind) > 0) { pc->intl = 1; p += 2; }
+    int p = i, kind = K_NONE, n, ix, plen, zero = 1, q, m, e, r, open = AT(i) == '(', k2;
+    if ((n = country_at(st, i + open, &pc->intl)) != 0) {
+        p += open + n;
+        if (AT(p) == ')') { p++; pc->odd = pc->intl == 1 && !open; open = 0; kind = K_WK; }       /* "(+82) 10", "+82) 10"; "82) 10" may also be the 82nd item of a list */
+        else if (pc->intl == 1 && (sep_at(st, p, &kind) == 0 || kind == K_SL || kind == K_DT)) { pc->intl = 0; p = i; }
+    }
     if (pc->intl) {                                                              /* 82 SEP? ("(0)" SEP?)? */
         zero = 0;
         if ((n = sep_at(st, p, &kind)) != 0) p += n;
         if (AT(p) == '(' && AT(p + 1) == '0' && AT(p + 2) == ')') { p += 3; if ((n = sep_at(st, p, &kind)) != 0) p += n; }
-    } else if (AT(p) == '(') { pc->paren = 1; p++; }
+        else if (AT(p) == '(' && !open) { open = 1; p++; }                       /* "+82 (2) 123-4567" */
+        if (AT(p) == '0' && (pc->intl == 2 || kind == K_HY)) zero = pc->zero = 1;     /* not "82 010-1234-5678" and "(82) 010-1234-5678", where 82 is a page or an age */
+    } else if (open) { pc->paren = 1; p++; }
     pc->nat = p;
     if ((ix = prefix_at(st, p, zero, &plen)) < 0) return 0;
     pc->sub = k_pre[ix].sub; pc->plen = plen;
     if (pc->sub == MK_PHONE_REPRESENTATIVE && (!cfg->phone_rep || pc->intl)) return 0;
-    if (!pc->paren && !pc->intl && AT(p + plen) == ')') pc->paren = 1;           /* "02)345-6789", "031) 777-8899", "010)1234-5678": the prefix closed by a lone bracket (WP-2.3 follow-up; 1.0.1: any prefix) */
-    if (pc->paren && (pc->sub == MK_PHONE_REPRESENTATIVE || AT(p + plen) != ')')) return 0;
+    if (!pc->paren && AT(p + plen) == ')') pc->paren = 1;                        /* "02)345-6789", "031) 777-8899", "010)1234-5678": the prefix closed by a lone bracket (WP-2.3 follow-up; 1.0.1: any prefix; 1.1: "+82-2)") */
+    if ((pc->paren || open) && (pc->sub == MK_PHONE_REPRESENTATIVE || AT(p + plen) != ')')) return 0;
     p += plen + pc->paren;
-    n = sep_at(st, p, &kind);
-    if ((n > 0 || pc->paren) && (r = run(st, p + n)) >= k_pre[ix].mmin + 4 && r <= k_pre[ix].mmax + 4 && pc->sub != MK_PHONE_SAFE && pc->sub != MK_PHONE_REPRESENTATIVE) {
+    n = pc->paren ? sep_at(st, p, &kind) : cell_at(st, p, &kind);
+    if ((n > 0 || pc->paren) && kind < K_SL && (r = run(st, p + n)) >= k_pre[ix].mmin + 4 && r <= k_pre[ix].mmax + 4 && pc->sub != MK_PHONE_SAFE && pc->sub != MK_PHONE_REPRESENTATIVE) {
         note_sep(pc, kind);                                                      /* PREFIX SEP D{7,8}: the last two groups in one ("010-12345678", 1.0.1); no more certain than none at all */
         e = p + n + r;
         pc->nosep = 1;
-    } else if (n > 0 || pc->paren) {                                             /* PREFIX SEP D{3,4} SEP D4 */
-        int k2;
-        if (n == 0 && !pc->paren) return 0;
+    } else if (n > 0 || pc->paren) {                                             /* PREFIX SEP D{3,4} SEP D4; 1.1: a slash first ("02/123-4567") or both times, a dot with a space or a cell gap both times ("02. 123-4567" is an item of a list), or a cell gap and a hyphen */
         note_sep(pc, kind);
         q = p + n;
         m = run(st, q);
         if (m < k_pre[ix].mmin || m > k_pre[ix].mmax) return 0;
         q += m;
-        if ((n = sep_at(st, q, &k2)) == 0) return 0;
+        if ((n = cell_at(st, q, &k2)) == 0) return 0;
+        if ((k2 >= K_SL && k2 != kind) || (kind == K_DT && k2 != kind) || (kind == K_CE && k2 != kind && k2 != K_HY)) return 0;
+        if (kind == K_CE && k2 == K_CE) { pc->table = 2; pc->weak = 1; } else if (kind == K_CE) pc->table = 1;
         note_sep(pc, k2);
         q += n;
         if (run(st, q) != 4) return 0;
@@ -210,6 +225,26 @@ static int parse_core(const mk_pii_stream *st, int i, const mk_pii_cfg *cfg, pca
     }
     pc->core_end = e;
     return 1;
+}
+
+/* An extension after the number: SEP? (내선 | 교환 | ext | x) SEP? D{1,5}. Returns its length, 0 if there is none. 1.1: an x at the start of a line is no extension, and what begins a number of its own
+ * is none either: in "+8210-1234-5678", next line "X 010-2345-6789", the second number was lost. */
+static int ext_at(const mk_pii_stream *st, int e, const mk_pii_cfg *cfg)
+{
+    int q = e, kind, n, d, x = 0;
+    uint32_t a, b;
+    pcand pc;
+    if ((n = sep_at(st, q, &kind)) != 0) q += n;
+    a = LC(q); b = LC(q + 1);
+    if ((a == 0xB0B4 && b == 0xC120) || (a == 0xAD50 && b == 0xD658)) q += 2;
+    else if (a == 'e' && b == 'x' && LC(q + 2) == 't') { q += 3; if (AT(q) == '.') q++; }          /* "ext" and "ext." */
+    else if (a == 'x' && AT(q - 1) != MK_TOK_LB) { q += 1; x = 1; }
+    else return 0;
+    if ((n = sep_at(st, q, &kind)) != 0) q += n;
+    d = run(st, q);
+    if (d < 1 || d > 5 || (x && (AT(q + d) == '-' || AT(q + d) == '.') && ISD(AT(q + d + 1)))) return 0;
+    memset(&pc, 0, sizeof pc);
+    return parse_core(st, q, cfg, &pc) ? 0 : q + d - e;
 }
 
 /* 1.0.2: the letter-spaced number at i: the grammar of parse_core over the text without its white space. That white space has to be explained: it stands between all digits of the
@@ -255,6 +290,24 @@ static int parse_spaced(const mk_pii_stream *st, int i, const mk_pii_cfg *cfg, i
     return 0;
 }
 
+/* 1.1: the number that is broken at the edge of its cell ("010-1234-" and below it "5678"), with hyphens only. A break inside a group of a landline is less certain. */
+static int parse_broken(const mk_pii_stream *st, int i, const mk_pii_cfg *cfg, pcand *pc)
+{
+    mk_pii_compact v;
+    mk_pii_stream c;
+    int cut, e;
+    if ((AT(i) != '0' && AT(i) != '8' && AT(i) != '+' && AT(i) != '(') || (cut = mk_pii_wrapped(st, i, &v)) == 0) return 0;
+    memset(&c, 0, sizeof c);
+    c.cp = v.cp; c.lc = v.lc; c.n = v.n;
+    memset(pc, 0, sizeof *pc);
+    if (!parse_core(&c, 0, cfg, pc) || (e = pc->core_end) <= cut || pc->weak || pc->nosep) return 0;
+    if (e + 1 < v.n && !ISD(v.cp[e]) && ISD(v.cp[e + 1])) return 0;
+    if (ISD(v.cp[cut - 1]) && ISD(v.cp[cut])) pc->odd = 1;
+    pc->begin = i; pc->nat = v.at[pc->nat]; pc->core_end = v.at[cut - 1] + 1;
+    pc->b2 = v.at[cut]; pc->e2 = v.at[e - 1] + 1;
+    return 1;
+}
+
 /* An extension after a letter-spaced number: as ext_at, with a space between any two characters. */
 static int ext_spaced(const mk_pii_stream *st, int e)
 {
@@ -266,6 +319,7 @@ static int ext_spaced(const mk_pii_stream *st, int e)
         if (AT(q) == ' ') q++;
         if (AT(q) == '.' || AT(q) == '-') { q++; if (AT(q) == ' ') q++; }
         for (d = 0; ISD(AT(q)) && d < 6; d++) { q++; if (AT(q) == ' ' && ISD(AT(q + 1))) q++; }
+        if (w == 3 && (AT(q) == '-' || (AT(q) == ' ' && AT(q + 1) == '-'))) return 0;                 /* 1.1: "x 0 1 0 - 1 2 3 4": the next number */
         return d >= 1 && d <= 5 ? q - e : 0;
     }
     return 0;
@@ -302,14 +356,19 @@ int mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml 
         if (!parse_core(st, i, cfg, &pc)) {
             memset(&pc, 0, sizeof pc);
             pc.begin = i;
-            if (!(cfg->phone_rep && parse_rep15(st, i, &pc)) && !parse_spaced(st, i, cfg, last, 0, &pc)) continue;
+            if (!(cfg->phone_rep && parse_rep15(st, i, &pc)) && !parse_spaced(st, i, cfg, last, 0, &pc) && !parse_broken(st, i, cfg, &pc)) continue;
         }
-        n = pc.spaced ? ext_spaced(st, pc.core_end) : ext_at(st, pc.core_end);
+        if (pc.table && !(st->cp[pc.nat + 1] == '1' && st->cp[pc.nat + 2] == '0')) {      /* cells: "02 | 123 | 4567" is also the second month and two figures; the cell before has to say what it is */
+            const char *own[4];
+            if (!(mk_pii_owner(st, i, k_labels, own) & (L_CTX | L_FAX))) continue;
+        }
+        n = pc.e2 ? 0 : pc.spaced ? ext_spaced(st, pc.core_end) : ext_at(st, pc.core_end, cfg);
         pc.ext = n > 0;
         pc.end = pc.core_end + n;
         if (ISD(AT(pc.end))) continue;
         c = i > 0 ? AT(i - 1) : 0;
-        pc.chain_before |= (c == '-' || c == '.') && ISD(AT(i - 2));
+        pc.chain_before |= (c == '-' || c == '.' || (pc.odd && c == '/')) && ISD(AT(i - 2));
+        if (pc.odd && c == '/' && (AT(pc.end) == '/' || (AT(pc.end) == '.' && LC(pc.end + 1) >= 'a' && LC(pc.end + 1) <= 'z'))) continue;        /* 1.1: a path, "img/010/1234/5678.png" */
         pc.chain_after |= !pc.ext && (AT(pc.end) == '-' || AT(pc.end) == '.') && ISD(AT(pc.end + 1));
         if ((pc.weak || pc.spaced || pc.chain_after) && better_inside(st, cfg, &pc)) continue;
         mk_pii_context(st, i, k_labels, &cx);
@@ -323,6 +382,8 @@ int mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml 
             if (pc.flags01) continue;                                            /* a row of flags */
             if (pc.cells) lvl = 1;                                               /* a row of a table */
         }
+        if (pc.odd && pc.sub != MK_PHONE_MOBILE && !ctx) lvl = 1;
+        if (pc.table) lvl = pc.table == 1 && pc.sub == MK_PHONE_MOBILE ? 2 : 1;                      /* "010 | 1234-5678" says enough, without the hyphen it does not */
         if (pc.bare) lvl--;
         if (pc.intl == 1) lvl--;
         if (cx.classes & L_ACCT) lvl--;
@@ -334,6 +395,7 @@ int mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml 
         found++;
         m->type = MK_PII_PHONE; m->subtype = pc.sub; m->conf = (mk_conf)lvl; m->checked = lvl >= 2;
         m->begin = pc.begin; m->end = pc.end; m->mb = pc.begin; m->me = cfg->phone_ext ? pc.end : pc.core_end;
+        m->b2 = m->mb2 = pc.b2; m->e2 = m->me2 = pc.e2;
         if (pc.chain_before || pc.chain_after) m->tags |= MK_TAG_LONG_CHAIN;
         if (cx.classes & L_ACCT) m->tags |= MK_TAG_ACCOUNT_MAYBE;
         if (ref) m->tags |= MK_TAG_REFERENCE;
@@ -345,8 +407,9 @@ int mk_pii_phone_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml 
         m->rule = pc.sub == MK_PHONE_REPRESENTATIVE ? "phone.representative" : pc.nosep ? "phone.nosep" : pc.paren ? "phone.paren" :
                   pc.intl == 2 ? "phone.intl" : pc.spaced ? "phone.spaced" : pc.weak ? "phone.weak" : "phone.hyphen";
         m->score = 0.3f * (float)lvl + (ctx ? 0.03f : 0.0f);
-        if (pc.intl) m->norm[nn++] = '0';
+        if (pc.intl && !pc.zero) m->norm[nn++] = '0';
         for (k = pc.nat; k < pc.core_end && nn < (int)sizeof m->norm - 1; k++) if (ISD(st->cp[k])) m->norm[nn++] = (char)st->cp[k];
+        for (k = pc.nat > pc.b2 ? pc.nat : pc.b2; k < pc.e2 && nn < (int)sizeof m->norm - 1; k++) if (ISD(st->cp[k])) m->norm[nn++] = (char)st->cp[k];
         m->norm[nn] = '\0';
         last = pc.end;
         i = pc.end - 1;

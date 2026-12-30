@@ -7,6 +7,8 @@
  *               . / _ ~ = (1.0.1; a middle dot is a full stop in the stream); letter-spaced digits (one space between every digit) are the
  *               same shape, and a hyphen may join a spaced and a plain group. 1.0.2: the spacing may be uneven ("9 001 01-1 234568"): with a
  *               hyphen, or where the digits stand at an even pitch on the page; and it may be so wide that every digit is a cell of its own.
+ *               1.1: ":" and "+" are of the ODD kind too, and "--" is a hyphen. The birth date may be written as a date ("90.01.21-1234567", "1990-01-21-1234567", parse_dated). A table may have the
+ *               halves in two cells, and a narrow cell may break the number in two lines (parse_broken).
  *   boundaries  a digit before or after the number discards the candidate; a hyphen-and-digit before or after keeps it as Low with the
  *               tag "긴 번호의 일부" (the same for the full stop of "1.900101.1234568").
  *   validation  a date that does not exist discards it; the checksum only raises confidence (numbers issued from October 2020 have a
@@ -72,26 +74,28 @@ int mk_rrn_implausible(int century, int yy, int mm, int dd, int ty, int tm, int 
 
 /* ====================================================================== the scanner */
 
-enum { SEP_NONE, SEP_HYPHEN, SEP_SPACE, SEP_LB, SEP_ODD };
-typedef struct { int dp[13]; int begin, end, sep, masked, chain_before, chain_after, loose; } rcand;      /* 1.0.2: loose: letter-spaced and no hyphen (parse_spaced) */
+enum { SEP_NONE, SEP_HYPHEN, SEP_SPACE, SEP_LB, SEP_ODD, SEP_CELL };
+typedef struct { int dp[13]; int begin, end, sep, masked, chain_before, chain_after, loose;               /* 1.0.2: loose: letter-spaced and no hyphen (parse_spaced) */
+                 int dated, b2, e2; } rcand;                                                              /* 1.1: from parse_dated; the second piece of parse_broken, end is then where the first one ends */
 
-static int is_mask(uint32_t c) { return c == '*' || c == 'x' || c == 'X' || c == 0x25CF || c == 0x25CB || c == '#' || c == 0x25A0; }
+static int is_mask(uint32_t c) { return c == '*' || c == 'x' || c == 'X' || c == 0x25CF || c == 0x25CB || c == '#' || c == 0x25A0 || c == 0x25EF || c == 0x25A1 || c == 0x2022 || c == 0xD7; }
 
-static int is_odd_sep(uint32_t c) { return c == '.' || c == '/' || c == '_' || c == '~' || c == '='; }
+static int is_odd_sep(uint32_t c) { return c == '.' || c == '/' || c == '_' || c == '~' || c == '=' || c == ':' || c == '+'; }
 
-/* What stands between the two groups at stream position p: its kind, and *q the position after it. A cell gap is white space only beside a mark: two cells of a table are two values. */
+/* What stands between the two groups at stream position p: its kind, and *q the position after it. A cell gap is white space only beside a mark: two cells of a table are two
+ * values (SEP_CELL, 1.1: unless something says that they are one). */
 static int separator(const mk_pii_stream *st, int p, int *q)
 {
     int i = p, k, lb = 0, gap = 0, kind = SEP_NONE;
     for (k = 0; k < 3; k++, i++) {                                                 /* white space, a mark, white space: each at most once */
         uint32_t c = AT(i);
         if (k == 1) {
-            if (c == '-') kind = SEP_HYPHEN; else if (is_odd_sep(c)) kind = SEP_ODD; else break;
+            if (c == '-') { kind = SEP_HYPHEN; if (AT(i + 1) == '-') i++; } else if (is_odd_sep(c)) kind = SEP_ODD; else break;
         } else if (c == MK_TOK_LB) { if (lb++) return -1; }
         else if (c == MK_TOK_GAP) gap = 1;
         else if (c != ' ') i--;                                                    /* none here */
     }
-    if (kind == SEP_NONE) { if (gap) return -1; if (i > p) kind = lb ? SEP_LB : SEP_SPACE; }
+    if (kind == SEP_NONE) { if (gap && lb) return -1; if (i > p) kind = gap ? SEP_CELL : lb ? SEP_LB : SEP_SPACE; }
     *q = i;
     return kind;
 }
@@ -145,6 +149,55 @@ static int parse(const mk_pii_stream *st, int i, rcand *r)
     return 1;
 }
 
+/* 1.1: the birth date written as a date, with two or four digits for the year, and a hyphen before the rest. Four digits have to agree with the century that the number gives. */
+static int parse_dated(const mk_pii_stream *st, int i, rcand *r)
+{
+    int p = i, q = 0, k, n = 0;
+    uint32_t mark, g, c = i > 0 ? AT(i - 1) : 0;
+    memset(r, 0, sizeof *r);
+    while (n < 5 && ISD(AT(p + n))) n++;
+    p += n;
+    mark = AT(p);
+    if ((n != 2 && n != 4) || (mark != '.' && mark != '-' && mark != '/')) return 0;
+    r->dp[0] = p - 2; r->dp[1] = p - 1;
+    for (k = 2; k < 6; k += 2) {
+        if (AT(p) != mark) return 0;
+        p += AT(p + 1) == ' ' ? 2 : 1;
+        if (!ISD(AT(p)) || !ISD(AT(p + 1)) || ISD(AT(p + 2))) return 0;
+        r->dp[k] = p; r->dp[k + 1] = p + 1;
+        p += 2;
+    }
+    if (separator(st, p, &q) != SEP_HYPHEN) return 0;
+    for (k = 1; k <= 6 && is_mask(AT(q + k)); k++) { }
+    r->masked = ISD(AT(q)) && k > 6;
+    if (r->masked) { r->dp[6] = q; if (is_mask(AT(q + 7))) return 0; }
+    else if (digits(st, q, 7, 0, r->dp + 6) < 0) return 0;
+    if (ISD(AT(q + 7))) return 0;
+    g = AT(q) - '0';
+    if (n == 4 && (AT(i) - '0') * 10 + (AT(i + 1) - '0') != (g == 1 || g == 2 || g == 5 || g == 6 ? 19u : g == 9 || g == 0 ? 18u : 20u)) return 0;
+    r->begin = i; r->end = q + 7; r->sep = SEP_HYPHEN; r->dated = 1;
+    r->chain_before = (c == '-' || c == mark) && ISD(AT(i - 2));
+    r->chain_after = AT(r->end) == '-' && ISD(AT(r->end + 1));
+    return 1;
+}
+
+/* 1.1: the number that is broken at the edge of its cell ("900101-" and below it "1234568", or "900101-12" and "34568"), with a hyphen only. */
+static int parse_broken(const mk_pii_stream *st, int i, rcand *r)
+{
+    mk_pii_compact v;
+    mk_pii_stream c;
+    int cut, k, e;
+    if ((cut = mk_pii_wrapped(st, i, &v)) == 0) return 0;
+    memset(&c, 0, sizeof c);
+    c.cp = v.cp; c.lc = v.lc; c.n = v.n;
+    if (!(parse(&c, 0, r) || parse_dated(&c, 0, r)) || r->sep != SEP_HYPHEN || (e = r->end) <= cut || r->chain_after) return 0;
+    for (k = 0; k < 13; k++) r->dp[k] = v.at[r->dp[k]];
+    r->begin = i; r->end = v.at[cut - 1] + 1;
+    r->b2 = v.at[cut]; r->e2 = v.at[e - 1] + 1;
+    r->chain_before = i > 1 && AT(i - 1) == '-' && ISD(AT(i - 2));
+    return 1;
+}
+
 /* 1.0.2: the number that parse() has no rule for because of the white space inside its groups. With a hyphen between the halves any of the eleven places may have a space; without one, or where
  * the spacing is as wide as a cell gap, all of them have, or the digits stand at an even pitch. */
 static int parse_spaced(const mk_pii_stream *st, int i, rcand *r)
@@ -191,7 +244,7 @@ int mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *o
         const char *own[4];
         unsigned owner;
         int k, yy, mm, dd, g, century, pass, ctx, sep, lvl, corp = 0, foreign, old;
-        if (!ISD(st->cp[i]) || (i > 0 && ISD(st->cp[i - 1])) || !(parse(st, i, &r) || parse_spaced(st, i, &r))) continue;
+        if (!ISD(st->cp[i]) || (i > 0 && ISD(st->cp[i - 1])) || !(parse(st, i, &r) || parse_dated(st, i, &r) || parse_spaced(st, i, &r) || parse_broken(st, i, &r))) continue;
         for (k = 0; k < (r.masked ? 7 : 13); k++) d[k] = (char)st->cp[r.dp[k]];
         d[k] = '\0';
         yy = (d[0] - '0') * 10 + (d[1] - '0'); mm = (d[2] - '0') * 10 + (d[3] - '0'); dd = (d[4] - '0') * 10 + (d[5] - '0');
@@ -204,6 +257,7 @@ int mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *o
         ctx = (cx.classes & L_CTX) != 0;
         old = mk_rrn_implausible(century, yy, mm, dd, cfg->year, cfg->month, cfg->day);
         if (r.loose && old && !ctx) continue;                                      /* a row of single digits, 0 and 1 for instance: nobody's birthday */
+        if (r.sep == SEP_CELL && !r.masked && !(owner & L_CTX) && (!pass || old)) continue;        /* two cells: a date and an amount, unless the label or the check digit speaks for a number */
         if (!r.masked && (cx.classes & L_CORP)) {                                  /* a company's number? One of a Seoul stock company begins with 110111, which is also a date, so the label decides and not the shape */
             int co = corp_check_ok(d);
             if (!(owner & L_CORP)) corp = !ctx && co && (!pass || old);            /* the label has its number already: only a second one that has a company's check digit */
@@ -215,6 +269,7 @@ int mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *o
         if (!(m = mk_pii_ml_add(out))) return found;
         found++;
         m->begin = r.begin; m->end = r.end; m->mb = r.begin; m->me = r.end;
+        m->b2 = m->mb2 = r.b2; m->e2 = m->me2 = r.e2;
         memcpy(m->norm, d, (size_t)k + 1);
         if (r.chain_before || r.chain_after) m->tags |= MK_TAG_LONG_CHAIN;
         if (corp) {                                                                /* design 5.3.1 counter-context: reclassified, never checked */
@@ -231,7 +286,7 @@ int mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *o
             continue;
         }
         m->subtype = foreign ? MK_RRN_SUB_FRN : MK_RRN_SUB_RRN;
-        sep = r.sep != SEP_NONE && r.sep != SEP_ODD;                               /* a full stop or a slash says no more than nothing at all */
+        sep = r.sep != SEP_NONE && r.sep != SEP_ODD && r.sep != SEP_CELL && !r.dated;       /* a full stop or a slash says no more than nothing at all; 1.1: and "90-01-21-1234567" may be an account */
         /* confidence table of design 5.3.1 */
         lvl = sep ? ((pass || ctx) ? 3 : 2) : (pass ? (ctx ? 3 : 2) : (ctx ? 2 : 1));
         if (g == 9 || g == 0) lvl--;                                               /* born in the 1800s */
@@ -239,14 +294,19 @@ int mk_pii_rrn_scan(const mk_pii_stream *st, const mk_pii_cfg *cfg, mk_pii_ml *o
         if (owner & L_SERIAL) lvl--;
         if ((owner & L_CORP) && !(owner & L_CTX)) lvl--;
         if (lvl < 1) lvl = 1;
+        if (r.sep == SEP_CELL) lvl = pass && (owner & L_CTX) && lvl > 1 ? 2 : 1;
         if (m->tags & MK_TAG_LONG_CHAIN) lvl = 1;
         m->conf = (mk_conf)lvl;
         m->checked = lvl >= 2;
         m->rule = k_rules[sep][pass][ctx];
         m->label = ctx ? cx.label[0] : (owner & L_SERIAL) ? own[2] : NULL;
         m->score = 0.3f * (float)lvl + (pass ? 0.07f : 0.0f) + (ctx ? 0.03f : 0.0f);
-        if (cfg->rrn_mask == MK_RRN_BACK6) { m->mb = r.dp[7]; m->me = r.dp[12] + 1; }
-        else if (cfg->rrn_mask == MK_RRN_BACK7) { m->mb = r.dp[6]; m->me = r.dp[12] + 1; }
+        if (cfg->rrn_mask == MK_RRN_BACK6 || cfg->rrn_mask == MK_RRN_BACK7) {
+            k = r.dp[cfg->rrn_mask == MK_RRN_BACK6 ? 7 : 6];
+            if (!r.e2) { m->mb = k; m->me = r.dp[12] + 1; }
+            else if (k >= r.b2) { m->mb = m->me = r.begin; m->mb2 = k; }           /* what goes stands in the second piece only */
+            else m->mb = k;
+        }
         i = r.end - 1;
     }
     return found;

@@ -137,6 +137,10 @@ static uint32_t fold_cp(uint32_t c)
     return c;
 }
 
+/* 1.1: what a mark is between two digits that is something else, or left as it is, anywhere else; 0: no such mark. Many programs write a soft hyphen where the page shows a hyphen; the vowel ㅡ and
+ * the box line ─ are typed for one. The vowel ㆍ, the operators ∙ and ⋅ and the bullet • stand for a middle dot. */
+static uint32_t joint_of(uint32_t c) { return c == 0xAD || c == 0x3161 || c == 0x2500 ? '-' : c == 0x318D || c == 0x2219 || c == 0x22C5 || c == 0x2022 ? '.' : 0; }
+
 static int is_pua(uint32_t c) { return (c >= 0xE000 && c <= 0xF8FF) || (c >= 0xF0000 && c <= 0xFFFFD) || (c >= 0x100000 && c <= 0x10FFFD); }
 
 /* ====================================================================== the normaliser */
@@ -177,12 +181,35 @@ static void norm_append(mk_norm *m, uint32_t cp, int src, int len)
     m->n++;
 }
 
+/* The digit after a mark of joint_of() has come: the mark becomes the sign it stands for. A soft hyphen has no entry yet. */
+static void norm_join(mk_norm *m)
+{
+    int i;
+    if (m->join_new) {
+        norm_append(m, m->join, m->join_src, m->join_src >= 0 ? 1 : 0);
+        if (m->oom) return;
+        for (i = m->n - 1; i > m->join_at; i--) { m->cp[i] = m->cp[i - 1]; m->lc[i] = m->lc[i - 1]; m->src[i] = m->src[i - 1]; m->len[i] = m->len[i - 1]; }
+        m->src[i] = m->join_src; m->len[i] = m->join_src >= 0 ? 1 : 0;
+    }
+    m->cp[m->join_at] = m->lc[m->join_at] = m->join;
+}
+
 void mk_norm_put(mk_norm *m, uint32_t cp, int src)
 {
     int last = m->n - 1;
-    uint32_t c;
+    uint32_t c, j = joint_of(cp);
+    if (j) {
+        int d = last > 0 && m->cp[last] == ' ' && j == '-' ? last - 1 : last;               /* a dot with a space beside it is a bullet, or stands in a list */
+        m->join = d >= 0 && m->cp[d] >= '0' && m->cp[d] <= '9' ? j : 0;
+        m->join_at = m->n; m->join_src = src; m->join_new = is_removed_cp(cp);
+    }
     if (is_removed_cp(cp)) return;
     c = fold_cp(cp);
+    if (m->join && !j && !(c == ' ' && m->join == '-')) {
+        if (c >= '0' && c <= '9') norm_join(m);
+        m->join = 0;
+        last = m->n - 1;
+    }
     if (c == ' ') {
         if (last < 0 || MK_IS_TOKEN(m->cp[last])) return;              /* no space at the start of the stream or after LB or GAP */
         if (m->cp[last] == ' ') {                                       /* a run of spaces is one space */
@@ -210,6 +237,8 @@ void mk_norm_put(mk_norm *m, uint32_t cp, int src)
 void mk_norm_token(mk_norm *m, uint32_t tok)
 {
     if (m->n > 0 && m->cp[m->n - 1] == ' ') m->n--;                    /* trailing space before a token is not text */
+    if (tok != MK_TOK_LB || m->join != '-') m->join = 0;                /* a number may go on after a hyphen in the next line, not in the next cell */
+    else if (m->join_at > m->n) m->join_at = m->n;
     if (tok != MK_TOK_PAGE_END && (m->n == 0 || m->cp[m->n - 1] == tok)) return;
     norm_append(m, tok, -1, 0);
 }
@@ -1755,6 +1784,22 @@ void mk_text_hits_free(mk_hit *hits, int n)
 /* Fills one hit for the span: exact quads, the text as extracted, the normalised text and 30 characters of context. */
 int mk_text_hit_from_span(const mk_textpage *t, mk_span sp, mk_hit *h)
 {
+    mk_span none = { 0, 0 };
+    return mk_text_hit_from_spans(t, sp, none, h);
+}
+
+/* a, a line break and b in one string; both are freed */
+static char *two_lines(char *a, char *b)
+{
+    sbuf s = { NULL, 0, 0, 0 };
+    if (a && b) { sb_put(&s, a, strlen(a)); sb_put(&s, "\n", 1); sb_put(&s, b, strlen(b)); }
+    else s.oom = 1;
+    free(a); free(b);
+    return sb_take(&s);
+}
+
+int mk_text_hit_from_spans(const mk_textpage *t, mk_span sp, mk_span more, mk_hit *h)
+{
     mk_quad *q = NULL;
     int nq = mk_text_quads(t, sp.begin, sp.end, &q), i, k, lb = 0, inv = 0, ocr = 0;
     sbuf ctx = { NULL, 0, 0, 0 };
@@ -1768,6 +1813,21 @@ int mk_text_hit_from_span(const mk_textpage *t, mk_span sp, mk_hit *h)
     h->n_mask = nq;
     h->text = mk_text_range_src(t, sp.begin, sp.end);
     h->normalized = mk_text_range_norm(t, sp.begin, sp.end);
+    if (more.end > more.begin) {
+        mk_quad *q2 = NULL, *nq1, *nm1;
+        int n2 = mk_text_quads(t, more.begin, more.end, &q2);
+        nq1 = n2 < 0 ? NULL : (mk_quad *)realloc(h->quads, (size_t)(nq + n2 + 1) * sizeof *q);
+        if (nq1) h->quads = nq1;
+        nm1 = nq1 ? (mk_quad *)realloc(h->mask, (size_t)(nq + n2 + 1) * sizeof *q) : NULL;
+        if (nm1) h->mask = nm1;
+        if (!nm1) { free(q2); mk_text_hits_free(h, 1); return -1; }
+        if (n2) { memcpy(nq1 + nq, q2, (size_t)n2 * sizeof *q); memcpy(nm1 + nq, q2, (size_t)n2 * sizeof *q); }
+        free(q2);
+        h->n_quads = h->n_mask = nq + n2;
+        h->text = two_lines(h->text, mk_text_range_src(t, more.begin, more.end));
+        h->normalized = two_lines(h->normalized, mk_text_range_norm(t, more.begin, more.end));
+        lb = 1;
+    }
     for (i = sp.begin; i < sp.end; i++) {
         if (t->norm[i] == MK_TOK_LB) lb = 1;
         if (t->norm_src[i] >= 0) for (k = t->norm_src[i]; k < t->norm_src[i] + t->norm_len[i]; k++) { if (t->ch[k].flags & MK_CH_INVISIBLE) inv = 1; if (t->ch[k].flags & MK_CH_OCR) ocr = 1; }
@@ -1775,6 +1835,8 @@ int mk_text_hit_from_span(const mk_textpage *t, mk_span sp, mk_hit *h)
     for (i = sp.begin - 30 < 0 ? 0 : sp.begin - 30; i < sp.begin; i++) sb_cp(&ctx, MK_IS_TOKEN(t->norm[i]) ? ' ' : t->norm[i]);
     sb_put(&ctx, "[", 1);
     for (i = sp.begin; i < sp.end; i++) sb_cp(&ctx, MK_IS_TOKEN(t->norm[i]) ? ' ' : t->norm[i]);
+    if (more.end > more.begin) sb_put(&ctx, " ", 1);
+    for (i = more.begin; i < more.end; i++) sb_cp(&ctx, MK_IS_TOKEN(t->norm[i]) ? ' ' : t->norm[i]);
     sb_put(&ctx, "]", 1);
     for (i = sp.end; i < sp.end + 30 && i < t->n_norm; i++) if (t->norm[i] != MK_TOK_PAGE_END) sb_cp(&ctx, MK_IS_TOKEN(t->norm[i]) ? ' ' : t->norm[i]);
     h->context = sb_take(&ctx);

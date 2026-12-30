@@ -80,6 +80,13 @@ static void t_chars(mk_test *t)                                   /* dashes, dot
     norm_is(t, "1\u20102\u20113\u20124\u20135\u20146\u20157\u22128\uFE589\uFE6300\u30FC1", "1-2-3-4-5-6-7-8-9-00-1");
     norm_is(t, "a\u00B7b\u2024c\u2027d\u30FBe\uFF0Ef", "a.b.c.d.e.f");
     norm_is(t, "co\u00ADop", "coop");                             /* soft hyphen removed */
+    /* 1.1: marks that stand for a hyphen or a middle dot between two digits, and are what they are anywhere else */
+    norm_is(t, "02\u00AD723\u00AD4591", "02-723-4591");
+    norm_is(t, "900104 \u00AD 1234567, 5\u00AD a, a\u00AD5", "900104 -1234567, 5 a, a5");
+    norm_is(t, "010\u31612345\u31616789 1 \u2500 2", "010-2345-6789 1 - 2");
+    norm_is(t, "\u3161 5\u3161 a\u31615 1\u2500\u25002", "\u3161 5\u3161 a\u31615 1\u2500\u25002");
+    norm_is(t, "02\u318D723\u22194565 1\u22C52\u20223", "02.723.4565 1.2.3");
+    norm_is(t, "\uAE40\u318D\uC774 1 \u2022 2 \u2022a 3\u318D 4", "\uAE40\u318D\uC774 1 \u2022 2 \u2022a 3\u318D 4");
     norm_is(t, "a\u200Bb\u200Cc\u200Dd\uFEFFe", "abcde");
     norm_is(t, "a\u00A0b\u2003c\u202Fd\u205Fe\tf", "a b c d e f");
     norm_is(t, "a   b \t c", "a b c");                            /* runs collapse */
@@ -100,6 +107,13 @@ static void t_offsets(mk_test *t)                                 /* every entry
     mk_norm_utf8(&m, "ab\u00ADcd");                                /* a dropped character leaves a hole in the source numbers */
     MK_CHECK_INT(t, m.n, 4);
     MK_CHECK_INT(t, m.src[2], 3); MK_CHECK_INT(t, m.src[3], 4);
+    mk_norm_free(&m);
+    mk_norm_init(&m);
+    mk_norm_put(&m, '1', 0); mk_norm_put(&m, 0xAD, 1);              /* 1.1: a soft hyphen between digits is an entry of its own, at its own place, also at the end of a line */
+    mk_norm_token(&m, MK_TOK_LB);
+    mk_norm_put(&m, '2', 2);
+    MK_CHECK_INT(t, m.n, 4);
+    if (m.n == 4) { MK_CHECK_INT(t, m.cp[1], '-'); MK_CHECK_INT(t, m.src[1], 1); MK_CHECK_INT(t, m.len[1], 1); MK_CHECK_INT(t, m.cp[2] == MK_TOK_LB, 1); MK_CHECK_INT(t, m.src[3], 2); }
     mk_norm_free(&m);
     mk_norm_init(&m);
     mk_norm_utf8(&m, "x\u1112\u200B\u1169y");                       /* jamo around a zero-width character: one syllable over three source characters */

@@ -121,6 +121,47 @@ int mk_pii_even_pitch(const mk_pii_stream *st, const mk_pii_compact *v, int a, i
     return inside > 0 && hi <= 1.25f * lo;
 }
 
+static int compact_put(const mk_pii_stream *st, int p, mk_pii_compact *v)
+{
+    if (p >= st->n || v->n >= MK_PII_COMPACT || !is_numch(st->cp[p])) return 0;
+    v->cp[v->n] = st->cp[p]; v->lc[v->n] = st->lc[p]; v->at[v->n] = p; v->gap[v->n] = 0;
+    v->n++;
+    return 1;
+}
+
+int mk_pii_wrapped(const mk_pii_stream *st, int i, mk_pii_compact *v)
+{
+    enum { ROW = 400 };                                                           /* a row is followed no further than this */
+    int a = i, e = i, q, c, cut, row, k, dash = 0;
+    float x0, x1, em;
+    v->n = v->blanks = 0;
+    if (!st->xpos) return 0;
+    while (compact_put(st, e, v)) e++;
+    cut = v->n;
+    if (cut < 3 || e >= st->n || (st->cp[e] != MK_TOK_GAP && st->cp[e] != MK_TOK_LB)) return 0;
+    for (k = 0; k < cut; k++) dash |= v->cp[k] == '-';
+    while (a > 0 && i - a < ROW && !MK_IS_TOKEN(st->cp[a - 1])) a--;
+    x0 = st->xpos(st->user, a); x1 = st->xpos(st->user, e - 1);
+    if (x0 < 0 || x1 <= x0) return 0;
+    em = (x1 - x0) / (float)(e - 1 - a);
+    for (q = e; q < st->n && q - e < ROW && st->cp[q] != MK_TOK_LB; q++) { }
+    for (row = 0; row < 3 && q < st->n && st->cp[q] == MK_TOK_LB; row++) {
+        for (c = q + 1; c < st->n; c = q + 1) {                                   /* the cells of this line */
+            float y0, y1;
+            for (q = c; q < st->n && q - c < ROW && !MK_IS_TOKEN(st->cp[q]); q++) { }
+            if (q == c || q >= st->n || !MK_IS_TOKEN(st->cp[q])) return 0;
+            y0 = st->xpos(st->user, c); y1 = st->xpos(st->user, q - 1);
+            if (y0 >= 0 && y0 <= x1 + em && y1 >= x0 - em) {                      /* the next line of the cell, or what stands below it */
+                if (!dash && st->cp[c] != '-') return 0;
+                for (k = c; compact_put(st, k, v); k++) { }
+                return v->n > cut ? cut : 0;
+            }
+            if (st->cp[q] != MK_TOK_GAP) break;
+        }
+    }
+    return 0;
+}
+
 /* ====================================================================== context labels */
 
 static int is_alpha(uint32_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
@@ -571,6 +612,21 @@ static int drop_misread(mk_pii_list *L, int b0)
     return 0;
 }
 
+/* The quads of two ranges of the stream, the second of which may be empty (mk_pii_m). The count, or -1. */
+static int two_quads(const mk_textpage *t, int b, int e, int b2, int e2, mk_quad **out)
+{
+    mk_quad *q = NULL, *r;
+    int n = mk_text_quads(t, b, e, out), m;
+    if (n < 0 || e2 <= b2) return n;
+    m = mk_text_quads(t, b2, e2, &q);
+    r = m < 0 ? NULL : (mk_quad *)realloc(*out, (size_t)(n + m + 1) * sizeof *r);
+    if (!r) { free(q); free(*out); *out = NULL; return -1; }
+    if (m) memcpy(r + n, q, (size_t)m * sizeof *r);
+    free(q);
+    *out = r;
+    return n + m;
+}
+
 static int page_items(const mk_textpage *t, const mk_pii_cfg *cfg, unsigned types, mk_pii_list *L)
 {
     int base = L->n, pass, i, rc = 0;
@@ -585,14 +641,14 @@ static int page_items(const mk_textpage *t, const mk_pii_cfg *cfg, unsigned type
         mk_pii_run_matchers(&st, cfg, types, &ml);
         for (i = 0; i < ml.n && !rc; i++) {
             const mk_pii_m *m = &ml.a[i];
-            mk_span sp;
+            mk_span sp, sp2;
             mk_pii_item *it;
             mk_hit h;
-            sp.begin = m->begin; sp.end = m->end;
-            if (mk_text_hit_from_span(p, sp, &h) < 0) { rc = -1; break; }
-            if (m->mb != m->begin || m->me != m->end) {                              /* the preset: only the removed part */
+            sp.begin = m->begin; sp.end = m->end; sp2.begin = m->b2; sp2.end = m->e2;
+            if (mk_text_hit_from_spans(p, sp, sp2, &h) < 0) { rc = -1; break; }
+            if (m->mb != m->begin || m->me != m->end || m->mb2 != m->b2) {           /* the preset: only the removed part */
                 mk_quad *mq = NULL;
-                int nm = mk_text_quads(p, m->mb, m->me, &mq);
+                int nm = two_quads(p, m->mb, m->me, m->mb2, m->me2, &mq);
                 if (nm < 0) { mk_text_hits_free(&h, 1); rc = -1; break; }
                 free(h.mask); h.mask = mq; h.n_mask = nm;
             }

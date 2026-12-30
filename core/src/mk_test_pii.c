@@ -5,6 +5,7 @@
  * files when this package was written. R-21 (two pages) is written out by hand. The page layer, the presets against real glyph widths, the
  * non-page locations, the allow list and the items JSON are tested on a PDF built in memory (Helvetica, base 14). The corpus-based
  * tests (T-PII-*, T-PII-PRESET-*) are in tests/suites/t_pii.py. */
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -425,7 +426,7 @@ static void t_rrn_shapes(mk_test *t)
     ck1(t, "9\t0\t0\t1\t0\t1\t1\t2\t3\t4\t5\t6\t8\t3", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234568", MK_TAG_LONG_CHAIN);      /* one more cell: a column of its own? */
     none(t, "9\t0\t0\t1\t0\t1\t1\t2\t3\t4\t5\t6\t8\t3\t7", &k_cfg);
     none(t, "900101 1 2 3 4 5 6 8", &k_cfg);                             /* without a hyphen a row of single digits is a row of single digits */
-    none(t, "900101\t1234568", &k_cfg);                                  /* a table-cell boundary is not a separator (stated limit) */
+    none(t, "900101\t1234567", &k_cfg);                                  /* two cells are two values, unless the label or the check digit says something else (t_rrn_written) */
     /* boundaries */
     none(t, "90010112345689", &k_cfg);
     none(t, "1900101-1234568", &k_cfg);
@@ -466,7 +467,7 @@ static void t_rrn_separators(mk_test *t)
     ck1(t, "1.900101.1234568", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234568", MK_TAG_LONG_CHAIN);
     ck1(t, "900101.1234568.2", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234568", MK_TAG_LONG_CHAIN);
     none(t, "900101,1234568", &k_cfg);                                                                /* a comma separates the columns of a list */
-    none(t, "900101--1234568", &k_cfg); none(t, "900101 - - 1234568", &k_cfg);
+    none(t, "900101---1234568", &k_cfg); none(t, "900101 - - 1234568", &k_cfg);
     none(t, "901332- 1234567", &k_cfg); none(t, "900101- 12345689", &k_cfg);
     none(t, "2026.12.18 - 2027.01.17", &k_cfg);
     {
@@ -478,6 +479,41 @@ static void t_rrn_separators(mk_test *t)
         if (x.ml.n == 1) { MK_CHECK_STR(t, rng(&x, x.ml.a[0].mb, x.ml.a[0].me), "1234568"); MK_CHECK_STR(t, rng(&x, x.ml.a[0].begin, x.ml.a[0].end), "900101 -1234568"); }
         sc_free(&x);
     }
+}
+
+/* 1.1: other ways to write one: the marks that people type for a hyphen, the birth date as a date, and the halves in two cells */
+static void t_rrn_written(mk_test *t)
+{
+    static const char *const hy[] = { "900101ㅡ1234568", "900101─1234568", "900101\u00AD1234568", "900101 ㅡ 1234568", "900101--1234568", NULL };
+    static const char *const odd[] = { "900101ㆍ1234568", "900101∙1234568", "900101•1234568", "900101:1234568", "900101+1234568", "90.01.01-1234568", "90-01-01-1234568", "90/01/01-1234568",
+                                       "1990.01.01-1234568", "1990-01-01 - 1234568", "1990. 01. 01-1234568", NULL };
+    int i;
+    mk_pii_cfg c = k_cfg;
+    sc x;
+    for (i = 0; hy[i]; i++) ck1(t, hy[i], &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
+    for (i = 0; odd[i]; i++) ck1(t, odd[i], &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9001011234568", 0);
+    ck1(t, "900102ㅡ1234567", &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9001021234567", 0);
+    ck1(t, "900102ㆍ1234567", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001021234567", 0);
+    ck1(t, "90.01.17-1234567", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001171234567", 0);                     /* no label, no check digit */
+    ck1(t, "주민등록번호 90.01.17-1234567", &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9001171234567", 0);
+    ck1(t, "주민등록번호 1990.01.01-1234568", &k_cfg, "rrn", MK_CONF_HIGH, 1, "9001011234568", 0);
+    ck1(t, "12-90-01-01-1234568", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234568", MK_TAG_LONG_CHAIN);
+    ck1(t, "90.01.17-1******", &k_cfg, "rrn_masked", MK_CONF_LOW, 0, "9001171", 0);
+    ck1(t, "900114-1◯◯◯◯◯◯", &k_cfg, "rrn_masked", MK_CONF_LOW, 0, "9001141", 0);
+    ck1(t, "900114-1••••••", &k_cfg, "rrn_masked", MK_CONF_LOW, 0, "9001141", 0);
+    none(t, "2024.01.21-1234567", &k_cfg);                                                            /* the day and the number of a document: 2024 and the 1 of the 1900s do not agree */
+    none(t, "90.01.32-1234567", &k_cfg); none(t, "90.1.17-1234567", &k_cfg); none(t, "90.01-17-1234567", &k_cfg); none(t, "90.01.17 1234567", &k_cfg); none(t, "990.01.17-1234567", &k_cfg);
+    /* two cells */
+    ck1(t, "주민등록번호\t900101\t1234568", &k_cfg, "rrn", MK_CONF_MEDIUM, 1, "9001011234568", 0);
+    ck1(t, "주민등록번호\t900101\t1234567", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234567", 0);
+    ck1(t, "성명\t주민등록번호\t비고\n홍길동\t900101\t1234567", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234567", 0);
+    ck1(t, "900101\t1234568", &k_cfg, "rrn", MK_CONF_LOW, 0, "9001011234568", 0);
+    none(t, "240115\t1250000", &k_cfg); none(t, "240115\t3250000", &k_cfg);                            /* a date and an amount */
+    none(t, "주민등록번호\t입사일\t급여\n900101-*******\t240115\t3250000", &k_cfg);
+    c.rrn_mask = MK_RRN_BACK6;
+    sc_run(&x, "90.01.17-1234567", &c);
+    ckf(t, x.ml.n == 1 && !strcmp(rng(&x, x.ml.a[0].mb, x.ml.a[0].me), "234567"), "the mark of a dated number");
+    sc_free(&x);
 }
 
 /* 1.0.1: whose number is it? A 법인등록번호 label speaks for the number that stands at it, not for every number after it. */
@@ -644,6 +680,58 @@ static void t_phone_variants(mk_test *t)
     none(t, "010-3456789", &k_cfg); none(t, "010-345678901", &k_cfg); none(t, "010)123-4567", &k_cfg);
     none(t, "2026 -12 -18", &k_cfg); none(t, "02- 12- 2026", &k_cfg); none(t, "(010) 12-3456", &k_cfg);
     none(t, "080)123-4567", &k_cfg);
+}
+
+/* 1.1: the country code in brackets, the marks that people type for a hyphen or a dot, slashes, groups in cells */
+static void t_phone_written(mk_test *t)
+{
+    static const char *const intl[] = { "(+82) 10-2345-6789", "(+82)10-2345-6789", "+82) 10-2345-6789", "(+82-10) 2345-6789", "+82 (10) 2345-6789", "+82-010-2345-6789", "(+82) (0)10-2345-6789", NULL };
+    static const char *const dots[] = { "010 . 2345 . 6789", "010. 2345. 6789", "010ㆍ2345ㆍ6789", "010∙2345∙6789", "010•2345•6789", "010--2345--6789", "010.-2345-6789", "010/2345/6789",
+                                        "010 / 2345 / 6789", "010/2345-6789", NULL };
+    sc x;
+    int i;
+    for (i = 0; intl[i]; i++) ck1(t, intl[i], &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    for (i = 0; dots[i]; i++) ck1(t, dots[i], &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01023456789", 0);
+    ck1(t, "82)10-2345-6789", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01023456789", 0);
+    ck1(t, "(82-2) 723-4567", &k_cfg, "landline", MK_CONF_MEDIUM, 1, "027234567", 0);
+    ck1(t, "(+82-2)723-4567", &k_cfg, "landline", MK_CONF_HIGH, 1, "027234567", 0);
+    ck1(t, "+82-2)723-4567", &k_cfg, "landline", MK_CONF_HIGH, 1, "027234567", 0);
+    ck1(t, "82) 2-723-4567", &k_cfg, "landline", MK_CONF_LOW, 0, "027234567", 0);                      /* or the 82nd item of a list */
+    ck1(t, "홍길동(82) 010-2345-6789", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);           /* an age */
+    ck1(t, "82 010-2345-6789", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "010ㅡ2345ㅡ6789", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "010─2345─6789", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    ck1(t, "02\u00AD723\u00AD4567", &k_cfg, "landline", MK_CONF_HIGH, 1, "027234567", 0);
+    ck1(t, "02ㆍ723ㆍ4567", &k_cfg, "landline", MK_CONF_MEDIUM, 1, "027234567", 0);
+    /* a slash, or a dot with a space, between the groups of a landline says little: a label has to say more */
+    ck1(t, "02/723/4567", &k_cfg, "landline", MK_CONF_LOW, 0, "027234567", 0);
+    ck1(t, "02/723-4567", &k_cfg, "landline", MK_CONF_LOW, 0, "027234567", 0);
+    ck1(t, "02. 723. 4567", &k_cfg, "landline", MK_CONF_LOW, 0, "027234567", 0);
+    ck1(t, "전화 02/723-4567", &k_cfg, "landline", MK_CONF_HIGH, 1, "027234567", 0);
+    ck1(t, "2026/02/723-4567", &k_cfg, "landline", MK_CONF_LOW, 0, "027234567", MK_TAG_LONG_CHAIN);
+    ck1(t, "Tel/010/2345/6789", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    none(t, "img/010/2345/6789.jpg", &k_cfg); none(t, "a/010/2345/6789/b", &k_cfg); none(t, "02-723/4567", &k_cfg); none(t, "02. 723-4567", &k_cfg); none(t, "02/12/2026", &k_cfg); none(t, "02/7234567", &k_cfg);
+    ck1(t, "010-2345-6789/02", &k_cfg, "mobile", MK_CONF_HIGH, 1, "01023456789", 0);
+    /* groups in cells */
+    ck1(t, "전화\t010\t2345\t6789", &k_cfg, "mobile", MK_CONF_LOW, 0, "01023456789", 0);
+    ck1(t, "전화\t02\t723\t4567", &k_cfg, "landline", MK_CONF_LOW, 0, "027234567", 0);
+    ck1(t, "전화\t010\t2345-6789", &k_cfg, "mobile", MK_CONF_MEDIUM, 1, "01023456789", 0);
+    ck1(t, "010\t2345\t6789", &k_cfg, "mobile", MK_CONF_LOW, 0, "01023456789", 0);
+    none(t, "02\t723\t4567", &k_cfg); none(t, "월\t건수\t금액\n02\t350\t1200", &k_cfg); none(t, "02\t723-4567", &k_cfg); none(t, "010\t2345 6789", &k_cfg);
+    /* an x at the start of the next line is no extension, and an extension does not take the next number */
+    {
+        mk_pii_list l;
+        static const char *const two[] = { "010-1234-5678\nX 010-2345-6789", "+8210-1234-5678 x 010-2345-6789", "02-123-4567 내선 010 2345 6789", NULL };
+        for (i = 0; two[i]; i++) {
+            memset(&l, 0, sizeof l);
+            mk_pii_scan_string(two[i], &k_cfg, PII_TYPES, 0, MK_LOC_PAGE, "", &l);
+            ckf(t, l.n == 2 && !strcmp(l.a[1].h.normalized, "01023456789"), "\"%s\": %d numbers", two[i], l.n);
+            mk_pii_list_free(&l);
+        }
+    }
+    sc_run(&x, "02-123-4567 / 내선 123", &k_cfg);
+    ckf(t, only(&x) && strcmp(rng(&x, only(&x)->mb, only(&x)->me), "02-123-4567 / 내선 123") == 0, "an extension after a slash");
+    sc_free(&x);
 }
 
 /* 1.0.2: letter spacing: the page has a space, or a cell gap ("\t"), between the characters */
@@ -1139,6 +1227,51 @@ static void t_pdf_rows(mk_test *t)
     mk_close(s);
 }
 
+/* 1.1: a number that a narrow cell breaks in two lines. The other cells of the row stand between the pieces in the stream; both are one number, with one value, and the preset says where the mark goes. */
+static void t_pdf_broken(mk_test *t)
+{
+    static const struct { int preset, n_mask; float x; } k[] = { { MK_RRN_BACK6, 1, 66.67f }, { MK_RRN_BACK7, 1, 60.0f }, { MK_RRN_FULL, 2, 60.0f } };
+    static char buf[16384];
+    size_t n = build(buf, sizeof buf, "BT /F1 12 Tf 1 0 0 1 10 170 Tm (1) Tj 1 0 0 1 60 170 Tm (900101-) Tj 1 0 0 1 130 170 Tm (010-2345-) Tj 1 0 0 1 220 170 Tm (Seoul) Tj "
+                                      "1 0 0 1 60 156 Tm (1234568) Tj 1 0 0 1 130 156 Tm (6789) Tj 1 0 0 1 220 156 Tm (Mapo) Tj "
+                                      "1 0 0 1 10 130 Tm (2) Tj 1 0 0 1 60 130 Tm (900102-22) Tj 1 0 0 1 130 130 Tm (02-723-) Tj 1 0 0 1 220 123 Tm (Busan) Tj "
+                                      "1 0 0 1 60 116 Tm (34567) Tj 1 0 0 1 130 116 Tm (4567) Tj "
+                                      "1 0 0 1 10 90 Tm (3) Tj 1 0 0 1 60 90 Tm (900103-) Tj 1 0 0 1 130 90 Tm (010-2345-) Tj "
+                                      "1 0 0 1 10 70 Tm (4) Tj 1 0 0 1 60 70 Tm (900104-1234567) Tj 1 0 0 1 180 70 Tm (6789) Tj ET", 0);      /* the third row has nothing below it that goes on */
+    mk_session *s = NULL;
+    mk_pii_opts o;
+    int cnt, i, j;
+    MK_CHECK_INT(t, mk_open_memory(buf, n, NULL, NULL, &s), MK_OK);
+    if (!s) return;
+    mk_pii_opts_init(&o);
+    o.types = PII_TYPES;
+    o.scan_annotations = o.scan_forms = o.scan_outline = o.scan_metadata = 0;
+    for (j = 0; j < 3; j++) {
+        static const char *const want[] = { "9001011234568", "01023456789", "9001022234567", "027234567", "9001041234567" };
+        mk_hit *h = NULL;
+        mk_pii_info *x = NULL;
+        cnt = 0;
+        o.rrn_mask = k[j].preset;
+        MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, NULL, &h, &x, &cnt, NULL, NULL), MK_OK);
+        MK_CHECK_INT(t, cnt, 5);
+        for (i = 0; i < cnt && i < 5; i++) {
+            MK_CHECK_STR(t, h[i].normalized, want[i]);
+            MK_CHECK_INT(t, h[i].checked, 1);
+        }
+        if (cnt == 5) {
+            MK_CHECK_STR(t, h[0].text, "900101-\n1234568");
+            MK_CHECK_INT(t, h[0].n_quads, 2);
+            MK_CHECK_INT(t, h[0].n_mask, k[j].n_mask);
+            if (h[0].n_mask) { const mk_quad *q = &h[0].mask[h[0].n_mask - 1]; ckf(t, fabsf(q->ulx - k[j].x) < 0.6f && q->uly > 30.0f, "preset %d: the mark begins at %.1f %.1f", j, (double)q->ulx, (double)q->uly); }
+            MK_CHECK_INT(t, h[1].n_mask, 2);
+            ckf(t, strstr(h[0].context, "[900101- 1234568]") != NULL, "context '%s'", h[0].context);
+            MK_CHECK_INT(t, h[0].flags & MK_HIT_CROSSLINE ? 1 : 0, 1);
+        }
+        mk_pii_free(h, cnt); free(x);
+    }
+    mk_close(s);
+}
+
 /* 1.0.1: a page that holds something and hardly any text is said to be so, whatever part of it the picture covers: a scan with margins, the copy of an identity card on an empty page,
  * letters drawn as shapes. A page with some text that is half a picture or more says that too. */
 static void t_pdf_pictures(mk_test *t)
@@ -1321,10 +1454,12 @@ const mk_test_case mk_tests_pii[] = {
     { "pii.rrn.context", t_rrn_context },
     { "pii.rrn.shapes", t_rrn_shapes },
     { "pii.rrn.separators", t_rrn_separators },
+    { "pii.rrn.written", t_rrn_written },
     { "pii.rrn.owner", t_rrn_owner },
     { "pii.rrn.age", t_age_boundary },
     { "pii.phone.forms", t_phone_forms },
     { "pii.phone.variants", t_phone_variants },
+    { "pii.phone.written", t_phone_written },
     { "pii.phone.spaced", t_phone_spaced },
     { "pii.phone.rows", t_phone_rows },
     { "pii.phone.near", t_phone_near },
@@ -1335,6 +1470,7 @@ const mk_test_case mk_tests_pii[] = {
     { "pii.misread", t_misread },
     { "pii.pdf", t_pdf },
     { "pii.pdf.rows", t_pdf_rows },
+    { "pii.pdf.broken", t_pdf_broken },
     { "pii.pdf.pictures", t_pdf_pictures },
     { "pii.pdf.alt", t_pdf_alt },
     { "pii.rrn.old", t_old },
