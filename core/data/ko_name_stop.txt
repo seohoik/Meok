@@ -147,3 +147,9 @@
 연대~ 연유~ 예고~ 예비~ 예외~ 원고~ 위조~ 유죄~ 유추~ 유치~ 인도~ 인지~ 임대~ 전부~ 전세~ 제기~
 제소~ 제재~ 조서~ 조세~ 주거~ 지위~ 지체~ 판사~ 판시~ 판례~ 편취~ 표시~ 피고~ 피해~ 형사~ 호소~
 화해~
+
+# [1.1] people of a document and words of forms, seen as Low names in ordinary contracts and reports. A word stays off this list when its last two syllables are a given name that people have: 이용자 (용자), 구성원 (성원),
+# 지원자 (원자), 구매자 (매자), 방문자 (문자), 경영자 (영자), 노동자 (동자), 고용주 (용주), 임원진 (원진), 연구원 (구원), 배송지 (송지), 변경일 (경일), 채용일 (용일), 설명서 (명서), 성명란 (명란) and 하수인 (수인) are still shown, not ticked.
+소비자 신고자 권리자 권한자 배우자 장애인 조사원 봉사자 지배인 추천인 한국인 어린이
+조건부 문서명 서류명 주소지 채용시 방송국 안전모 장학금 왕복표
+길이~ 엄마~

@@ -691,6 +691,22 @@ static void t_stop(mk_test *t)
     mk_name_ctx_free(c); mk_name_ctx_free(x);
 }
 
+/* 1.1: words for the people of a document and words of forms: not listed, with a particle neither; a word whose last two syllables are a given name that people have is still shown, not ticked */
+static void t_words(mk_test *t)
+{
+    static const char *const no[] = { "소비자", "신고자", "권리자", "권한자", "배우자", "장애인", "조사원", "봉사자", "지배인", "추천인", "한국인", "어린이", "조건부", "문서명", "서류명", "주소지", "채용시", "방송국", "안전모", "장학금",
+                                      "왕복표", "길이가", "엄마가", "소비자는", "권리자에게", "어린이의", "배우자와" };
+    static const char *const yes[] = { "이용자", "구성원", "지원자", "임원진", "하수인", "고용주" };
+    mk_name_ctx *c = ctx(NULL, 0, 1, 1, 0, NULL, 0);
+    char w[80];
+    size_t i;
+    for (i = 0; i < sizeof no / sizeof *no; i++) { snprintf(w, sizeof w, "그리고 %s 서류를 낸다", no[i]); want(t, c, w, ""); }
+    for (i = 0; i < sizeof yes / sizeof *yes; i++) { char e[60]; snprintf(w, sizeof w, "그리고 %s 서류를 낸다", yes[i]); snprintf(e, sizeof e, "%s|L|c|sweep", yes[i]); want(t, c, w, e); }
+    want(t, c, "추천인 성명: 이서연", "이서연|H|b|label");                                /* the word before a name does not hide it */
+    want(t, c, "배우자 이서연", "이서연|M|b|label");
+    mk_name_ctx_free(c);
+}
+
 /* 1.1: words of legal language that a tester found in the list of names (손해, 하여금, 사사건 of a wrapped 형사사건); both layers on, as in the program */
 static void t_legal(mk_test *t)
 {
@@ -1124,6 +1140,7 @@ const mk_test_case mk_tests_name[] = {
     { "name.sweep", t_sweep },
     { "name.stop", t_stop },
     { "name.legal", t_legal },
+    { "name.words", t_words },
     { "name.damages", t_damages },
     { "name.wrap", t_wrap },
     { "name.tables", t_tables },
