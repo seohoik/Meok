@@ -209,7 +209,7 @@ fz_font *mk_system_font(fz_context *ctx, mk_session *s, const char *name, int bo
     for (i = 0; i < room; i++)
         if (s->sys_font[i].font && s->sys_font[i].bold == bold && s->sys_font[i].italic == italic && !strcmp(s->sys_font[i].name, name)) return fz_keep_font(ctx, s->sys_font[i].font);
     f = fz_load_system_font(ctx, name, bold, italic, 0);
-    if (f && strlen(name) < sizeof s->sys_font[0].name) {
+    if (f && strlen(name) < sizeof s->sys_font[0].name && pdf_font_writing_supported(ctx, f)) {       /* not one that is refused: another file may take its place while the document is open */
         i = s->sys_font_next;
         s->sys_font_next = (i + 1) % room;
         fz_drop_font(ctx, s->sys_font[i].font);
