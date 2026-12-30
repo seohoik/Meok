@@ -1859,10 +1859,68 @@ int mk_text_find_on(mk_session *s, int page, const mk_textpage *t, const char *n
     return bad || find_in_page(t, needle, t->scanned && !t->picture ? flags | MK_FIND_LOOSE : flags, hits, n, cap, base) < 0 ? -1 : 0;
 }
 
+mk_status mk_text_over(mk_session *s, int page, mk_textpage **out)
+{
+    fz_context *ctx;
+    fz_page *pg = NULL;
+    fz_stext_page *st = NULL;
+    fz_device *dev = NULL;
+    raw_t r;
+    int err = 0;
+    if (!out) return MK_E_ARG;
+    *out = NULL;
+    if (!s || page < 0 || page >= mk_page_count(s)) return MK_E_ARG;
+    if (!s->pdf) return MK_OK;
+    ctx = s->ctx;
+    memset(&r, 0, sizeof r);
+    fz_var(pg); fz_var(st); fz_var(dev);
+    fz_try(ctx) {
+        pg = fz_load_page(ctx, s->doc, page);
+        if (pdf_first_annot(ctx, (pdf_page *)pg) || pdf_first_widget(ctx, (pdf_page *)pg)) {
+            fz_stext_options opts;
+            fz_rect box = fz_bound_page(ctx, pg);
+            r.x0 = box.x0; r.y0 = box.y0; r.w = box.x1 - box.x0; r.h = box.y1 - box.y0;
+            fz_init_stext_options(ctx, &opts);
+            opts.flags = STEXT_FLAGS_PASS;
+            st = fz_new_stext_page(ctx, box);
+            dev = fz_new_stext_device(ctx, st, &opts);
+            fz_run_page_annots(ctx, pg, dev, fz_identity, mk_ck());
+            fz_run_page_widgets(ctx, pg, dev, fz_identity, mk_ck());
+            fz_close_device(ctx, dev);
+            mk_stop_check(ctx);
+            raw_collect(ctx, st, &r);
+            raw_dedupe(&r);
+        }
+    }
+    fz_always(ctx) { fz_drop_device(ctx, dev); fz_drop_stext_page(ctx, st); fz_drop_page(ctx, pg); }
+    fz_catch(ctx) err = 1;
+    if (err) { raw_free(&r); return mk_fail_fz(s, ctx, MK_E_FORMAT, "CANNOT_READ", "the text of the comments and form fields could not be read"); }
+    if (r.n > 0 && !(*out = index_build(&r, page))) { raw_free(&r); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory while indexing page %d", page + 1); }
+    raw_free(&r);
+    if (*out) (*out)->scanned = (*out)->picture = 0;                             /* the page underneath is judged by itself */
+    return MK_OK;
+}
+
+/* The hits of one page: in the page, and with the flags of the find bar in what lies over it as well. */
+mk_status mk_text_find_shown(mk_session *s, int page, const char *needle, int flags, mk_hit **hits, int *n, int *cap)
+{
+    int both = MK_FIND_DISPLAYED | MK_FIND_NO_ALT;
+    mk_textpage *t = NULL;
+    mk_status st = mk_text_page(s, page, ((flags & MK_FIND_DISPLAYED) ? MK_TEXT_DISPLAYED : 0) | ((flags & MK_FIND_NO_ALT) ? MK_TEXT_NO_ALT : 0), &t);
+    if (st != MK_OK) return st;
+    if (mk_text_find_on(s, page, t, needle, flags, hits, n, cap) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
+    mk_text_free(t);
+    if (st != MK_OK || (flags & both) != both) return st;
+    if (mk_text_over(s, page, &t) != MK_OK) return mk_stopped() ? mk_fail(s, MK_E_CANCELLED, "CANCELLED", "stopped") : MK_OK;      /* the page itself was searched */
+    if (t && find_in_page(t, needle, flags, hits, n, cap, *n) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
+    mk_text_free(t);
+    return st;
+}
+
 mk_status mk_text_find(mk_session *s, const char *needle, int flags, int from_page, mk_hit *out, int max, int *n, mk_progress *p)
 {
     mk_hit *hits = NULL;
-    int nh = 0, cap = 0, pg, pages, tf = ((flags & MK_FIND_DISPLAYED) ? MK_TEXT_DISPLAYED : 0) | ((flags & MK_FIND_NO_ALT) ? MK_TEXT_NO_ALT : 0);
+    int nh = 0, cap = 0, pg, pages;
     mk_status st = MK_OK;
     if (n) *n = 0;
     if (!s || !needle || !out || !n || max < 0) return MK_E_ARG;
@@ -1870,12 +1928,8 @@ mk_status mk_text_find(mk_session *s, const char *needle, int flags, int from_pa
     if (from_page < 0 || from_page > pages) return mk_fail(s, MK_E_ARG, "PAGE_RANGE", "page %d is outside the document (%d pages)", from_page + 1, pages);
     if (p) { p->progress = 0; p->progress_max = pages - from_page; }
     for (pg = from_page; pg < pages && nh < max; pg++) {
-        mk_textpage *t = NULL;
         if (p && p->abort) { st = mk_fail(s, MK_E_CANCELLED, "CANCELLED", "the search was cancelled"); break; }
-        if ((st = mk_text_page(s, pg, tf, &t)) != MK_OK) break;
-        if (mk_text_find_on(s, pg, t, needle, flags, &hits, &nh, &cap) < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
-        mk_text_free(t);
-        if (st != MK_OK) break;
+        if ((st = mk_text_find_shown(s, pg, needle, flags, &hits, &nh, &cap)) != MK_OK) break;
         if (p) p->progress = pg - from_page + 1;
     }
     /* design 5.1 rule: read the pages first, then require the fonts, before any count is reported */

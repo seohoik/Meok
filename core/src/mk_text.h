@@ -122,6 +122,10 @@ int  mk_text_word_gap(const mk_textpage *t, int i);
 int  mk_text_hit_from_span(const mk_textpage *t, mk_span sp, mk_hit *h);
 int  mk_text_find_on(mk_session *s, int page, const mk_textpage *t, const char *needle_utf8, int flags, mk_hit **hits, int *n, int *cap);      /* the same, and what was read of the page when it is a scan */
 int  mk_text_find_in_page(const mk_textpage *t, const char *needle_utf8, int flags, mk_hit **hits, int *n, int *cap);
+/* The text that lies over the page on the screen: what is typed into its form fields, text boxes and other annotations that show text. MK_TEXT_DISPLAYED | MK_TEXT_NO_ALT, which the find bar and the
+ * selection use, reads the page itself without it. A page of its own, so that a box over a line does not break the line. *out is NULL when nothing lies over the page. */
+mk_status mk_text_over(mk_session *s, int page, mk_textpage **out);
+mk_status mk_text_find_shown(mk_session *s, int page, const char *needle_utf8, int flags, mk_hit **hits, int *n, int *cap);
 /* Writes one JSON object into an open array for each condition of the page: TEXT_UNRELIABLE, SCANNED_PAGE, PICTURE_PAGE (codes, ratio,
  * English text and the Korean text of design 6.9). Returns how many it wrote. PII scans and the CLI share this. */
 int  mk_text_warnings_json(const mk_textpage *t, mk_json_out *j);

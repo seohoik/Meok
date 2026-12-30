@@ -114,21 +114,17 @@ mk_status mk_text_select(mk_textpage *t, float ax, float ay, float bx, float by,
 
 mk_status mk_text_find_page(mk_session *s, int page, const char *needle, int flags, mk_hit **hits, int *n)
 {
-    mk_textpage *t = NULL;
     mk_hit *h = NULL;
-    int nh = 0, cap = 0, tf = ((flags & MK_FIND_DISPLAYED) ? MK_TEXT_DISPLAYED : 0) | ((flags & MK_FIND_NO_ALT) ? MK_TEXT_NO_ALT : 0);
+    int nh = 0, cap = 0;
     mk_status st;
     if (hits) *hits = NULL;
     if (n) *n = 0;
     if (!s || !needle || !hits || !n) return MK_E_ARG;
-    if ((st = mk_text_page(s, page, tf, &t)) != MK_OK) return st;
-    if (mk_text_find_on(s, page, t, needle, flags, &h, &nh, &cap) < 0) {
+    if ((st = mk_text_find_shown(s, page, needle, flags, &h, &nh, &cap)) != MK_OK) {
         mk_text_hits_free(h, nh);
         free(h);
-        mk_text_free(t);
-        return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in find");
+        return st;
     }
-    mk_text_free(t);
     *hits = h;
     *n = nh;
     return MK_OK;

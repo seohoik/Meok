@@ -644,6 +644,47 @@ static void t_find_page(mk_test *t)                               /* mk_text_fin
     mk_close(s);
 }
 
+/* What is typed into a form field or a text box is on the screen, and the find bar finds it: after the text of the page, whose lines it does not break. A hidden comment is not found. */
+static void t_find_over(mk_test *t)
+{
+    static const char *const obj[] = {
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R 7 0 R 8 0 R] >>",
+        "<< /Length 63 >>\nstream\nBT /F1 12 Tf 40 200 Td (Payment to Gildong is due in May) Tj ET\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Gildong Hong) /Rect [40 100 200 116] /F 4 /P 3 0 R /DA (/Helv 10 Tf 0 g) /AP << /N 9 0 R >> >>",
+        "<< /Type /Annot /Subtype /FreeText /Contents (boxed) /Rect [60 196 120 212] /F 4 /P 3 0 R /DA (/Helv 10 Tf 0 g) /AP << /N 10 0 R >> >>",
+        "<< /Type /Annot /Subtype /FreeText /Contents (secret) /Rect [60 40 120 56] /F 2 /P 3 0 R /DA (/Helv 10 Tf 0 g) /AP << /N 11 0 R >> >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 160 16] /Resources << /Font << /Helv 5 0 R >> >> /Length 42 >>\nstream\nBT /Helv 10 Tf 2 4 Td (Gildong Hong) Tj ET\nendstream",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 60 16] /Resources << /Font << /Helv 5 0 R >> >> /Length 36 >>\nstream\nBT /Helv 10 Tf 2 4 Td (boxed) Tj ET \nendstream",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 60 16] /Resources << /Font << /Helv 5 0 R >> >> /Length 37 >>\nstream\nBT /Helv 10 Tf 2 4 Td (secret) Tj ET \nendstream" };
+    static const struct { const char *needle; int want; } k[] = { { "Gildong", 2 }, { "Gildong Hong", 1 }, { "boxed", 1 }, { "Payment to Gildong is due", 1 }, { "secret", 0 } };
+    char buf[6000];
+    size_t len = (size_t)snprintf(buf, sizeof buf, "%%PDF-1.7\n"), off[12], xref;
+    mk_session *s = NULL;
+    int i, n, count = (int)(sizeof obj / sizeof obj[0]);
+    for (i = 0; i < count; i++) { off[i] = len; len += (size_t)snprintf(buf + len, sizeof buf - len, "%d 0 obj\n%s\nendobj\n", i + 1, obj[i]); }
+    xref = len;
+    len += (size_t)snprintf(buf + len, sizeof buf - len, "xref\n0 %d\n0000000000 65535 f \n", count + 1);
+    for (i = 0; i < count; i++) len += (size_t)snprintf(buf + len, sizeof buf - len, "%010lu 00000 n \n", (unsigned long)off[i]);
+    len += (size_t)snprintf(buf + len, sizeof buf - len, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n", count + 1, (unsigned long)xref);
+    MK_CHECK_INT(t, mk_open_memory(buf, len, NULL, NULL, &s), MK_OK);
+    if (!s) return;
+    for (i = 0; i < (int)(sizeof k / sizeof k[0]); i++) {
+        mk_hit *h = NULL, few[8];
+        MK_CHECK_INT(t, mk_text_find_page(s, 0, k[i].needle, MK_FIND_DISPLAYED | MK_FIND_NO_ALT, &h, &n), MK_OK);
+        if (n != k[i].want) MK_CHECK_STR(t, k[i].needle, "(found another number of times)");
+        MK_CHECK_INT(t, n, k[i].want);
+        if (i == 1 && n == 1) MK_CHECK(t, h[0].quads[0].uly > 180);                    /* in the field, not in the line above */
+        mk_text_hits_free(h, n); free(h);
+        MK_CHECK_INT(t, mk_text_find(s, k[i].needle, MK_FIND_DISPLAYED | MK_FIND_NO_ALT, 0, few, 8, &n, NULL), MK_OK);
+        MK_CHECK_INT(t, n, k[i].want);
+        mk_text_hits_free(few, n);
+    }
+    mk_close(s);
+}
+
 const mk_test_case mk_tests_text[] = {
     { "text.norm.hangul", t_hangul },
     { "text.norm.latin", t_latin },
@@ -663,6 +704,7 @@ const mk_test_case mk_tests_text[] = {
     { "text.page.columns", t_columns },
     { "text.page.label_column", t_label_column },
     { "text.page.range", t_page_range },
+    { "text.page.find_over", t_find_over },
     { "text.select", t_select },
     { "text.find_page", t_find_page },
     { NULL, NULL }

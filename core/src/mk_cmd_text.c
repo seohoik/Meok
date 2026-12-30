@@ -314,6 +314,11 @@ int mk_cmd_text(mk_cli *cli, int argc, char **argv)
                 mk_json_end_object(j);
                 if (mk_text_warnings_json(t, &warn)) warned = 1;
                 if (find && mk_text_find_in_page(t, VAL("--find"), fflags, &hits, &nhits, &hcap) < 0) { rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory in find"); }
+                if (find && rc == 0 && SEEN("--displayed") && SEEN("--no-alt")) {              /* what the find bar searches: form fields and text boxes as well */
+                    mk_textpage *over = NULL;
+                    if (mk_text_over(s, pages[i], &over) == MK_OK && over && mk_text_find_in_page(over, VAL("--find"), fflags, &hits, &nhits, &hcap) < 0) rc = mk_cli_fail(cli, MK_EXIT_FAILED, "INTERNAL", "out of memory in find");
+                    mk_text_free(over);
+                }
             }
             mk_text_free(t);
             if (rc) break;
