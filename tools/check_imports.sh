@@ -22,7 +22,7 @@ command -v llvm-readobj >/dev/null 2>&1 || { echo "check_imports: llvm-readobj n
 
 # Lower-case DLL names the product may import (design 7.4 LIBS, plus the UCRT forwarders api-ms-win-crt-*).
 ALLOW=" kernel32.dll user32.dll gdi32.dll comctl32.dll comdlg32.dll shell32.dll shlwapi.dll imm32.dll ole32.dll
- dwmapi.dll uxtheme.dll msimg32.dll advapi32.dll psapi.dll "
+ dwmapi.dll uxtheme.dll msimg32.dll advapi32.dll psapi.dll bcrypt.dll "
 ALLOW=" $(printf '%s' "$ALLOW" | tr -s ' \n' '  ') "          # WP-4.9 (R14): the list is written over two lines; the newline after ole32.dll made "ole32.dll " never match, so the NSIS outputs failed on a checker bug
 # Stems of network DLLs, used for the message and for the string scan (WP-4.9: webservices, the Windows web-services API, and cryptnet, which fetches certificate revocation lists, added).
 NET="wininet winhttp ws2_32 wsock32 mswsock urlmon dnsapi iphlpapi netapi32 wldap32 httpapi rasapi32 wlanapi winsock webservices cryptnet"

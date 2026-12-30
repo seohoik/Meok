@@ -165,9 +165,10 @@ def main():
     if not os.path.isfile(traineddata):
         die("%s is missing" % traineddata)
     incs = ["-I%s/core/include" % SRC, "-I%s/core/src" % SRC, "-I%s" % gen_dir, "-isystem", "%s/include" % MUPDF_SRC,
-            "-isystem", "%s/thirdparty/tesseract/include" % MUPDF_SRC, "-isystem", "%s/scripts/tesseract" % MUPDF_SRC]
+            "-isystem", "%s/thirdparty/tesseract/include" % MUPDF_SRC, "-isystem", "%s/scripts/tesseract" % MUPDF_SRC,
+            "-isystem", "%s/thirdparty/zlib" % MUPDF_SRC]
     syslibs = ["-luser32", "-lgdi32", "-lcomctl32", "-lcomdlg32", "-lshell32", "-lshlwapi", "-limm32", "-lole32", "-luuid",
-               "-ldwmapi", "-luxtheme", "-lmsimg32", "-ladvapi32", "-lpsapi"]
+               "-ldwmapi", "-luxtheme", "-lmsimg32", "-ladvapi32", "-lpsapi", "-lbcrypt"]
     mupdf = ["-L%s" % MUPDF_LIBS, "-lmupdf", "-lmupdf-third", "-lm"]
 
     # The development host must keep the same bytes whatever else changes (cli/devhost.c says why).

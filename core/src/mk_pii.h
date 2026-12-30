@@ -127,6 +127,13 @@ int  mk_pii_string_stream(mk_norm *m, const char *utf8);
 void mk_pii_stream_of(const mk_norm *m, mk_pii_stream *st);
 /* The matchers selected by a bit mask of (1 << mk_pii_type). */
 int  mk_pii_run_matchers(const mk_pii_stream *st, const mk_pii_cfg *cfg, unsigned types, mk_pii_ml *out);
+/* 1.2, for the folder search (mk_index_read.c). match_text: the matchers over one index of a page, as the scan runs them; adds to out. outside: every string of the document that lies outside the text of the
+ * pages and that a person can read (comments, their authors, form fields, bookmarks, the document information, names of attachments): page 0-based or -1, loc MK_LOC_*, kind and key as the scan names
+ * the place. The text is valid during the call. Returns how many sections could not be read. */
+void mk_pii_today(mk_pii_cfg *c);           /* the date of the age rule, when none is set */
+int  mk_pii_match_text(const mk_textpage *p, const mk_pii_cfg *cfg, unsigned types, mk_pii_ml *out);
+typedef void (*mk_pii_outside_fn)(void *user, int page, int loc, const char *kind, const char *key, const char *text);
+int  mk_pii_outside(mk_session *s, mk_pii_outside_fn each, void *user);
 /* Overlap rule of design 5.3.6 for two matches in one stream: how many were dropped; the winner keeps the loser as an alternate. */
 typedef struct { mk_hit h; mk_pii_info x; int sb, se; int uid, from_uid; int place; } mk_pii_item;      /* sb, se: the stream range (non-page overlap tests); uid: serial number in the scan, from_uid: the source of a propagated name (decision 0008), 0 for none; place: 1.0.1, which string of the walk outside the pages it is (two bookmarks share a `where`) */
 typedef struct { mk_pii_item *a; int n, cap, oom, serial; } mk_pii_list;

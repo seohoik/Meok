@@ -303,6 +303,9 @@ int  mk_saving(void) { return g_saving > 0; }
 int  mk_saving_here(void) { return t_saving; }
 void mk_saving_add(int d) { t_saving += d; g_saving += d; }
 
+static void (*g_saved)(const char *path_utf8);
+void mk_set_saved_hook(void (*fn)(const char *path_utf8)) { g_saved = fn; }
+
 mk_status mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o_in, mk_json_out *report, mk_progress *p)
 {
     mk_status st;
@@ -571,6 +574,7 @@ static mk_status save_run(mk_session *s, const char *target_utf8, const mk_save_
         goto fail;
     }
     crash_point(MK_CP_REPLACED);
+    if (g_saved) g_saved(target);
     overwrote = exists == 1;
     t5 = mk_os_now_ms();
     if (p) p->progress = 4;

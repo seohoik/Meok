@@ -67,6 +67,8 @@ typedef struct {
 } mk_save_opts;
 /* Content that MuPDF cannot read without an error stops a save only when it is new since the document was opened (1.0.1). A page that had such an error already is written as it was: the report
  * says "warnings" CONTENT_ERRORS_KEPT and "content_error_pages" (1-based). */
+/* Called with the path after each file that mk_save has put in its place, on the thread that saved; NULL: nothing is called. */
+void        mk_set_saved_hook(void (*fn)(const char *path_utf8));
 mk_status   mk_save(mk_session *s, const char *target_utf8, const mk_save_opts *o,
                     mk_json_out *report, mk_progress *p);
 /* 1.0.3: how keep_backup names the copy of this file, after the time and "_": its name without the folder (a very long name is shortened and gets a number made from the whole path). */
@@ -774,7 +776,6 @@ void            mk_verify_plan_free(mk_verify_plan *p);
 }
 #endif
 
-#endif /* MEOK_CORE_H */
 
 /* ===== WP-1.20 additions (mk_annot.c, at its end: the one core file this package may edit) =====
  * mk_get_metadata reads one Info field (Title, Author, Subject, Keywords, Creator, Producer, or "info:Title" ...) as UTF-8 into out; an absent field is taken from the XMP packet
@@ -953,3 +954,5 @@ mk_status   mk_recovery_sweep(const char *dir_utf8, int max_age_days, int all, i
 long long   mk_recovery_dir_size(const char *dir_utf8, int *files);
 void        mk_recovery_test_fail_reopen(void);                                    /* WP-4.G (RR-4) test switch: the next reopen of a recovery file fails as a shortage of memory does, once */
 void        mk_recovery_test(int ignore_owner, int crash_stage, int crash_skip);   /* test switches: see mk_recover.c (the shell's --test-recovery-*) */
+
+#endif /* MEOK_CORE_H */

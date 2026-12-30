@@ -115,6 +115,22 @@ const char *mk_error_text_ko(const char *code)
         return "\xec\x9d\xb4\x20\xea\xb8\x80\xec\x9e\x90\xeb\xa5\xbc\x20\xed\x91\x9c\xec\x8b\x9c\xed\x95\xa0\x20\xea\xb8\x80\xea\xbc\xb4\xec\x9d\xb4\x20\xec\x97\x86\xec\x8a\xb5\xeb\x8b\x88\xeb\x8b\xa4\x2e";
     if (code && strcmp(code, "RUN_OVERFLOW") == 0)       /* design 5.7.1 */
         return "\xeb\x84\x98\xec\xb9\xa8\x3a\x20\xec\x98\xa4\xeb\xa5\xb8\xec\xaa\xbd\x20\xea\xb8\x80\xec\x9e\x90\xec\x99\x80\x20\xea\xb2\xb9\xec\xb9\xa9\xeb\x8b\x88\xeb\x8b\xa4\x2e";
+    {                                                                                          /* 1.2, the folder search (mk_index.h) */
+        static const char *const ix[][2] = {
+            { "INDEX_NONE", "아직 색인이 없습니다. 찾을 폴더를 먼저 추가하세요." },
+            { "INDEX_BUSY", "다른 Meok이 색인을 고치고 있습니다. 잠시 뒤에 다시 하세요." },
+            { "INDEX_FOREIGN", "다른 PC나 다른 사용자가 만든 색인이라 여기서는 열 수 없습니다. 지우고 새로 만드세요." },
+            { "INDEX_DAMAGED", "색인이 손상되었습니다. 지우고 새로 만드세요. PDF 파일에는 영향이 없습니다." },
+            { "INDEX_NEWER", "더 새로운 Meok이 만든 색인입니다. Meok을 업데이트하세요." },
+            { "INDEX_KEY", "Windows가 색인의 암호화 키를 보호하지 못해 색인을 만들지 않았습니다." },
+            { "INDEX_NO_FOLDER", "색인에 없는 폴더입니다." },
+            { "INDEX_WRITE", "색인을 쓸 수 없습니다. 디스크에 남은 공간이 있는지 확인하세요." },
+            { "NO_WORKER", "파일을 읽는 프로그램을 시작하지 못했습니다. 보안 프로그램이 막았는지 확인하세요." },
+            { "QUERY_EMPTY", "찾을 말을 입력하세요." },
+            { "QUERY_LONG", "찾을 말이 너무 많습니다. 줄여서 다시 찾으세요." } };
+        size_t i;
+        for (i = 0; code && i < sizeof ix / sizeof ix[0]; i++) if (strcmp(code, ix[i][0]) == 0) return ix[i][1];
+    }
     return NULL;
 }
 

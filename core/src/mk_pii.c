@@ -709,7 +709,7 @@ static void merge_ocr(mk_pii_list *L, int b0, int b1)
 
 /* ====================================================================== non-page locations (5.3.5) */
 
-typedef struct { fz_context *ctx; pdf_document *pdf; const mk_pii_cfg *cfg; unsigned types; mk_pii_list *L; int oom, place; const char *cut; } npc;      /* place: strings read so far; every pass walks them in the same order; cut: what of this kind of place was not read (1.1) */
+typedef struct { fz_context *ctx; pdf_document *pdf; const mk_pii_cfg *cfg; unsigned types; mk_pii_list *L; int oom, place; const char *cut; mk_pii_outside_fn each; void *user; } npc;      /* place: strings read so far; every pass walks them in the same order; cut: what of this kind of place was not read (1.1) */
 
 static void np_string(npc *c, const char *text, int page, int loc, const char *kind, const char *key)
 {
@@ -728,7 +728,9 @@ static void np_string(npc *c, const char *text, int page, int loc, const char *k
 /* holder: the annotation, bookmark, field or file specification that the string belongs to (NULL: there is only one such place). */
 static void np_scan(npc *c, pdf_obj *holder, const char *text, int page, int loc, const char *kind, const char *key)
 {
-    int i = c->L->n, num = holder ? pdf_to_num(c->ctx, holder) : 0;
+    int i, num;
+    if (c->each) { if (text && *text) c->each(c->user, page, loc, kind, key, text); return; }      /* 1.2: the folder search wants the strings, not what is in them */
+    i = c->L->n; num = holder ? pdf_to_num(c->ctx, holder) : 0;
     c->place++;
     np_string(c, text, page, loc, kind, key);
     for (; i < c->L->n; i++) { c->L->a[i].place = c->place; c->L->a[i].x.object = num; }
@@ -935,7 +937,8 @@ static int scan_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg *c
     mk_objset met = { NULL, 0 };
     if (!s->pdf) return 0;
     fz_var(failed); fz_var(met);
-    c.ctx = ctx; c.pdf = s->pdf; c.cfg = cfg; c.types = types; c.L = L; c.oom = 0; c.place = 0;
+    memset(&c, 0, sizeof c);
+    c.ctx = ctx; c.pdf = s->pdf; c.cfg = cfg; c.types = types; c.L = L;
     root = pdf_dict_get(ctx, pdf_trailer(ctx, s->pdf), PDF_NAME(Root));
     if (o->scan_annotations) NP_TRY("annotations", for (pg = 0; pg < np; pg++) np_annots(&c, pg, 1));
     if (o->scan_forms) NP_TRY("forms", { pdf_obj *fl = pdf_dict_getl(ctx, root, PDF_NAME(AcroForm), PDF_NAME(Fields), NULL); int k, n = pdf_array_len(ctx, fl);
@@ -948,6 +951,38 @@ static int scan_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg *c
         NP_TRY("pagelabels", np_labels(&c, pdf_dict_get(ctx, root, PDF_NAME(PageLabels)), 0, &met));
     }
     return c.oom ? -1 : failed;
+}
+
+int mk_pii_outside(mk_session *s, mk_pii_outside_fn each, void *user)
+{
+    fz_context *ctx = s->ctx;
+    npc c;
+    mk_json_out *warnings = NULL;
+    int failed = 0, pg, np = mk_page_count(s);
+    pdf_obj *root;
+    mk_objset met = { NULL, 0 };
+    if (!s->pdf) return 0;
+    fz_var(failed); fz_var(met);
+    memset(&c, 0, sizeof c);
+    c.ctx = ctx; c.pdf = s->pdf; c.each = each; c.user = user;
+    root = pdf_dict_get(ctx, pdf_trailer(ctx, s->pdf), PDF_NAME(Root));
+    for (pg = 0; pg < np; pg++) NP_TRY("annotations", np_annots(&c, pg, 0));
+    NP_TRY("forms", { pdf_obj *fl = pdf_dict_getl(ctx, root, PDF_NAME(AcroForm), PDF_NAME(Fields), NULL); int k, n = pdf_array_len(ctx, fl);
+                      for (k = 0; k < n; k++) np_fields(&c, pdf_array_get(ctx, fl, k), 0, &met); });
+    NP_TRY("outline", np_outline(&c, pdf_dict_getl(ctx, root, PDF_NAME(Outlines), PDF_NAME(First), NULL)));
+    NP_TRY("info", np_info(&c));
+    NP_TRY("attachments", np_files(&c, pdf_dict_getl(ctx, root, PDF_NAME(Names), PDF_NAME(EmbeddedFiles), NULL), 0, &met));
+    return failed;
+}
+
+void mk_pii_today(mk_pii_cfg *c) { fill_today(c); }
+
+int mk_pii_match_text(const mk_textpage *p, const mk_pii_cfg *cfg, unsigned types, mk_pii_ml *out)
+{
+    mk_pii_stream st;
+    st.cp = p->norm; st.lc = p->norm_lc; st.n = p->n_norm; st.xpos = page_xpos; st.user = p; st.brk = page_brk; st.anc = NULL; st.nanc = 0;
+    st.read = p->read || (p->scanned && !p->picture);
+    return mk_pii_run_matchers(&st, cfg, types, out);
 }
 
 /* ====================================================================== confirmed names, found everywhere (decision 0008) */
