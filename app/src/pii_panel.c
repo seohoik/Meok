@@ -28,19 +28,18 @@
 
 #define PANEL_CLASS L"MEOK_PIIPANEL"
 #define T_PULSE 0x9A1
-#define MAX_NAMES 8
 #define S(x) MulDiv((x), pp.dpi ? pp.dpi : 96, 96)
 
-enum { C_FIND, C_CLOSE, C_T_NAME, C_T_RRN, C_T_PHONE, C_T_OTHER, C_PLUS, C_RRN6, C_RRN7, C_RRNF, C_REP, C_AREA, C_APPLY, C_OCR, C_CHIPX, C__COUNT = C_CHIPX + MAX_NAMES };
+enum { C_FIND, C_CLOSE, C_T_NAME, C_T_RRN, C_T_PHONE, C_T_OTHER, C_PLUS, C_RRN6, C_RRN7, C_RRNF, C_REP, C_AREA, C_APPLY, C_OCR, C__COUNT, C_CHIPX = C__COUNT };      /* C_CHIPX + i: the chip of name i, which has its place in the list of names */
 enum { PR_GROUP = 1, PR_CHIPS, PR_HIT, PR_MARK, PR_WARN };
 typedef struct { int kind, g, idx, y, h; } PRow;
-typedef struct { char name[64], latin[64]; } RName;
+typedef struct { char name[64], latin[64]; RECT r; } RName;                 /* r: its chip, from the top of the first row of chips */
 /* 1.1: who starts a search. The program, because the document changed: it says nothing unless something was lost. One that follows something else (a name was added, the mask was changed, pages were read):
  * it says what it found. The person, with the button or the command: the list is shown from its top and takes the keyboard. */
 enum { HOW_QUIET = 1, HOW_FOLLOW, HOW_PERSON };
 #define QUICK_MS 1500.0                              /* 1.1: a list that was made in this time is made again after every change of the document; one that took longer waits for Apply or for the person */
 typedef struct { char code[40]; wchar_t text[300]; int page; } Warn;
-typedef struct { unsigned doc, serial; char names[MAX_NAMES][2][64]; int nn; unsigned types; int rrn_mask, rep, ctx, sweep, propagate, delay; char allow[1100], stop[1100]; mk_progress *prog; } ScanArg;
+typedef struct { unsigned doc, serial; mk_name_query *names; int nn; unsigned types; int rrn_mask, rep, ctx, sweep, propagate, delay; char allow[1100], stop[1100]; mk_progress *prog; RMsg *answer; } ScanArg;
 /* 1.1: one step of the reading of the scanned pages, sent to the doc thread and back to the panel as WM_MK_OCR. b: the batch (NULL: this step makes it); whoever holds the message holds b */
 typedef struct { unsigned doc, serial; int ok, state; mk_ocr_batch *b; mk_ocr_batch_info in; char code[48], msg[400]; } OcrMsg;
 #define MAX_WARN 8
@@ -57,8 +56,10 @@ static struct {
     unsigned run_types, list_types;                /* 1.0.1: the same for the types: the verifier looks for them once more (V11) */
     int      list_numbering;                       /* 1.0.1: RMsg.numbering of the list */
     int      run_mask, list_mask;                  /* 1.0.1: the mask that the search in flight and the list were made with; the marks and what the verifier looks for go by the list's */
-    RName    names[MAX_NAMES];
-    int      nnames;
+    RName   *names;                                /* 1.1: as many as there are; the ninth one was dropped without a word */
+    int      nnames, names_cap;
+    RECT     chips;                                /* 1.1: the names in rows, a quarter of the panel at most, then they scroll */
+    int      chips_h, chip_scroll;                 /* the height of all rows; how far they are scrolled */
     int      names_rev, run_names, list_names;     /* 1.1: goes up when a name is added or removed; the same of the search in flight and of the list */
     int      run_how;                              /* 1.1: HOW_* of the search in flight */
     HWND     run_focus;                            /* 1.1: where the keyboard was when the person started it */
@@ -719,35 +720,39 @@ static void copy_quads(const mk_quad *src, int n, mk_quad **dst)
     if (n > 0 && src) { *dst = (mk_quad *)malloc((size_t)n * sizeof(mk_quad)); if (*dst) memcpy(*dst, src, (size_t)n * sizeof(mk_quad)); }
 }
 
+/* The entries of a setting that is a list with semicolons between them; the text is cut up. out has room for one entry in every two bytes. */
+static int list_items(char *text, const char **out)
+{
+    char *tok, *save = NULL;
+    int n = 0;
+    for (tok = strtok_s(text, ";", &save); tok; tok = strtok_s(NULL, ";", &save)) { while (*tok == ' ') tok++; if (*tok) out[n++] = tok; }
+    return n;
+}
+
+static void scan_arg_free(ScanArg *a) { if (a) { free(a->names); free(a); } }
+
 static int scan_job(mk_session *s, void *arg)
 {
     ScanArg *a = (ScanArg *)arg;
-    RMsg *m = (RMsg *)calloc(1, sizeof *m);
-    if (!m) { free(a); return 0; }
+    RMsg *m = a->answer;
     m->kind = RM_SCAN; m->doc = a->doc; m->serial = a->serial; m->prog = a->prog;
     if (!s || a->doc != dt_job_doc()) dt_no_doc(m->code, sizeof m->code, m->msg, sizeof m->msg);
     else {
         mk_pii_opts po;
         mk_pii_run run;
-        mk_name_query q[MAX_NAMES];
-        const char *allow[40], *stop[40];
-        char ab[1100], sb[1100];
+        const char *allow[sizeof a->allow / 2 + 1], *stop[sizeof a->stop / 2 + 1];              /* 1.1: every entry that fits in the setting (they ended at forty) */
         mk_json_out w;
         mk_hit *hits = NULL;
         mk_pii_info *info = NULL;
         int n = 0, i, na = 0, ns = 0;
         mk_status st;
         double t0 = app_ms();
-        char *tok, *save = NULL;
         mk_pii_opts_init(&po);
         po.types = a->types;
         po.rrn_mask = a->rrn_mask; po.phone_representative = a->rep; po.name_context = a->ctx; po.name_sweep = a->sweep;
-        memset(q, 0, sizeof q);
-        for (i = 0; i < a->nn; i++) { snprintf(q[i].display, sizeof q[i].display, "%s", a->names[i][0]); snprintf(q[i].latin, sizeof q[i].latin, "%s", a->names[i][1]); }
-        po.names = q; po.n_names = a->nn;
-        snprintf(ab, sizeof ab, "%s", a->allow); snprintf(sb, sizeof sb, "%s", a->stop);
-        for (tok = strtok_s(ab, ";", &save); tok && na < 40; tok = strtok_s(NULL, ";", &save)) { while (*tok == ' ') tok++; if (*tok) allow[na++] = tok; }
-        for (tok = strtok_s(sb, ";", &save); tok && ns < 40; tok = strtok_s(NULL, ";", &save)) { while (*tok == ' ') tok++; if (*tok) stop[ns++] = tok; }
+        po.names = a->names; po.n_names = a->nn;
+        na = list_items(a->allow, allow);
+        ns = list_items(a->stop, stop);
         po.allow_list = allow; po.n_allow = na;
         memset(&run, 0, sizeof run);
         run.no_name_propagate = !a->propagate;
@@ -800,7 +805,7 @@ static int scan_job(mk_session *s, void *arg)
         mk_json_free(&w);
         m->ms = app_ms() - t0;
     }
-    free(a);
+    scan_arg_free(a);
     if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) rmsg_free_scan(m);
     return 0;
 }
@@ -831,12 +836,14 @@ static void scan_go(int how)
     a->ctx = pp.t_name && settings_num("NameContext"); a->sweep = pp.t_name && settings_num("NameSweep");
     a->propagate = pp.propagate;
     a->nn = pp.nnames;
-    for (i = 0; i < pp.nnames; i++) { snprintf(a->names[i][0], 64, "%s", pp.names[i].name); snprintf(a->names[i][1], 64, "%s", pp.names[i].latin); }
+    a->names = (mk_name_query *)calloc((size_t)pp.nnames + 1, sizeof *a->names);
+    for (i = 0; a->names && i < pp.nnames; i++) { snprintf(a->names[i].display, sizeof a->names[i].display, "%s", pp.names[i].name); snprintf(a->names[i].latin, sizeof a->names[i].latin, "%s", pp.names[i].latin); }
     settings_text("AllowList", a->allow, sizeof a->allow);
     settings_text("NameStopExtra", a->stop, sizeof a->stop);
     a->delay = pp.test_delay;
     a->prog = (mk_progress *)calloc(1, sizeof *a->prog);
-    if (!a->prog) { free(a); return; }
+    a->answer = (RMsg *)calloc(1, sizeof *a->answer);                              /* 1.1: made beforehand: a search without an answer would be waited for for ever */
+    if (!a->prog || !a->answer || !a->names) { free(a->prog); free(a->answer); scan_arg_free(a); frame_notice(err_text("INTERNAL")); red_want_off(); return; }
     pp.prog = a->prog;
     pp.scanning = 1;
     pp.again = 0;
@@ -1206,7 +1213,13 @@ void pii_name_add(const wchar_t *name, const wchar_t *latin)
     }
     if (strlen(n) > 60 || (l && strlen(l) > 60)) { frame_notice(rs(R_N_TOOLONG)); free(n); free(l); return; }
     for (i = 0; i < pp.nnames; i++) if (!strcmp(pp.names[i].name, n)) { frame_notice(rs(R_N_DUP)); free(n); free(l); return; }   // added once
-    if (pp.nnames >= MAX_NAMES) { free(n); free(l); return; }
+    if (pp.nnames == pp.names_cap) {
+        int nc = pp.names_cap ? pp.names_cap * 2 : 8;
+        RName *nn = (RName *)realloc(pp.names, (size_t)nc * sizeof *nn);
+        if (!nn) { frame_notice(err_text("INTERNAL")); free(n); free(l); return; }
+        pp.names = nn; pp.names_cap = nc;
+    }
+    memset(&pp.names[pp.nnames], 0, sizeof *pp.names);
     snprintf(pp.names[pp.nnames].name, 64, "%s", n);
     snprintf(pp.names[pp.nnames].latin, 64, "%s", l ? l : "");
     pp.nnames++;
@@ -1224,6 +1237,8 @@ void pii_name_add(const wchar_t *name, const wchar_t *latin)
     g_latin_self = 0;
     g_latin_user = 0;
     pii_show(1);
+    layout();
+    pp.chip_scroll = pp.chips_h;                            /* 1.1: the new one is in view (layout holds it to what there is) */
     scan_anew();                                            // the name is looked for at once, everywhere (5.3.3 layer a)
     layout();
     InvalidateRect(pp.hwnd, NULL, FALSE);
@@ -1264,59 +1279,60 @@ static void name_remove(int i)
 
 /* ------------------------------------------------------------------ the allow list (Alt+Enter) */
 
+/* One more entry for a setting that is a list. 1: it is in it; 0: there is no room (the settings keep 1000 bytes); -1: it could not be written, which settings_put has said. */
+static int list_put(const char *key, const char *entry)
+{
+    char cur[1100], tmp[1100];
+    const char *have[sizeof tmp / 2 + 1];
+    int i, n;
+    settings_value(key, cur, sizeof cur);
+    snprintf(tmp, sizeof tmp, "%s", cur);
+    for (n = list_items(tmp, have), i = 0; i < n; i++) if (!strcmp(have[i], entry)) return 1;
+    if (strchr(entry, ';') || strlen(cur) + strlen(entry) + 1 > 1000) return 0;
+    if (cur[0]) strcat(cur, ";");
+    strcat(cur, entry);
+    return settings_put(key, cur) == 0 ? 1 : -1;
+}
+
+static void list_told(int in, const char *entry, const wchar_t *added)          /* 1.1: "added" was said also when it was not */
+{
+    wchar_t m[400], *w = w_of(entry);
+    if (in >= 0) { _snwprintf(m, 399, in ? added : rs(R_N_LISTFULL), w ? w : L""); m[399] = 0; frame_notice(m); }
+    free(w);
+}
+
 /* A name that is no name ("대표", a company's word) goes on the always-skip list of the settings (NameStopExtra; design 5.3.3, 6.7 "항상 제외"): the scan no longer offers it. Every row of the
  * same text is unchecked at once; the list takes the change at the next scan. Returns 1 when the current row was a name. */
 int pii_name_hit_stop(void)
 {
-    char cur[1100], *u;
+    char *u;
     const RHit *h;
-    wchar_t m[300], *w;
-    int i;
+    int i, in;
     if (pp.cur < 0 || pp.rows[pp.cur].kind != PR_HIT) return 0;
     h = &pp.h[pp.rows[pp.cur].idx];
     if (h->type != MK_PII_NAME || !h->text || !h->text[0]) return 0;
     u = rd_dup(h->text);
     if (!u) return 0;
-    settings_value("NameStopExtra", cur, sizeof cur);
-    if (strlen(cur) + strlen(u) + 2 < 1000) {
-        char *tok, tmp[1100], *save = NULL;
-        int have = 0;
-        snprintf(tmp, sizeof tmp, "%s", cur);
-        for (tok = strtok_s(tmp, ";", &save); tok; tok = strtok_s(NULL, ";", &save)) if (!strcmp(tok, u)) have = 1;
-        if (!have) { if (cur[0]) strcat(cur, ";"); strcat(cur, u); settings_put("NameStopExtra", cur); }
-    }
-    for (i = 0; i < pp.nh; i++) if (pp.h[i].type == MK_PII_NAME && pp.h[i].text && !strcmp(pp.h[i].text, u)) pp.h[i].checked = 0;
-    w = w_of(u);
-    _snwprintf(m, 300, rs(R_N_STOPNAME), w);
-    free(w); free(u);
-    frame_notice(m);
+    in = list_put("NameStopExtra", u);
+    for (i = 0; i < pp.nh; i++) if (pp.h[i].type == MK_PII_NAME && pp.h[i].text && !strcmp(pp.h[i].text, u)) { pp.h[i].checked = 0; pp.h[i].by_hand = 1; }
+    list_told(in, u, rs(R_N_STOPNAME));
+    free(u);
     refresh();
     return 1;
 }
 
 static void allow_current(void)
 {
-    char cur[1100], *u;
+    char *u;
     const RHit *h;
-    wchar_t m[300], *w;
     if (pii_name_hit_stop()) return;                          // a name: "항상 제외"; anything else: the allow list
     if (pp.cur < 0 || pp.rows[pp.cur].kind != PR_HIT) { frame_notice(rs(R_N_ALLOW_NONE)); return; }
     h = &pp.h[pp.rows[pp.cur].idx];
     u = h->text;
     if (!u || !u[0]) { frame_notice(rs(R_N_ALLOW_NONE)); return; }
-    settings_value("AllowList", cur, sizeof cur);
-    if (strlen(cur) + strlen(u) + 2 < 1000) {
-        char *tok, tmp[1100], *save = NULL;
-        int have = 0;
-        snprintf(tmp, sizeof tmp, "%s", cur);
-        for (tok = strtok_s(tmp, ";", &save); tok; tok = strtok_s(NULL, ";", &save)) if (!strcmp(tok, u)) have = 1;
-        if (!have) { if (cur[0]) strcat(cur, ";"); strcat(cur, u); settings_put("AllowList", cur); }
-    }
     pp.h[pp.rows[pp.cur].idx].checked = 0;                  // an item on the allow list is never pre-checked
-    w = w_of(u);
-    _snwprintf(m, 300, rs(R_N_ALLOW), w);
-    free(w);
-    frame_notice(m);
+    pp.h[pp.rows[pp.cur].idx].by_hand = 1;
+    list_told(list_put("AllowList", u), u, rs(R_N_ALLOW));
     refresh();
 }
 
@@ -1378,19 +1394,28 @@ static void layout(void)
         MoveWindow(pp.e_latin, pad + lab, y + S(1), w - pad - (pad + lab), S(26), TRUE);
         y += S(30);
     }
-    /* the names already added, one row of chips */
+    /* the names already added, in rows of chips (1.1: one row, which ran out of the panel after the fourth) */
+    memset(&pp.chips, 0, sizeof pp.chips); pp.chips_h = 0;
     if (pp.nnames > 0) {
+        int cy = 0, most = pp.ch / 4 / S(24) * S(24);
         x = pad;
         for (int i = 0; i < pp.nnames; i++) {
             wchar_t *wn = w_of(pp.names[i].name);
             GetTextExtentPoint32W(dc, wn, (int)wcslen(wn), &sz);
             free(wn);
             bw = sz.cx + S(30);
-            pp.c[C_CHIPX + i] = (RECT){x, y, x + bw, y + S(22)};
+            if (bw > w - 2 * pad) bw = w - 2 * pad;
+            if (x > pad && x + bw > w - pad) { x = pad; cy += S(24); }
+            pp.names[i].r = (RECT){x, cy, x + bw, cy + S(22)};
             x += bw + S(4);
         }
-        y += S(26);
+        pp.chips_h = cy + S(24);
+        if (most < S(48)) most = S(48);
+        pp.chips = (RECT){0, y, w, y + (pp.chips_h < most ? pp.chips_h : most)};
+        y = pp.chips.bottom + S(2);
     }
+    if (pp.chip_scroll > pp.chips_h - (pp.chips.bottom - pp.chips.top)) pp.chip_scroll = pp.chips_h - (pp.chips.bottom - pp.chips.top);
+    if (pp.chip_scroll < 0) pp.chip_scroll = 0;
     /* resident number mask */
     {
         static const int ids[3] = {R_RRN6, R_RRN7, R_RRNF};
@@ -1629,6 +1654,8 @@ static void paint_row(HDC dc, int r, int w, int top)
     { HBRUSH ln = CreateSolidBrush(th(TC_ROW_LINE)); RECT s = {0, top + pr->h - 1, w, top + pr->h}; FillRect(dc, &s, ln); DeleteObject(ln); }
 }
 
+static RECT chip_rect(int i) { RECT r = pp.names[i].r; OffsetRect(&r, 0, pp.chips.top - pp.chip_scroll); return r; }
+
 static void paint_to(HDC dc, int w)
 {
     RECT all = {0, 0, w, pp.ch};
@@ -1686,14 +1713,16 @@ static void paint_to(HDC dc, int w)
         DrawTextW(dc, rs(R_LATIN), -1, &lab2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         button(dc, &pp.c[C_PLUS], L"+", 0, 1);
     }
-    {
-        int i;
+    if (pp.nnames > 0) {
+        int i, seen = pp.chips.bottom - pp.chips.top, was = SaveDC(dc);
+        HBRUSH hb = CreateSolidBrush(th(TC_CHIP)), ln = CreateSolidBrush(th(TC_CHIP_LINE));
+        IntersectClipRect(dc, pp.chips.left, pp.chips.top, pp.chips.right, pp.chips.bottom);
         for (i = 0; i < pp.nnames; i++) {
-            wchar_t *wn = w_of(pp.names[i].name);
-            RECT c = pp.c[C_CHIPX + i], t = c;
-            HBRUSH hb = CreateSolidBrush(th(TC_CHIP)), ln = CreateSolidBrush(th(TC_CHIP_LINE));
+            RECT c = chip_rect(i), t = c;
+            wchar_t *wn;
+            if (c.bottom <= pp.chips.top || c.top >= pp.chips.bottom) continue;
+            wn = w_of(pp.names[i].name);
             FillRect(dc, &c, hb); FrameRect(dc, &c, ln);
-            DeleteObject(hb); DeleteObject(ln);
             SetTextColor(dc, K_TEXT);
             t.left += S(8); t.right -= S(20);
             DrawTextW(dc, wn, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -1701,6 +1730,13 @@ static void paint_to(HDC dc, int w)
             DrawTextW(dc, L"×", -1, &t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             free(wn);
         }
+        if (pp.chips_h > seen) {                                                /* more of them than are shown: where one is in them, at the edge */
+            RECT b = {pp.cw - S(4), pp.chips.top + (int)((double)pp.chip_scroll * seen / pp.chips_h), pp.cw - S(1), 0};
+            b.bottom = b.top + (int)((double)seen * seen / pp.chips_h);
+            FillRect(dc, &b, ln);
+        }
+        DeleteObject(hb); DeleteObject(ln);
+        RestoreDC(dc, was);
     }
     {
         static const int ids[3] = {R_RRN6, R_RRN7, R_RRNF};
@@ -1753,6 +1789,7 @@ static int control_at(int x, int y)
     POINT p = {x, y};
     int i;
     for (i = 0; i < C__COUNT; i++) if (pp.c[i].right > pp.c[i].left && PtInRect(&pp.c[i], p)) return i;
+    for (i = 0; i < pp.nnames && PtInRect(&pp.chips, p); i++) { RECT r = chip_rect(i); if (PtInRect(&r, p)) return C_CHIPX + i; }
     return -1;
 }
 
@@ -1782,7 +1819,7 @@ static void click_control(int c)
     else if (c == C_AREA) red_cmd(CMD_MARK_AREA);
     else if (c == C_APPLY) { if (red_en_apply() && !dlg_perm_gate(CMD_REDACT_APPLY)) red_cmd(CMD_REDACT_APPLY); }       /* WP-2.9 (C86): this button does not come through cmd_run */
     else if (c == C_OCR) { if (pp.ocr_busy) pii_ocr_stop(); else pii_ocr_start(); }
-    else if (c >= C_CHIPX && c < C_CHIPX + MAX_NAMES) name_remove(c - C_CHIPX);
+    else if (c >= C_CHIPX) name_remove(c - C_CHIPX);
     InvalidateRect(pp.hwnd, NULL, FALSE);
 }
 
@@ -1953,7 +1990,17 @@ static LRESULT CALLBACK panel_proc_inner(HWND h, UINT m, WPARAM wp, LPARAM lp)
         pp.scroll = pos; clamp_scroll(); update_bar(); InvalidateRect(h, NULL, FALSE);
         return 0;
     }
-    case WM_MOUSEWHEEL: pp.scroll -= (short)HIWORD(wp) * (S(26) * 2) / WHEEL_DELTA; clamp_scroll(); update_bar(); InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_MOUSEWHEEL: {
+        POINT at = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        ScreenToClient(h, &at);
+        if (pp.chips_h > pp.chips.bottom - pp.chips.top && PtInRect(&pp.chips, at)) {             /* 1.1: over the names, their rows */
+            pp.chip_scroll -= (short)HIWORD(wp) * S(24) / WHEEL_DELTA;
+            layout();
+            InvalidateRect(h, NULL, FALSE);
+            return 0;
+        }
+        pp.scroll -= (short)HIWORD(wp) * (S(26) * 2) / WHEEL_DELTA; clamp_scroll(); update_bar(); InvalidateRect(h, NULL, FALSE); return 0;
+    }
     case WM_COMMAND:
         if (HIWORD(wp) == EN_CHANGE) {
             if ((HWND)lp == pp.e_name) latin_prefill();
@@ -2257,6 +2304,11 @@ void pii_dump(mk_json_out *j)
     mk_json_kbool(j, "has_focus", app_focus_hwnd() == pp.hwnd);
     mk_json_kstr(j, "focus_edit", app_focus_hwnd() == pp.e_name ? "name" : app_focus_hwnd() == pp.e_latin ? "latin" : "");
     mk_json_kint(j, "name_count", pp.nnames);
+    {                                                                                                    /* 1.1: where the names stand: how many of them can be seen whole, the rows, and whether one leaves the panel */
+        int k, whole = 0, out = 0;
+        for (k = 0; k < pp.nnames; k++) { RECT r = chip_rect(k); whole += r.top >= pp.chips.top && r.bottom <= pp.chips.bottom; out += r.left < 0 || r.right > pp.cw; }
+        mk_json_kint(j, "names_seen", whole); mk_json_kint(j, "names_outside", out); mk_json_kint(j, "names_height", pp.chips_h); mk_json_kint(j, "names_top", pp.chips.top);
+    }
     mk_json_key(j, "names");
     mk_json_begin_array(j);
     for (i = 0; i < pp.nnames; i++) { mk_json_begin_object(j); mk_json_kstr(j, "name", pp.names[i].name); mk_json_kstr(j, "latin", pp.names[i].latin); mk_json_end_object(j); }

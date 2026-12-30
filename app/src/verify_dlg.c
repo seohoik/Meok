@@ -9,6 +9,7 @@
  * attached to mk_save_opts.verify there, and the answer of the save (status, the verifier's report) is posted to the panel window as RM_SAVE.
  * WP-1.8: until the verifier is merged the plan is NULL, mk_save verifies nothing and the result dialog says so in amber; it never says "검증 완료"
  * without a report that says the verifier passed. The report's shape is read in vd_parse() only (one place to adapt). */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,6 @@
 
 #define DLG_CLASS L"MEOK_REDDLG"
 #define S(x) MulDiv((x), vd.dpi ? vd.dpi : 96, 96)
-#define MAX_LINES 64
 
 enum { ID_OPENSUM = 21, ID_FIX = 20, ID_BACKUPS = 22, ID_NAME = 30, ID_P0 = 31, ID_P1 = 32, ID_P2 = 33, ID_REPORT = 34, ID_OVER = 35 };
 enum { BN_PASS = 1, BN_AMBER, BN_FAIL };
@@ -30,19 +30,19 @@ static struct {
     HWND     frame, win, name, over_warn, warn_h, ok, cancel, fix, text, banner, banner_bg, p[3], report, over, opensum, bak, bak_text;
     int      dpi, kind, y, w, serial;
     int      profile, want_report, overwrite, sanitise_only, standalone;
-    wchar_t  body[700], warn[900], title[80], target[400], orig_name[400];
+    wchar_t *body, *warn, title[80], target[400], orig_name[400];
     /* result */
-    int      banner_kind, remaining, kept, unverified, saved_ok, passed, nwarn, nfix_pages, nfix_other, fix_pages[64], fix_ocr[64];
+    int      banner_kind, remaining, kept, unverified, saved_ok, passed, nwarn, nfix_pages, nfix_other, *fix_pages, *fix_ocr;           /* 1.1: every page with a failure (it ended at 64) */
     int      nposs;                                                   /* 1.0.1, V11: possible numbers that the search did not list: a pass is shown in amber as well */
     int      npics;                                                   /* 1.1: pages that are a scan or mostly a picture: the person has to look at them, so a pass is shown in amber */
     int      nunrel;                                                  /* WP-4.G (RR-3): pages whose text layer cannot be trusted: a pass is no proof for them */
     wchar_t  summary[600];
     wchar_t  banner_text[600], last[600];
-    wchar_t *lines[MAX_LINES];
-    int      nlines;
+    wchar_t **lines;                                                  /* 1.1: as many as the report has, the failures first: 64 lines, and the failures behind them were not shown */
+    int      nlines, lines_cap;
     char    *json;
-    wchar_t  notes[8][400];
-    int      nnotes;
+    wchar_t **notes;
+    int      nnotes, notes_cap;
     char     saved_path[1040], report_path[1100];
     char     orig_path[1040];                                         /* 1.0.3: the file that was redacted; its earlier copies in the backup folder, and what became of them */
     int      nbak, bak_dropped;
@@ -198,6 +198,54 @@ const wchar_t *vd_last_word(void) { return vd.last; }
 void vd_set_dpi(int dpi) { vd.dpi = dpi; }
 
 static void free_lines(void) { int i; for (i = 0; i < vd.nlines; i++) free(vd.lines[i]); vd.nlines = 0; }
+static void free_notes(void) { int i; for (i = 0; i < vd.nnotes; i++) free(vd.notes[i]); vd.nnotes = 0; }
+
+static int rt_room(RText *b, size_t more)
+{
+    if (b->n + more + 1 > b->cap) {
+        size_t nc = (b->n + more + 1) * 2 + 128;
+        wchar_t *nt = (wchar_t *)realloc(b->t, nc * sizeof *nt);
+        if (!nt) return 0;
+        b->t = nt; b->cap = nc;
+    }
+    return 1;
+}
+
+void rt_add(RText *b, const wchar_t *s)
+{
+    size_t l = s ? wcslen(s) : 0;
+    if (!rt_room(b, l)) return;
+    if (l) memcpy(b->t + b->n, s, l * sizeof *s);
+    b->t[b->n += l] = 0;
+}
+
+void rt_fmt(RText *b, const wchar_t *fmt, ...)                         /* with as much room as the sentence needs */
+{
+    size_t room = 256;
+    for (;;) {
+        va_list ap;
+        int l;
+        if (!rt_room(b, room)) return;
+        va_start(ap, fmt);
+        l = _vsnwprintf(b->t + b->n, room, fmt, ap);
+        va_end(ap);
+        if (l >= 0 && (size_t)l < room) { b->n += (size_t)l; return; }
+        b->t[b->n] = 0;
+        if (room > 1u << 20) return;
+        room *= 4;
+    }
+}
+
+static void line_put(wchar_t ***list, int *n, int *cap, const wchar_t *t)
+{
+    if (*n == *cap) {
+        int nc = *cap ? *cap * 2 : 32;
+        wchar_t **nl = (wchar_t **)realloc(*list, (size_t)nc * sizeof *nl);
+        if (!nl) return;
+        *list = nl; *cap = nc;
+    }
+    if (((*list)[*n] = _wcsdup(t)) != NULL) ++*n;
+}
 
 void vd_close(void)
 {
@@ -216,9 +264,10 @@ void vd_reset_result(void)
 {
     free_lines();
     free(vd.json); vd.json = NULL;
-    vd.last[0] = 0; vd.banner_kind = 0; vd.nnotes = 0; vd.remaining = vd.kept = vd.unverified = vd.saved_ok = vd.passed = vd.nwarn = vd.nfix_pages = vd.nfix_other = vd.nunrel = vd.npics = 0; vd.summary[0] = 0;
+    free_notes();
+    vd.last[0] = 0; vd.banner_kind = 0; vd.remaining = vd.kept = vd.unverified = vd.saved_ok = vd.passed = vd.nwarn = vd.nfix_pages = vd.nfix_other = vd.nunrel = vd.npics = 0; vd.summary[0] = 0;
     vd.nbak = vd.bak_dropped = 0;
-    vd.banner_text[0] = 0; vd.saved_path[0] = 0; vd.report_path[0] = 0; memset(vd.fix_ocr, 0, sizeof vd.fix_ocr);
+    vd.banner_text[0] = 0; vd.saved_path[0] = 0; vd.report_path[0] = 0;
 }
 
 /* 1.0.1: "검증 완료" speaks of the file that was saved. The window opens that file right after the save, and the words stay; with any other file, or none, they go. */
@@ -235,10 +284,22 @@ void vd_doc_is(const wchar_t *path)
 void vd_note_warning(int code_id, const wchar_t *text)
 {
     (void)code_id;
-    if (vd.nnotes < 8) _snwprintf(vd.notes[vd.nnotes++], 400, L"%ls", text);
+    line_put(&vd.notes, &vd.nnotes, &vd.notes_cap, text);
 }
 
-static void add_line(const wchar_t *t) { if (vd.nlines < MAX_LINES) vd.lines[vd.nlines++] = _wcsdup(t); }
+static void add_line(const wchar_t *t) { line_put(&vd.lines, &vd.nlines, &vd.lines_cap, t); }
+
+static void add_fix_page(int page1, int ocr)                          /* ocr: the text is readable in a picture (C54) */
+{
+    int k, *p, *o;
+    for (k = 0; k < vd.nfix_pages; k++) if (vd.fix_pages[k] == page1) { if (ocr) vd.fix_ocr[k] = 1; return; }
+    p = (int *)realloc(vd.fix_pages, (size_t)(vd.nfix_pages + 1) * sizeof(int));
+    if (p) vd.fix_pages = p;
+    o = (int *)realloc(vd.fix_ocr, (size_t)(vd.nfix_pages + 1) * sizeof(int));
+    if (o) vd.fix_ocr = o;
+    if (!p || !o) return;
+    vd.fix_pages[vd.nfix_pages] = page1; vd.fix_ocr[vd.nfix_pages++] = ocr;
+}
 
 /* ------------------------------------------------------------------ the window */
 
@@ -333,14 +394,14 @@ void vd_confirm(const wchar_t *body, const wchar_t *warn, const wchar_t *target,
     if (!make_window(sanitise_only ? rs(R_C_TITLE_SAN) : rs(R_C_TITLE), 500)) return;
     vd.kind = 1; vd.opens++;
     vd.profile = profile; vd.want_report = report; vd.sanitise_only = sanitise_only;
-    _snwprintf(vd.body, 700, L"%ls", body);
-    _snwprintf(vd.warn, 900, L"%ls", warn ? warn : L"");
+    free(vd.body); vd.body = _wcsdup(body);
+    free(vd.warn); vd.warn = _wcsdup(warn ? warn : L"");
     _snwprintf(vd.target, 400, L"%ls", target);
     _snwprintf(dir, 1040, L"%ls", frame_path());
     sl = wcsrchr(dir, L'\\');
     _snwprintf(vd.orig_name, 400, L"%ls", sl ? sl + 1 : dir);
-    para(vd.body);
-    if (vd.warn[0]) vd.warn_h = para(vd.warn);
+    para(body);
+    if (warn && warn[0]) vd.warn_h = para(warn);
     para(rs(R_C_TARGET));
     vd.name = ctl(L"EDIT", vd.target, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, S(16), vd.y, vd.w - 2 * S(16), S(26), ID_NAME);
     SendMessageW(vd.name, EM_SETLIMITTEXT, 200, 0);
@@ -381,7 +442,7 @@ static int vd_parse(const char *json)
     mk_jv *root = json && json[0] ? mk_json_parse(json, strlen(json), NULL, 0) : NULL;
     const mk_jv *v, *checks, *finds, *x;
     size_t i;
-    int ok = 0;
+    int ok = 0, pass, k;
     vd.passed = vd.remaining = vd.kept = vd.nfix_pages = vd.nfix_other = vd.nwarn = vd.nunrel = vd.nposs = vd.npics = 0;
     vd.summary[0] = 0;
     if (!root) return 0;
@@ -398,33 +459,40 @@ static int vd_parse(const char *json)
     x = mk_jv_get(v, ui_is_ko() ? "summary_ko" : "summary");
     if (x && mk_jv_str(x)) { wchar_t *w = app_utf8_to_w(mk_jv_str(x)); _snwprintf(vd.summary, 599, L"%ls", w ? w : L""); free(w); }
     checks = mk_jv_get(v, "checks");
-    for (i = 0; checks && i < mk_jv_size(checks); i++) {
-        const mk_jv *c = mk_jv_at(checks, i);
-        const char *id = mk_jv_str(mk_jv_get(c, "id")), *stt = mk_jv_str(mk_jv_get(c, "status"));
-        wchar_t line[300];
-        int num = id ? atoi(id + 1) : 0;
-        if (stt && !strcmp(stt, "not_run")) continue;                                   // a check with nothing to look at is not a row
-        _snwprintf(line, 300, L"%hs  %ls  %ls", id ? id : "", st_text(stt), check_name(num));
-        add_line(line);
-    }
     finds = mk_jv_get(v, "findings");
-    for (i = 0; finds && i < mk_jv_size(finds); i++) {
-        const mk_jv *e = mk_jv_at(finds, i), *pg = mk_jv_get(e, "page"), *m = mk_jv_get(e, ui_is_ko() ? "message_ko" : "message");
-        const char *sev = mk_jv_str(mk_jv_get(e, "severity")), *ck = mk_jv_str(mk_jv_get(e, "check"));
-        wchar_t *w;
-        int page = pg ? (int)mk_jv_num(pg) : 0;
-        if (!sev || !strcmp(sev, "info") || !m || !mk_jv_str(m)) continue;
-        w = app_utf8_to_w(mk_jv_str(m));
-        { wchar_t line[460]; _snwprintf(line, 460, L"%ls%ls", !strcmp(sev, "warning") ? L"\u26A0 " : L"\u2716 ", w ? w : L""); add_line(line); }
-        free(w);
-        if (!strcmp(sev, "fail")) {
-            if (page > 0) {
-                int k, dup = -1, v10 = ck && !strcmp(ck, "V10");                                      /* C54: a finding of V10 means the text is still readable in a picture: the boxes come from text recognition */
-                for (k = 0; k < vd.nfix_pages; k++) if (vd.fix_pages[k] == page) dup = k;
-                if (dup >= 0) { if (v10) vd.fix_ocr[dup] = 1; }
-                else if (vd.nfix_pages < 64) { vd.fix_ocr[vd.nfix_pages] = v10; vd.fix_pages[vd.nfix_pages++] = page; }
+    for (pass = 0; pass < 3; pass++) {                                                  /* 1.1: what is left first, then the checks, then what is only a note */
+        const mk_jv *list = pass == 1 ? checks : finds;
+        for (i = 0; list && i < mk_jv_size(list); i++) {
+            const mk_jv *e = mk_jv_at(list, i);
+            RText line = {0};
+            if (pass == 1) {
+                const char *id = mk_jv_str(mk_jv_get(e, "id")), *stt = mk_jv_str(mk_jv_get(e, "status"));
+                if (stt && !strcmp(stt, "not_run")) continue;                           // a check with nothing to look at is not a row
+                rt_fmt(&line, L"%hs  %ls  %ls", id ? id : "", st_text(stt), check_name(id ? atoi(id + 1) : 0));
+            } else {
+                const mk_jv *pg = mk_jv_get(e, "page"), *m = mk_jv_get(e, ui_is_ko() ? "message_ko" : "message");
+                const char *sev = mk_jv_str(mk_jv_get(e, "severity")), *ck = mk_jv_str(mk_jv_get(e, "check"));
+                int fail = sev && !strcmp(sev, "fail"), page = pg ? (int)mk_jv_num(pg) : 0;
+                wchar_t *w;
+                if (!sev || !strcmp(sev, "info") || fail != (pass == 0)) continue;
+                if (fail && page > 0) add_fix_page(page, ck && !strcmp(ck, "V10"));     /* C54: a finding of V10 means the text is still readable in a picture: the boxes come from text recognition */
+                else if (fail) vd.nfix_other++;
+                if (!m || !mk_jv_str(m)) continue;
+                w = app_utf8_to_w(mk_jv_str(m));
+                rt_add(&line, fail ? L"\u2716 " : L"\u26A0 "); rt_add(&line, w);
+                free(w);
             }
-            else vd.nfix_other++;
+            if (line.t) add_line(line.t);
+            free(line.t);
+        }
+        if (pass == 0) {
+            for (k = 0; k < 2; k++) {                                                   /* 1.1: the report lists four hundred findings at most, and the pages of all of them */
+                const mk_jv *pages = mk_jv_get(v, k ? "fail_pages_ocr" : "fail_pages");
+                for (i = 0; pages && i < mk_jv_size(pages); i++) add_fix_page((int)mk_jv_num(mk_jv_at(pages, i)), k);
+            }
+            x = mk_jv_get(v, "findings_not_listed");
+            for (i = 0, k = 0; finds && i < mk_jv_size(finds); i++) { const char *sev = mk_jv_str(mk_jv_get(mk_jv_at(finds, i), "severity")); k += sev && !strcmp(sev, "fail"); }
+            if (x && vd.remaining > k) { wchar_t t[200]; _snwprintf(t, 199, rs(R_V_MORE), vd.remaining - k); t[199] = 0; add_line(t); }
         }
     }
     mk_jv_free(root);
@@ -433,27 +501,26 @@ static int vd_parse(const char *json)
 
 /* ------------------------------------------------------------------ the result dialog */
 
-/* one line of the list box, broken at spaces for its width, with the line ends an EDIT control wants */
-static void add_wrapped(wchar_t *all, size_t cap, const wchar_t *line)
+/* one line of the list box, broken at spaces for its width, with the line ends an EDIT control wants; how many rows it takes */
+static int add_wrapped(RText *all, const wchar_t *line)
 {
-    wchar_t *w = wrap_for(line, vd.w - 2 * S(16) - S(28)), *p;
-    for (p = w; p && *p; p++) {
-        size_t l = wcslen(all);
-        if (l + 4 >= cap) break;
-        if (*p == L'\n') { all[l] = L'\r'; all[l + 1] = L'\n'; all[l + 2] = 0; } else { all[l] = *p; all[l + 1] = 0; }
-    }
+    wchar_t *w = wrap_for(line, vd.w - 2 * S(16) - S(28)), *p = w ? w : (wchar_t *)line, *e;
+    int rows = 1;
+    for (; (e = wcschr(p, L'\n')) != NULL; p = e + 1, rows++) { if (rt_room(all, (size_t)(e - p))) { memcpy(all->t + all->n, p, (size_t)(e - p) * sizeof *p); all->t[all->n += (size_t)(e - p)] = 0; } rt_add(all, L"\r\n"); }
+    rt_add(all, p); rt_add(all, L"\r\n");
     free(w);
-    if (wcslen(all) + 4 < cap) wcscat(all, L"\r\n");
+    return rows;
 }
 
 /* 1.0.3: the backup folder still holds the file as it was before the redaction. The person is told and decides: the copy may be the only one of the original. */
 static void backups_row(void)
 {
-    wchar_t t[1100], *w = app_utf8_to_w(vd.orig_path), *sv = app_utf8_to_w(vd.saved_path), *sl = w ? wcsrchr(w, L'\\') : NULL;
-    _snwprintf(t, 900, rs(R_V_OLDBAK), vd.nbak, sl ? sl + 1 : (w ? w : L""));
-    t[899] = 0;
-    if (w && sv && !_wcsicmp(w, sv)) { wcscat(t, L" "); wcscat(t, rs(R_V_OLDBAK_ONLY)); }
-    vd.bak_text = para(t);
+    wchar_t *w = app_utf8_to_w(vd.orig_path), *sv = app_utf8_to_w(vd.saved_path), *sl = w ? wcsrchr(w, L'\\') : NULL;
+    RText t = {0};
+    rt_fmt(&t, rs(R_V_OLDBAK), vd.nbak, sl ? sl + 1 : (w ? w : L""));
+    if (w && sv && !_wcsicmp(w, sv)) { rt_add(&t, L" "); rt_add(&t, rs(R_V_OLDBAK_ONLY)); }
+    vd.bak_text = para(t.t ? t.t : L"");
+    free(t.t);
     vd.bak = ctl(L"BUTTON", rs(R_V_OLDBAK_DEL), BS_PUSHBUTTON | WS_TABSTOP, S(16), vd.y, S(190), S(28), ID_BACKUPS);
     vd.y += S(28) + S(10);
     free(w); free(sv);
@@ -553,25 +620,21 @@ static void show_result(const char *json, int unverified, int failed)
     }
     if (vd.nbak > 0 && !failed) backups_row();
     {
-        wchar_t *all;
-        size_t cap = 4096, i;
-        int k;
-        all = (wchar_t *)calloc(cap, sizeof(wchar_t));
-        if (all) {
-            for (i = 0; i < (size_t)vd.nlines; i++) add_wrapped(all, cap, vd.lines[i]);
-            if (vd.nnotes > 0) {
-                wcscat(all, L"\r\n"); wcscat(all, rs(R_V_WARN)); wcscat(all, L":\r\n");
-                for (k = 0; k < vd.nnotes; k++) add_wrapped(all, cap, vd.notes[k]);
-            }
-            if (all[0]) {
-                int rows = 0, h;
-                { const wchar_t *q; for (q = all; *q; q++) if (*q == L'\n') rows++; }                    /* the lines as they are broken for the box */
-                h = S(36 + 17 * (rows > 14 ? 14 : rows));
-                vd.text = ctl(L"EDIT", all, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP, S(16), vd.y, vd.w - 2 * S(16), h, 0);
-                vd.y += h + S(10);
-            }
-            free(all);
+        RText all = {0};
+        int i, rows = 0, h;
+        for (i = 0; i < vd.nlines; i++) rows += add_wrapped(&all, vd.lines[i]);
+        if (vd.nnotes > 0) {
+            rt_add(&all, L"\r\n"); rt_add(&all, rs(R_V_WARN)); rt_add(&all, L":\r\n");
+            for (rows += 2, i = 0; i < vd.nnotes; i++) rows += add_wrapped(&all, vd.notes[i]);
         }
+        if (all.t && all.t[0]) {
+            h = S(36 + 17 * (rows > 14 ? 14 : rows));
+            vd.text = ctl(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP, S(16), vd.y, vd.w - 2 * S(16), h, 0);
+            SendMessageW(vd.text, EM_SETLIMITTEXT, 0, 0);
+            SetWindowTextW(vd.text, all.t);
+            vd.y += h + S(10);
+        }
+        free(all.t);
     }
     if (bkind == BN_FAIL && vd.nfix_pages > 0 && !vd.standalone) buttons(NULL, rs(R_V_CLOSE), 1); else buttons(rs(R_V_CLOSE), NULL, 0);
     finish_window(vd.fix ? ID_FIX : IDOK);
@@ -615,11 +678,12 @@ void vd_feed_standalone(const char *json)
 
 static void fix_all(void)
 {
-    int pages[64], ocr[64], n = vd.nfix_pages, i;
-    for (i = 0; i < n; i++) { pages[i] = vd.fix_pages[i]; ocr[i] = vd.fix_ocr[i]; }
+    int *pages = vd.fix_pages, *ocr = vd.fix_ocr, n = vd.nfix_pages;
+    vd.fix_pages = vd.fix_ocr = NULL; vd.nfix_pages = 0;                /* closing may read or reset them */
     vd.fixes++;
     vd_close();
     red_fix_pages(pages, ocr, n);                                   // marks for what remains on those pages, then the same apply again (redact_ui.c)
+    free(pages); free(ocr);
 }
 
 /* ------------------------------------------------------------------ the window procedure, keys, set-up */
@@ -687,8 +751,8 @@ void vd_dump(mk_json_out *j)
     mk_json_kint(j, "confirms", vd.confirms);
     mk_json_kint(j, "fixes", vd.fixes);
     u = app_w_to_utf8(vd.title); mk_json_kstr(j, "title", u ? u : ""); free(u);
-    u = app_w_to_utf8(vd.body); mk_json_kstr(j, "body", u ? u : ""); free(u);
-    u = app_w_to_utf8(vd.warn); mk_json_kstr(j, "warn", u ? u : ""); free(u);
+    u = app_w_to_utf8(vd.body ? vd.body : L""); mk_json_kstr(j, "body", u ? u : ""); free(u);
+    u = app_w_to_utf8(vd.warn ? vd.warn : L""); mk_json_kstr(j, "warn", u ? u : ""); free(u);
     if (vd.win && vd.kind == 1 && vd.name) { wchar_t n[400]; GetWindowTextW(vd.name, n, 400); u = app_w_to_utf8(n); mk_json_kstr(j, "target", u ? u : ""); free(u); }
     else mk_json_kstr(j, "target", "");
     mk_json_kint(j, "profile", vd.profile);
@@ -736,6 +800,8 @@ void vd_dump(mk_json_out *j)
         mk_json_kint(j, "banner_lines", lines); mk_json_kint(j, "banner_line_px", line_px); mk_json_kint(j, "banner_font_px", font_px);
         mk_json_kint(j, "banner_h", br.bottom - br.top); mk_json_kint(j, "banner_box_h", bgr.bottom - bgr.top);
     }
+    mk_json_kint(j, "text_chars", vd.win && vd.text ? GetWindowTextLengthW(vd.text) : 0);            /* 1.1: what the box holds */
+    if (vd.win && vd.text) { wchar_t *tx = (wchar_t *)calloc((size_t)GetWindowTextLengthW(vd.text) + 1, sizeof *tx); if (tx) { GetWindowTextW(vd.text, tx, GetWindowTextLengthW(vd.text) + 1); u = app_w_to_utf8(tx); mk_json_kstr(j, "text", u ? u : ""); free(u); free(tx); } }
     mk_json_key(j, "lint");
     if (vd.win) ui_lint(vd.win, j); else mk_json_null(j);
     mk_json_key(j, "lines");
@@ -784,9 +850,9 @@ int vd_selftest(char **t, int n, char *err, size_t cap)
     }
     if (!strcmp(t[0], "assert-confirm") && n >= 2) {
         wchar_t *w = app_utf8_to_w(t[1]);
-        int ok = vd.win && vd.kind == 1 && w && (wcsstr(vd.body, w) || wcsstr(vd.warn, w));
+        int ok = vd.win && vd.kind == 1 && w && ((vd.body && wcsstr(vd.body, w)) || (vd.warn && wcsstr(vd.warn, w)));
         free(w);
-        if (!ok) { char *u = app_w_to_utf8(vd.body); snprintf(err, cap, "the confirmation says \"%.300s\", want it to contain \"%s\"", u ? u : "", t[1]); free(u); return -1; }
+        if (!ok) { char *u = app_w_to_utf8(vd.body ? vd.body : L""); snprintf(err, cap, "the confirmation says \"%.300s\", want it to contain \"%s\"", u ? u : "", t[1]); free(u); return -1; }
         return 1;
     }
     if (!strcmp(t[0], "assert-vd-state") && n >= 2) {

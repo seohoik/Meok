@@ -186,6 +186,10 @@ void        red_raster_page(int page0);
 void        red_reapply(void);                              // the same apply again, with the marks the verifier asked for
 
 /* ------------------------------------------------------------------ verify_dlg.c */
+/* 1.1: a text that grows. The confirmation and the result put sentences together, any number of them and of any length; they were added to arrays of a fixed size, some without a look at the room. */
+typedef struct { wchar_t *t; size_t n, cap; } RText;
+void        rt_add(RText *b, const wchar_t *s);
+void        rt_fmt(RText *b, const wchar_t *fmt, ...);
 void        vd_init(HWND frame, int dpi);
 int         vd_open(void);                                  // a dialog of this screen is open
 void        vd_close(void);

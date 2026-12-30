@@ -233,6 +233,69 @@ def second_repaired(d, state):
     return bad + (["the page became a picture"] if b"Signed by" not in c else []) + (["the number is still in the file"] if b"345674" in c else []) + passed(d, state)
 
 
+def left_is_told(d, state):
+    """The office number stands on 459 lines, one of them is redacted, and it is put on the page again before the save. The 458 that were left on purpose filled the list of the check, and the one
+    that was not was neither listed nor counted: the file was saved with it, as verified."""
+    v = state["redact"]["dialog"]
+    files = sorted(p.name for p in d.glob("in_*.pdf"))
+    return ([] if v["banner"] == "fail" and v["kept"] == 458 else ["the result is %r with %d kept: %r" % (v["banner"], v["kept"], v.get("banner_text"))]) + (["saved: %r" % files] if files else [])
+
+
+def many_findings(path):
+    """A report of the check with more notes than the window had lines for, and the failures after them, on more pages than it had places for."""
+    make_pdf(path, TWO)
+    note = "'025...' on page %d looks like a phone number that the search did not find. Look at it, and mark it if it has to go."
+    fail = "'900...' remains in page %d text -> mark area (Shift+X / --rect) or rasterise (--rasterise)"
+    finds = [{"check": "V11", "severity": "warning", "page": n, "where": "page", "message": note % n, "message_ko": note % n} for n in range(1, 121)]
+    finds += [{"check": "V2", "severity": "fail", "page": n, "where": "page", "message": fail % n, "message_ko": fail % n} for n in range(1, 91)]
+    report = {"verify": {"result": "fail", "passed": False, "remaining": 90, "warnings": 120, "kept_by_choice": 0, "checks": [{"id": "V2", "name": "targets_gone_pages", "status": "fail"}], "findings": finds}}
+    (path.parent / "report.json").write_text(json.dumps(report), encoding="utf-8")
+
+
+def failures_first(d, state):
+    v = state["redact"]["dialog"]
+    lines, text = v["lines"], v.get("text", "")
+    bad = [] if v["fix_pages"] == 90 else ["the repair knows %d pages, not 90" % v["fix_pages"]]
+    bad += [] if len(lines) == 211 and all("remains" in s for s in lines[:90]) else ["%d lines, the first is %r" % (len(lines), lines[0])]
+    flat = " ".join(text.split())
+    return bad + ([] if "on page 120 looks" in flat and flat.index("page 90 text") < flat.index("looks like") else ["the box holds %d characters: %r" % (len(text), flat[-80:])])
+
+
+def every_name(d, state):
+    """The ninth name was dropped without a word, and the names after the fourth stood outside the panel."""
+    p = state["redact"]["panel"]
+    found = {r["text"] for r in p["rows"] if r.get("kind") == "hit"}
+    missing = [n for n in PEOPLE if n not in found]
+    return (["not searched: %r" % missing] if missing or p["name_count"] != len(PEOPLE) else []) + ([] if p.get("names_outside") == 0 and p.get("names_seen", 0) >= 4 else ["%r of the names are outside the panel" % p.get("names_outside")])
+
+
+def allowed(d, state):
+    """Forty-five entries on the allow list; the last one is on the page."""
+    p = state["redact"]["panel"]
+    texts = {r["text"] for r in p["rows"] if r.get("kind") == "hit" and r["checked"]}
+    return [] if texts == {A} else ["ticked: %r" % sorted(texts)]
+
+
+def with_allow_list(lines, entries):
+    """The page, and settings that already hold these entries (a script line is too short for them)."""
+    def write(path):
+        make_pdf(path, lines)
+        (path.parent / "prof").mkdir()
+        (path.parent / "prof" / "settings.ini").write_text("AllowList = %s\n" % ";".join(entries), encoding="utf-8")
+    return write
+
+
+def no_room(d, state):
+    """An item goes on the allow list of the settings, which is full: "Added" was said, and it was not there."""
+    p = state["redact"]["panel"]
+    return [] if p["selected"] == 1 else ["%d ticked, not 1" % p["selected"]]
+
+
+def many_marks(d, state):
+    n = len(state["redact"]["marks"])
+    return [] if n == 405 else ["%d marks of 405" % n]
+
+
 def form_goes(d, state):
     return reads("Name:", gone=("1234568",))(d, state) + (["the number is in the file"] if b"1234568" in content(d / "out.pdf") else [])
 
@@ -264,6 +327,10 @@ SELECT_NAME = "drag-pt 1 73 88 150 88\nwait-idle 3000\ncmd CmdMarkSelection\nsle
 AREA_NAME = "cmd CmdMarkArea\ndrag-pt 1 74 80 146 95\nkey Esc\nsleep 100\nwait-idle 3000\n"
 APPLY_READ = APPLY.replace("red-confirm-set", "dump-state asked\nred-confirm-set") + "cmd CmdSelectAll\nsleep 200\nwait-idle 5000\ncmd CmdCopy\nsleep 100\n"
 PAGES = [[(40, 700, 12, "P1 %s end" % A)], [(40, 700, 12, "P2 %s end" % B), (40, 400, 12, "Alice Example")], [(40, 700, 12, "P3 %s end" % A)], [(40, 700, 12, "P4 %s end" % B)]]
+OFFICE = [[(40, 780 - 14 * n, 10, "Office 02-555-0199 line %d of %d" % (n, p)) for n in range(51)] for p in range(9)]
+PEOPLE = ["Alice Example", "Bob Sample", "Carol Specimen", "Dave Template", "Erin Muster", "Frank Beispiel", "Grace Exemplar", "Heidi Modello", "Ivan Voorbeeld", "Judy Exempel"]
+NAMES = [(40, 700 - 20 * n, 12, "Signed by %s today" % p) for n, p in enumerate(PEOPLE)]
+ADD_NAMES = "".join("pii-focus name\ntype \"%s\"\npii-button plus\nsleep 100\nwait-idle 10000\n" % p for p in PEOPLE)
 # name: (page, script, check); page: the lines of one page, a list of such pages, or what writes the file
 CASES = {
     "click_is_for_the_tool": (TWO, OPEN + "zoom fit-page\n" + SCAN + "pii-button close\nsleep 200\ncmd CmdEditText\nclick-pt 1 150 88\nsleep 300\nwait-idle 5000\ndump-state edit\nkey Esc\nsleep 100\nkey Esc\n"
@@ -297,6 +364,13 @@ CASES = {
     "undo_one_of_two": (TWO, OPEN + SCAN + "pii-row 2\nsleep 100\n" + HOLD + SCAN + HOLD + UNDO + SAVE + END, last_undone_then_saved),
     "repair_second_of_two": (TWO, OPEN + SCAN + "pii-row 2\nsleep 100\n" + HOLD + SCAN + HOLD + "red-test-leak 1 \"Resident %s end\"\nsleep 500\nwait-idle 5000\n" % B + SAVE + "dump-state failed\nvd-click fix\n"
                              "sleep 2000\nwait-idle 10000\nsleep 500\n" + END, second_repaired),
+    "notes_fill_the_list": (OFFICE, OPEN + SCAN + "pii-row 0\nsleep 100\npii-row 2\nsleep 100\nassert-pii selected 1\n" + HOLD + "red-test-leak 9 \"Office 02-555-0199\"\nsleep 500\nwait-idle 5000\n" + SAVE + END, left_is_told),
+    "failures_first": (many_findings, OPEN + "vd-feed report.json\nsleep 200\n" + END, failures_first),
+    "ten_names": (NAMES, OPEN + SCAN + ADD_NAMES + END, every_name),
+    "long_allow_list": (with_allow_list(TWO[:1] + [(40, 600, 12, "Office 02-555-0144 end")], ["02-555-%04d" % (100 + n) for n in range(45)]), OPEN + SCAN + END, allowed),
+    "allow_list_full": (with_allow_list(TWO, ["02-555-%04d-%02d" % (n, n) for n in range(66)]), OPEN + SCAN + "pii-row 2 body\nsleep 100\npii-focus list\nkey Alt+Enter\nsleep 200\n"
+                        "assert-notice \"자리가 없어\"\n" + END, no_room),
+    "many_marks": (AGENT, OPEN + FIT + "cmd CmdMarkArea\n" + "".join("drag-pt 1 %d %d %d %d\n" % (40 + n % 27 * 20, 150 + n // 27 * 35, 55 + n % 27 * 20, 170 + n // 27 * 35) for n in range(405)) + "key Esc\nwait-idle 5000\n" + END, many_marks),
     "status_other_file": (TWO, OPEN + SCAN + APPLY + "open other.pdf\nwait-idle 20000\nsleep 300\n" + END, status_is(False)),
 }
 

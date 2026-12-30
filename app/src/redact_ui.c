@@ -23,7 +23,6 @@
 #include "history.h"
 #include "textedit_ui.h"
 
-#define MAX_MARKS 400
 
 enum { PF_SHARE = 0, PF_FULL, PF_HITS };
 
@@ -60,7 +59,7 @@ static struct {
     int      overwrite, report, profile;
     double   apply_ms;
     int      warn_count;
-    char     warn_codes[8][40];
+    char     warn_codes[8][40];                           /* (for the self-test) */
     char     last_apply[200];
     int      confirm_counts[8];
     int      snaps, snap_overflow, test_hold_save, test_delay, stop_asked, test_stop_no;
@@ -147,11 +146,11 @@ void red_stop(void)
 static RMark *mark_new(int page)
 {
     RMark *m;
-    if (rd.n >= MAX_MARKS || frame_doc_busy()) return NULL;
+    if (frame_doc_busy()) return NULL;                    /* (it says so) */
     if (rd.n == rd.cap) {
         int nc = rd.cap ? rd.cap * 2 : 16;
         RMark *nm = (RMark *)realloc(rd.m, (size_t)nc * sizeof *nm);
-        if (!nm) return NULL;
+        if (!nm) { frame_notice(err_text("INTERNAL")); return NULL; }
         rd.m = nm; rd.cap = nc;
     }
     m = &rd.m[rd.n++];
@@ -462,7 +461,7 @@ static void mark_selection(void)
     m = mark_new(page0);
     if (!m) return;
     m->q = (mk_quad *)malloc((size_t)n * sizeof(mk_quad));
-    if (!m->q) { rd.n--; return; }
+    if (!m->q) { rd.n--; frame_notice(err_text("INTERNAL")); return; }
     memcpy(m->q, q, (size_t)n * sizeof(mk_quad));
     m->nq = n; m->snapped = 1; m->from_sel = 1;
     mark_bbox(m);
@@ -479,16 +478,23 @@ static int snap_job(mk_session *s, void *arg)
 {
     SnapArg *a = (SnapArg *)arg;
     RMsg *m = (RMsg *)calloc(1, sizeof *m);
-    mk_quad out[256];
-    int n = 0;
+    mk_quad few[256], *out = few, *more = NULL;
+    int n = 0, cap = 256;
     if (!m) { free(a); return 0; }
     m->kind = RM_SNAP; m->doc = a->doc; m->id = a->id;
     if (s && !dt_job_reads()) s = NULL;                               /* 1.0.3: a page that takes for ever: the mark stays as it was drawn */
-    if (s && a->doc == dt_job_doc() && mk_redact_snap(s, a->page, a->r, out, 256, &n) == MK_OK && n > 1) {
+    if (s && a->doc != dt_job_doc()) s = NULL;
+    while (s && mk_redact_snap(s, a->page, a->r, out, cap, &n) == MK_E_ARG && cap < 1 << 20) {        /* 1.1: a mark over a whole table: more pieces than there was room for, and it was drawn as if it took nothing */
+        free(more);
+        if (!(more = (mk_quad *)malloc((size_t)(cap *= 8) * sizeof *more))) { n = 0; break; }
+        out = more;
+    }
+    if (s && n > 1) {
         m->q = (mk_quad *)malloc((size_t)(n - 1) * sizeof(mk_quad));
         if (m->q) { memcpy(m->q, out + 1, (size_t)(n - 1) * sizeof(mk_quad)); m->nq = n - 1; }
         m->ok = 1;
-    } else if (s && a->doc == dt_job_doc()) m->ok = n >= 1;
+    } else if (s) m->ok = n >= 1;
+    free(more);
     free(a);
     if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { free(m->q); free(m); }
     return 0;
@@ -919,13 +925,18 @@ static int page_was_read(int page0) { return pii_page_ocr(page0) || (page0 >= 0 
 /* The warnings of the pages, one sentence for each code however many pages it names (1.1: a scan of a hundred pages filled the list with its first eight). */
 typedef struct { const char *code; int *page0, n; } PageWarn;
 
-static void page_warn(PageWarn *g, int cap, const char *code, int page0)
+static void page_warn(PageWarn **list, int *n, const char *code, int page0)
 {
+    PageWarn *g;
     int i, k, *np;
     if (!strcmp(code, "SCANNED_PAGE") && page_was_read(page0)) code = "SCANNED_PAGE_OCR";        // C59: a scan that was read by text recognition is not told to be marked by hand
-    for (i = 0; i < cap && g[i].code && strcmp(g[i].code, code); i++) { }
-    if (i == cap) return;
-    g[i].code = code;
+    for (i = 0, g = *list; i < *n && strcmp(g[i].code, code); i++) { }
+    if (i == *n) {
+        if (!(g = (PageWarn *)realloc(g, (size_t)(*n + 1) * sizeof *g))) return;
+        *list = g; ++*n;
+        memset(&g[i], 0, sizeof *g);
+        g[i].code = code;
+    }
     for (k = 0; k < g[i].n; k++) if (g[i].page0[k] == page0) return;
     if (!(np = (int *)realloc(g[i].page0, (size_t)(g[i].n + 1) * sizeof(int)))) return;
     g[i].page0 = np;
@@ -934,22 +945,23 @@ static void page_warn(PageWarn *g, int cap, const char *code, int page0)
 
 static void result_warning(const char *code, const wchar_t *subject)
 {
-    wchar_t t[400];
+    RText t = {0};
     char *u = app_w_to_utf8(subject);
     err_show(code, "", u ? u : "", ERR_STATUS);
     free(u);
-    _snwprintf(t, 399, err_text(code), subject); t[399] = 0;
-    vd_note_warning(0, t);
+    rt_fmt(&t, err_text(code), subject);
+    vd_note_warning(0, t.t ? t.t : L"");
+    free(t.t);
     if (rd.warn_count < 8) snprintf(rd.warn_codes[rd.warn_count++], 40, "%s", code);
 }
 
 static void warn_summary(const char *json)
 {
     mk_jv *root;
-    PageWarn g[8] = { { 0 } };
+    PageWarn *g = NULL;
     const mk_jv *red, *san, *w;
     size_t i;
-    int not_found = 0;
+    int not_found = 0, ng = 0;
     rd.warn_count = 0;
     rd.layer_words = 0;
     if (!json || !(root = mk_json_parse(json, strlen(json), NULL, 0))) return;
@@ -960,16 +972,17 @@ static void warn_summary(const char *json)
         const char *code = c ? mk_jv_str(c) : NULL;
         size_t k;
         if (!code || !err_text(code)) continue;                                                // a code the table has no sentence for is not shown as an error
-        if (pg) page_warn(g, 8, code, (int)mk_jv_num(pg) - 1);
-        else if (pgs && mk_jv_size(pgs) > 0) for (k = 0; k < mk_jv_size(pgs); k++) page_warn(g, 8, code, (int)mk_jv_num(mk_jv_at(pgs, k)) - 1);
+        if (pg) page_warn(&g, &ng, code, (int)mk_jv_num(pg) - 1);
+        else if (pgs && mk_jv_size(pgs) > 0) for (k = 0; k < mk_jv_size(pgs); k++) page_warn(&g, &ng, code, (int)mk_jv_num(mk_jv_at(pgs, k)) - 1);
         else result_warning(code, L"");
     }
-    for (i = 0; i < 8; i++) if (g[i].code) {
+    for (i = 0; i < (size_t)ng; i++) {
         wchar_t list[120];
         pii_page_ranges(g[i].page0, g[i].n, list, 120);
         if (g[i].n > 0) result_warning(g[i].code, list);
         free(g[i].page0);
     }
+    free(g);
     if (red && mk_jv_get(red, "invisible_words") && (int)mk_jv_num(mk_jv_get(red, "invisible_words")) > 0) {          // C53: words of a hidden text layer that a marked area touched were removed whole
         wchar_t t[300];
         _snwprintf(t, 300, rs(R_C_PICNOTE), (int)mk_jv_num(mk_jv_get(red, "invisible_words")));
@@ -1112,11 +1125,12 @@ void red_fix_pages(const int *pages1, const int *ocr, int n)
 static void on_fix(RMsg *m)
 {
     int i;
-    if (m->doc == frame_doc() && m->ok && !frame_doc_busy()) {
+    if (m->doc == frame_doc() && !m->ok) frame_notice(rs(R_V_NOMARKS));        /* 1.1: it was silent */
+    else if (m->doc == frame_doc() && !frame_doc_busy()) {
         wchar_t t[160];
         for (i = 0; i < m->nfm; i++) {
             RMark *k = mark_new(m->fm[i].page);
-            if (!k) break;
+            if (!k) break;                                                     /* (no memory, which it has said) */
             if (m->fm[i].raster) k->raster = 1;
             else { k->q = m->fm[i].q; k->nq = m->fm[i].nq; m->fm[i].q = NULL; k->snapped = 1; k->from_sel = 1; mark_bbox(k); }
             rd.fix_marks++;
@@ -1125,7 +1139,7 @@ static void on_fix(RMsg *m)
         frame_notice(t);
         marks_check();
         pii_changed();
-        if (m->nfm > 0 && !rd.applying) red_reapply();                         // the same apply again, with the marks that were just made
+        if (m->nfm > 0 && i == m->nfm && !rd.applying) red_reapply();                         // the same apply again, with the marks that were just made
     }
     for (i = 0; i < m->nfm; i++) free(m->fm[i].q);
     free(m->fm);
@@ -1235,7 +1249,8 @@ void red_apply_open(int sanitise_only)
 static void confirm_open(int sanitise_only)
 {
     int c[8], total, k;
-    wchar_t list[400] = L"", scanp[120], body[600], warn[900] = L"", name[400], ocrp[120], picp[120], plainp[120];
+    wchar_t list[700] = L"", scanp[120], name[400], ocrp[120], picp[120], plainp[120];
+    RText body = {0}, warn = {0};                                       /* 1.1: in English, with long lists of pages, the warnings did not fit in 900 characters and were written past them */
     int touch = 0, layer = 0;
     static const int ids[7] = {R_U_RRN, R_U_PHONE, R_U_NAME, R_U_OTHER, R_U_NONPAGE, R_U_AREA, R_U_RASTER};
     char pv[16];
@@ -1250,27 +1265,24 @@ static void confirm_open(int sanitise_only)
         if (v > 0) { wchar_t one[80]; _snwprintf(one, 80, !ui_is_ko() && v == 1 ? one_en[k] : rs(ids[k]), v); if (list[0]) wcscat(list, rs(R_C_JOIN)); wcscat(list, one); }
     }
     if (!list[0]) wcscpy(list, rs(R_U_NONE));
-    if (sanitise_only) _snwprintf(body, 600, rs(R_C_BODY_SAN), list);
-    else _snwprintf(body, 600, rs(R_C_BODY), list, ui_is_ko() ? ui_josa(list, L"을/를") : L"");          /* C30: 5개를, 이름 2개를, 지울 항목 없음을 */
+    if (sanitise_only) rt_fmt(&body, rs(R_C_BODY_SAN), list);
+    else rt_fmt(&body, rs(R_C_BODY), list, ui_is_ko() ? ui_josa(list, L"을/를") : L"");          /* C30: 5개를, 이름 2개를, 지울 항목 없음을 */
     picture_lists(plainp, ocrp, picp, &touch, &layer);
-    if (plainp[0] && !sanitise_only) _snwprintf(warn, 900, rs(R_C_SCANWARN), plainp);
-    if (ocrp[0] && !sanitise_only) { wchar_t one[300]; _snwprintf(one, 300, rs(R_C_OCRWARN), ocrp); if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, one); }
-    if (picp[0] && !sanitise_only) { wchar_t one[300]; _snwprintf(one, 300, rs(R_C_PICWARN2), picp); if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, one); }
-    if (touch && !sanitise_only) { if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, rs(R_C_PICWARN)); }            /* C59: one line, a mask on a picture may cover a little more than the number */
-    if (layer && !sanitise_only) { if (warn[0]) wcscat(warn, L"\n"); wcscat(warn, rs(R_C_LAYERWARN)); }          /* C53: the hidden text layer loses whole words */
-    if (pii_lost() > 0 && !sanitise_only) {                                                                     /* 1.1 */
-        size_t l = wcslen(warn);
-        _snwprintf(warn + l, 899 - l, L"%ls", l ? L"\n" : L"");
-        l = wcslen(warn);
-        _snwprintf(warn + l, 899 - l, rs(R_C_LOST), pii_lost());
-        warn[899] = 0;
+    if (!sanitise_only) {
+        if (plainp[0]) rt_fmt(&warn, rs(R_C_SCANWARN), plainp);
+        if (ocrp[0]) { rt_add(&warn, warn.n ? L"\n" : L""); rt_fmt(&warn, rs(R_C_OCRWARN), ocrp); }
+        if (picp[0]) { rt_add(&warn, warn.n ? L"\n" : L""); rt_fmt(&warn, rs(R_C_PICWARN2), picp); }
+        if (touch) { rt_add(&warn, warn.n ? L"\n" : L""); rt_add(&warn, rs(R_C_PICWARN)); }             /* C59: one line, a mask on a picture may cover a little more than the number */
+        if (layer) { rt_add(&warn, warn.n ? L"\n" : L""); rt_add(&warn, rs(R_C_LAYERWARN)); }           /* C53: the hidden text layer loses whole words */
+        if (pii_lost() > 0) { rt_add(&warn, warn.n ? L"\n" : L""); rt_fmt(&warn, rs(R_C_LOST), pii_lost()); }                 /* 1.1 */
     }
     (void)scanp;
     rd.confirm_rev = pii_rev() + rd.marks_rev;
     free_name(name, 400);
     settings_value("SanitizeProfile", pv, sizeof pv);
     rd.san_only = sanitise_only;
-    vd_confirm(body, warn, name, !strcmp(pv, "full") ? PF_FULL : PF_SHARE, settings_num("WriteRedactionReport"), sanitise_only);
+    vd_confirm(body.t ? body.t : L"", warn.t, name, !strcmp(pv, "full") ? PF_FULL : PF_SHARE, settings_num("WriteRedactionReport"), sanitise_only);
+    free(body.t); free(warn.t);
 }
 
 void red_reapply(void) { if (!build_and_submit(1)) frame_notice(rs(R_V_NOMARKS)); }

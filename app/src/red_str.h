@@ -50,6 +50,7 @@
     X(R_C_LOST, L"문서가 바뀌어 찾을 수 없게 된 가림 표시 %d개는 지워지지 않습니다.", L"Marks lost because the document changed, which will not be removed: %d.") \
     X(R_SCANNING_BTN, L"찾는 중…", L"Scanning…") \
     X(R_SFX_REDACTED, L"_가림", L"_redacted") X(R_SFX_REPORT, L".가림보고서.txt", L".redaction-report.txt") \
+    X(R_N_LISTFULL, L"설정의 목록에 자리가 없어 넣지 못했습니다: %ls. 이번에만 체크를 풀었습니다. 설정 ▸ 가림에서 목록을 줄이세요.", L"No room in the list of the settings: %ls. It is unticked this time only. Shorten the list in Settings, Redaction.") \
     X(R_N_TOOLONG, L"이름이 너무 깁니다. 64바이트 이내로 입력하세요.", L"The name is too long.") \
     X(R_N_SAVED, L"저장했습니다: %ls", L"Saved: %ls") \
     X(R_C_TITLE, L"가림 적용 확인", L"Confirm redaction") X(R_C_TITLE_SAN, L"공유용 정리 확인", L"Confirm sanitising") \
@@ -108,6 +109,7 @@
     X(R_V_OPENSUM, L"SumatraPDF에서 열기", L"Open in SumatraPDF") X(R_V_SAVED, L"저장한 파일: %ls", L"Saved file: %ls") X(R_V_REPORT, L"보고서 파일: %ls", L"Report file: %ls") X(R_V_WARN, L"적용 중 알림", L"Notes from the apply") X(R_V_CHECKS, L"검사", L"Checks") X(R_V_REMAIN, L"남은 항목", L"Remaining") \
     X(R_V_ROW, L"%d쪽 %ls", L"p. %d %ls") X(R_V_FIX_MARK, L"표시 추가", L"add a mark") X(R_V_FIX_RASTER, L"이 쪽 이미지로 가림", L"redact the page as an image") X(R_V_FIX_VECTOR, L"닿은 선까지 지우기", L"remove touching lines") \
     X(R_V_ST_PASS, L"통과", L"pass") X(R_V_ST_WARN, L"주의", L"warning") X(R_V_ST_FAIL, L"실패", L"fail") \
+    X(R_V_MORE, L"✖ 외 %d곳이 더 남아 있습니다.", L"✖ and %d more places.") \
     X(R_V_MARKED_N, L"남은 항목 %d곳에 표시를 넣었습니다. 다시 적용합니다.", L"%d remaining places were marked. Applying again.") \
     X(R_V_NOMARKS, L"표시할 위치가 없는 항목입니다. 영역을 직접 지정하세요.", L"These items have no place to mark. Mark areas by hand.") \
     X(R_OCR, L"글자 인식", L"Read text") \
