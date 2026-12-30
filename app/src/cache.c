@@ -87,19 +87,15 @@ void cache_drop_page_other_scales(int page, float scale)
         if (g_e[i]->key.page == page && g_e[i]->key.scale != scale) remove_at(i); else i++;
 }
 
-/* Evict until under budget. Score = page distance from the viewport centre, plus a large constant for another zoom (stale);
- * pages in [keep_lo, keep_hi] at the current zoom are never evicted (they are what the viewport and the prefetch want). */
-void cache_trim(int centre_page, float scale, int keep_lo, int keep_hi)
+/* Evict until under budget, the highest rank first. The canvas gives the rank (evict_rank): how far a bitmap is from the view, more for another zoom (stale), below 0 for what must stay. */
+void cache_trim(long long (*rank)(const cache_entry *e, void *user), void *user)
 {
     while (g_bytes > g_budget && g_n > 0) {
         int i, best = -1;
-        long best_score = -1;
+        long long best_rank = -1;
         for (i = 0; i < g_n; i++) {
-            const cache_entry *e = g_e[i];
-            long score;
-            if (e->key.scale == scale && e->key.page >= keep_lo && e->key.page <= keep_hi) continue;
-            score = labs((long)e->key.page - (long)centre_page) + (e->key.scale != scale ? 100000L : 0L);
-            if (score > best_score) { best_score = score; best = i; }
+            long long r = rank(g_e[i], user);
+            if (r > best_rank) { best_rank = r; best = i; }
         }
         if (best < 0) break;                                    /* everything left is wanted: over budget by design (a huge page) */
         remove_at(best);

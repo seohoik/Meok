@@ -17,6 +17,7 @@
 
 #define TILE      1024
 #define PREFETCH  2
+#define STALE_RANK 1000000000000LL      /* evict_rank: more than any distance in a document */
 #define MAX_ITEMS 96
 #define CANVAS_CLASS L"MEOK_CANVAS"
 #define LABEL_W 32                      /* wide characters kept of a page label, the last one 0: dt_labels gives 32 bytes of UTF-8 (1.1: with 16 a long label ran into the next one) */
@@ -270,6 +271,25 @@ static int keep_for_save(const cache_entry *e, void *user)
         if (px + e->key.px1 <= 0 || px + e->key.px0 >= cv.cw || py + e->key.py1 <= 0 || py + e->key.py0 >= cv.ch) return 0;
     }
     return 1;
+}
+
+/* The order in which the cache gives bitmaps away (cache_trim): by their distance from the view, those of another zoom before all others. Pages drawn whole stay as far as they are fetched ahead.
+ * 1.1: tiles stay as far as request() asks for them and one screen further, so that a scroll by one screen and back draws nothing twice. Every tile of the pages around the view used to stay:
+ * at 800 % that was 570 MB for five pages of A4. */
+static long long evict_rank(const cache_entry *e, void *user)
+{
+    const keep_view *k = (const keep_view *)user;
+    int p = e->key.page, stale = e->key.scale != cv.scale;
+    float f = stale ? cv.scale / e->key.scale : 1.0f;
+    long long x0, y0, x1, y1, dx, dy;
+    if (p < 0 || p >= cv.npages) return 2 * STALE_RANK;
+    x0 = page_x(p) + (long long)((float)e->key.px0 * f); x1 = page_x(p) + (long long)((float)e->key.px1 * f);
+    y0 = (long long)cv.ytop[p] - cv.sy + (long long)((float)e->key.py0 * f); y1 = (long long)cv.ytop[p] - cv.sy + (long long)((float)e->key.py1 * f);
+    dx = x0 > cv.cw ? x0 - cv.cw : x1 < 0 ? -x1 : 0;
+    dy = y0 > cv.ch ? y0 - cv.ch : y1 < 0 ? -y1 : 0;
+    if (stale) return STALE_RANK + dx + dy;
+    if (e->key.whole ? p >= k->p0 - PREFETCH && p <= k->p1 + PREFETCH : dx < TILE && dy < TILE + cv.ch) return -1;
+    return dx + dy;
 }
 
 static struct { int calls, before_n, kept_n; size_t before_bytes, kept_bytes; } g_rel;          /* what the last release did (dump-state: "save_release") */
@@ -574,17 +594,18 @@ void canvas_on_boxes(dt_boxes *b)
 
 void canvas_on_bitmap(dt_bitmap *b)
 {
-    int p0 = 0, p1 = 0, b_page;
+    keep_view k;
+    int b_page;
     if (b->key.doc != cv.doc || cv.state != 2 || b->key.scale != cv.scale) { free(b->bgra); free(b); return; }   /* stale */
     if (!b->key.thumb) MARK_ONCE("canvas_bitmap_in");
     b_page = b->key.page;
     cache_put(&b->key, b->w, b->h, b->bgra);
     if (b->key.whole) cache_drop_page_other_scales(b->key.page, cv.scale);
-    visible_range(&p0, &p1);
-    cache_trim(cv.cur_page, cv.scale, p0 - PREFETCH, p1 + PREFETCH);
+    visible_range(&k.p0, &k.p1);
+    cache_trim(evict_rank, &k);
     free(b);
     frame_bench_mark(BM_PIXMAP);
-    if (b_page >= p0 && b_page <= p1) invalidate_now();      /* a prefetched page changes nothing on the screen */
+    if (b_page >= k.p0 && b_page <= k.p1) invalidate_now();      /* a prefetched page changes nothing on the screen */
 }
 
 void canvas_set_dpi(int dpi)

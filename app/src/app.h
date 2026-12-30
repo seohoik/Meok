@@ -147,7 +147,7 @@ const cache_entry *cache_get(const dt_item *key);                               
 int         cache_count(void);
 const cache_entry *cache_at(int i);
 void        cache_drop_page_other_scales(int page, float scale);                    /* a current bitmap replaces the stale ones */
-void        cache_trim(int centre_page, float scale, int keep_lo, int keep_hi);    /* evict by distance from the viewport until under budget */
+void        cache_trim(long long (*rank)(const cache_entry *e, void *user), void *user);    /* evict until under budget, the highest rank first; a rank below 0 stays */
 size_t      cache_bytes(void);
 size_t      cache_budget(void);
 void        cache_retain(int (*keep)(const cache_entry *e, void *user), void *user);   /* WP-3.5 (C46): free every entry that keep() refuses */

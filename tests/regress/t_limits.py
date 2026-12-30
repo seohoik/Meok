@@ -109,6 +109,13 @@ def chk_mixed(d, st):
     return bad
 
 
+def chk_tiles(d, st):
+    """800 %: what is far from the view goes, and a screen down and up again draws nothing twice."""
+    m, e = st["mid"], st["end"]
+    bad = [] if m["canvas"]["cache"]["mib"] < 200 and m["render"]["renders"] > 60 else ["%s MiB of bitmaps after %s drawings" % (m["canvas"]["cache"]["mib"], m["render"]["renders"])]
+    return bad + ([] if e["render"]["renders"] == m["render"]["renders"] and e["canvas"]["missing_visible"] == 0 else ["%s drawings on the way back" % (e["render"]["renders"] - m["render"]["renders"])])
+
+
 def chk_labels(d, st):
     e = st["end"]["frame"]
     boxes = [i.get("edit_text") for i in e["toolbar"] if i.get("edit_text")]
@@ -124,6 +131,8 @@ LABEL = "Supplementary-Material-"
 CASES = {
     "mixed_sizes": (["mixed"], "cmd CmdSidebar\nopen mixed.pdf\nwait-idle 9000\nzoom fit-width\nwait-idle 9000\ngoto 30\nwait-idle 9000\nsleep 200\ncmd CmdReload\nwait-idle 9000\nsleep 300\ndump-state mid\n"
                     "zoom fit-page\nwait-idle 9000\ncmd CmdReload\nwait-idle 9000\nsleep 300\n" + t_hostile.END, chk_mixed),
+    "tiles_far_away": (["hundred"], "open hundred.pdf\nwait-idle 9000\ngoto 10\nzoom 800\nwait-idle 15000\n" + "scrollrun 45 3 5\nwait-idle 15000\n" * 3 + "cmd CmdScreenDown\nwait-idle 9000\ndump-state mid\n"
+                       "cmd CmdScreenUp\nwait-idle 9000\n" + t_hostile.END, chk_tiles),
     "long_labels": (["labels"], "open labels.pdf\nwait-idle 9000\ngoto 30\nwait-idle 9000\nsleep 200\n" + t_hostile.END, chk_labels),
     "find_without_toolbar": (["one"], "open one.pdf\nwait-idle 9000\ncmd CmdToolbar\nsleep 100\ndump-state mid\ncmd CmdFind\nsleep 100\n" + t_hostile.END, chk_toolbar),
     "goto_without_toolbar": (["one"], "open one.pdf\nwait-idle 9000\ncmd CmdToolbar\nsleep 100\ndump-state mid\ncmd CmdGoToPage\nsleep 100\n" + t_hostile.END, chk_toolbar),
