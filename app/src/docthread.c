@@ -1172,7 +1172,8 @@ int dt_stop(int wait_ms)
 
 /* ------------------------------------------------------------------ 1.0.3: the watch (UI thread, WM_TIMER T_DTW of the window) */
 
-static int g_watch;
+static int g_watch, g_told_page = -1;
+static unsigned g_told_doc;
 
 static void watch_on(void)
 {
@@ -1180,11 +1181,11 @@ static void watch_on(void)
     g_watch = SetTimer(dt.notify, T_DTW, 200, NULL) != 0;
 }
 
+void dt_watch_forget(void) { g_told_page = -1; }             /* 1.1: the window does not say it any more: a page that is slow again is told again */
+
 /* DT_STUCK: the engine does not come back and a document is waiting to be opened. DT_SLOW: a page that the person looks at has been in the making for a while (said once for each page). */
 int dt_watch(void)
 {
-    static int told_page = -1;
-    static unsigned told_doc;
     double now = app_ms(), ran;
     int i, visible = 0, waiting, stuck = 0, slow = 0, urgent, quiet = 0;
     EnterCriticalSection(&dt.cs);
@@ -1208,9 +1209,9 @@ int dt_watch(void)
         if (dt.run_read) stuck = dt.stop_why && now - dt.stop_t0 > LEAVE_MS;
         else stuck = now - dt.wait_t0 > (dt.writing ? LEAVE_WRITE_MS : LEAVE_EDIT_MS) && !mk_saving() && dt.writing != 2;
     }
-    if ((dt.run == J_WARM || (dt.run == J_RENDER && !dt.cur.thumb && dt.cur.prio == 0)) && !dt.has_open && !dt.has_close && ran > SLOW_MS && (dt.run_page != told_page || dt.doc_shared != told_doc)) {
+    if ((dt.run == J_WARM || (dt.run == J_RENDER && !dt.cur.thumb && dt.cur.prio == 0)) && !dt.has_open && !dt.has_close && ran > SLOW_MS && (dt.run_page != g_told_page || dt.doc_shared != g_told_doc)) {
         slow = 1;
-        told_page = dt.run_page; told_doc = dt.doc_shared;
+        g_told_page = dt.run_page; g_told_doc = dt.doc_shared;
     }
     LeaveCriticalSection(&dt.cs);
     if (!dt_busy() && g_watch) { KillTimer(dt.notify, T_DTW); g_watch = 0; }

@@ -50,6 +50,7 @@ static struct {
     Item     it[MAX_ITEMS];
     int      nit, hot, down;
     wchar_t  left[512];
+    int      slow_page;                     /* 1.1: the page (from 1) that was on the screen when the status bar said US_PAGE_SLOW; 0: it does not say it */
     wchar_t  path[1040];
     char     hpath[1040];                  /* the open document's absolute path as history.tsv stores it (UTF-8) */
     int      testmode;                      /* --selftest-ui was asked for: from the first line of start-up the shell never takes the keyboard */
@@ -642,10 +643,20 @@ static const wchar_t *safety_off_reason(void)
     return NULL;
 }
 
+/* 1.1: "this page takes long to draw" goes when it is no longer so: the page is there, or another one is on the screen. It stayed until something else was said. */
+static void slow_over(void)
+{
+    if (!fr.slow_page || (canvas_state() == 2 && canvas_page() == fr.slow_page && canvas_missing_visible())) return;
+    fr.slow_page = 0;
+    dt_watch_forget();
+    if (!wcscmp(fr.left, ui_w(US_PAGE_SLOW))) frame_notice(L"");
+}
+
 void frame_status_changed(void)
 {
     RECT rc;
     if (!fr.hwnd) return;
+    slow_over();
     if (!fr.safety_told && canvas_state() == 2 && annot_dirty()) {                  /* C66: said once per document, when the first change makes it matter, in the status bar */
         const wchar_t *why = safety_off_reason();
         fr.safety_told = 1;
@@ -1351,7 +1362,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == T_HIST) frame_view_flush();
         else if (wp == T_REC) rec_tick();
-        else if (wp == T_DTW) { int w = dt_watch(); if (w == DT_STUCK) hand_over(); else if (w == DT_SLOW) frame_notice(ui_w(US_PAGE_SLOW)); }
+        else if (wp == T_DTW) { int w = dt_watch(); if (w == DT_STUCK) hand_over(); else if (w == DT_SLOW && canvas_missing_visible()) { frame_notice(ui_w(US_PAGE_SLOW)); fr.slow_page = canvas_page(); } }
         return 0;
     case WM_COPYDATA: {                                        /* another Meok was asked to open the file this window shows (design 4.1) */
         int page = 0;
@@ -1362,7 +1373,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     }
     case WM_MK_BITMAP:
         dt_result_handled();
-        if (((dt_bitmap *)lp)->key.thumb) sidebar_on_thumb((dt_bitmap *)lp); else canvas_on_bitmap((dt_bitmap *)lp);
+        if (((dt_bitmap *)lp)->key.thumb) sidebar_on_thumb((dt_bitmap *)lp); else { canvas_on_bitmap((dt_bitmap *)lp); slow_over(); }
         return 0;
     case WM_MK_BOXES: dt_result_handled(); canvas_on_boxes((dt_boxes *)lp); sidebar_pages_changed(); return 0;
     case WM_CLOSE: if (!org_confirm_exit() || !may_leave()) return 0; dlg_close(); DestroyWindow(h); return 0;

@@ -96,6 +96,7 @@ int         dt_stop(int wait_ms);                                       /* 1: th
 #define T_DTW 79                                                        /* 1.0.3: the timer of the window that looks after the doc thread while it has work */
 enum { DT_STUCK = 1, DT_SLOW = 2 };
 int         dt_watch(void);                                             /* WM_TIMER T_DTW: stops what takes too long; what the window has to do about it */
+void        dt_watch_forget(void);                                      /* DT_SLOW may be given again for the page it was given for */
 void        dt_test_fault(int kind);                                    /* the self-test: the next job of this kind meets an engine error that nothing catches */
 void        dt_open(const char *path_utf8, unsigned doc);
 void        dt_open_recovered(const char *path_utf8, unsigned doc, const char *recovery_dir_utf8);   /* WP-2.8: open the same file from its recovery file (mk_recovery_open) */
