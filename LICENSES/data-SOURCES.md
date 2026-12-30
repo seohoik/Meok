@@ -74,13 +74,13 @@ these files hold single syllables and common words only.
 `python3 tools/gen_tables.py` writes `core/src/mk_pii_name_tables.c`; `python3 tools/gen_tables.py --check` fails when the committed file is out of
 date (the header of the C file lists the SHA-256 of every data file it was made from). `configure.py` does not run the generator.
 
-## 4. The data files as committed (SHA-256, 2026-12-18)
+## 4. The data files as committed (SHA-256, 2026-12-30)
 
 | File | SHA-256 |
 |---|---|
 | `ko_surnames.txt` | `a7340a9795585353012a6bd614137328235c09c6ef99ec94dba441ba9140ca9e` |
 | `ko_surname_latin.txt` | `97fd1eab928848f6016def2cd1134444e590ef3c81652e3c284a9f6c8bb338e1` |
-| `ko_given_syllables.txt` | `ba383a25080ef63ba68e62fe8dd5e62b6e3653bdd55f7f2ec6e2347b52f7948d` |
-| `ko_name_labels.txt` | `ef77b889aa43cb5b78cc30606b77cd7b991ef0c4b809f6196dcb192792e26835` |
-| `ko_name_suffix.txt` | `05143ee437a662e6806604b01125cdac9c1e17f3db4ad6d848e3f3ef2bdc7ee4` |
-| `ko_name_stop.txt` | `727e7d1e9028b277a6f18507d85ac6caae7fc98adda2fb1b5a37bca835ed4ef4` |
+| `ko_given_syllables.txt` | `07ef89c3df48b80715385e3359f915fdf9ada7efcced963cf72ef93e48d37b87` |
+| `ko_name_labels.txt` | `372d473be6c2314ba49e070a18f3ec98eaf93f65be4a875aa37346cf22d712cb` |
+| `ko_name_suffix.txt` | `d78739deb125b4a8e6a10128bad1fb940f5e14b73b4f51ea34251171230d40d6` |
+| `ko_name_stop.txt` | `c2551b41d9a440b78d7fd89a52407f2d048275007f82bb4bc96389798c8efa6a` |

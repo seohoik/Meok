@@ -7,6 +7,10 @@ What the source does not say in one place. Each file starts with a comment on it
 - Every window is a process of its own. A second document is opened by starting `Meok.exe` again, so a fault in one document cannot take another one with it.
 - The window thread never calls MuPDF on a document. One thread, the doc thread (`app/src/docthread.c`), owns the open document. Work reaches it through a queue, and results come back as window messages.
 - `meok-cli.exe` and the window use the same core (`core/`). The core knows nothing of windows.
+- What is being typed belongs to the document. Before a save, a close, another file or the exit, `frame_edits_first()` puts the open text into the document and waits for changes that are still on their way to the doc thread,
+  three seconds at most. Only then does `annot_confirm_discard()` ask. When the engine refuses the change, the request is dropped and the text is open again.
+- The list of comments is read in slices of 40 ms (`dt_scan()`), after the page on the screen, the text and the search. A save reads it whole, because the numbers of the objects change with it.
+- Bitmaps are given away by their distance from the view, those of another zoom first (`cache_trim()`).
 
 ## Files that hold up or break the engine
 

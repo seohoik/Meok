@@ -4,7 +4,11 @@
 
 Meok now reads scanned documents by itself and searches them for personal data. One press of a button reads the whole document, without an internet connection and without anything to install.
 
-This version also corrects four faults that left private data behind on the computer or in the file, and a damaged or hostile PDF no longer blocks the window. Those corrections were prepared as 1.0.3, which was never published.
+This version also corrects four faults that left private data behind on the computer or in the file, and a damaged or hostile PDF no longer blocks the window. Those corrections were prepared as 1.0.3, which was never published. An inspection of the whole program before this release found further faults. The one below matters for files that you have already redacted.
+
+### If you redacted files with a version before 1.1.0
+
+**Compare the redacted files with their originals.** Where the lines of a text stand close together, a redaction could also delete letters of the line above and the line below, and the next letter where letters are set closely. It said nothing about it and reported a pass. With Helvetica and Times this happens up to a line spacing of about 1.2 times the size of the letters, which is usual for English text; other fonts differ. What was marked was removed; the fault took too much, not too little. Redact such a file again from the original.
 
 ### If you used "Open without history" or cleared an author with a version before 1.1.0
 
@@ -27,10 +31,36 @@ This version also corrects four faults that left private data behind on the comp
 
 ### Redaction
 
+- A redaction removes a letter only when its middle lies under the mark. Neighbouring lines and letters stay, also in slanted text and where the lines touch.
+- All names in a list under 성명 are ticked, not only the first five, also when the table is set sideways on the page.
+- Telephone and resident numbers are also found with unusual separators, with +82 in brackets, with a soft hyphen, and when they are broken over two lines of a table cell. A number that is split over two cells is listed. It is ticked only when its label and its check digit confirm it.
+- Numbers and names in the default values, tooltips and choices of form fields are found and removed as well.
+- Meok says so when a form, the bookmarks, the attachments, the page labels or the document properties are too large or nested too deeply to be read to the end.
+- A confirmed name that is also part of a longer word, such as the name of a company, no longer blocks the save. The longer words are listed, unticked.
+- The date of birth of one person that equals six digits of another person's number, and the name of a font's designer, no longer block the save either.
+- Documents with many pages and many marks are redacted much faster: 1,000 pages with a mark on each took a minute and now take about three seconds.
 - Six digits that turn up in the raw data of a picture by chance no longer stop a save.
 - Everyday words, parts of addresses and names of cities and districts are listed less often as possible names.
 - Words of legal language such as 손해배상, 하여금 and 형사사건 are no longer listed as possible names, also where a line break splits such a word. 배상 counts as a letter closing only at the end of a line, and a two-syllable word before it is listed unticked.
 - The warnings of a result are grouped: one sentence for each kind, with its pages.
+
+### Work that was lost
+
+- **Text that is still being typed in a note or a line is saved with the document.** Closing, opening another file or exiting puts it in first and asks about unsaved changes. Until now it was lost.
+- Ctrl+S, Ctrl+W, Ctrl+O and Ctrl+P work while a note, a line or the search box has the keyboard.
+- A file that is opened right after another was closed stays open.
+- A dialog stays open, with what was typed, when the scaling of the screen changes.
+- Recent files no longer disappear when their list cannot be read for a moment.
+- A change of text that would push the end of the line over the edge of its table cell, or of the text area in a PDF printed from Chrome, is refused. Until now it was reported as done, and the end of the line no longer showed.
+
+### Viewing and searching
+
+- **Ctrl+F also finds what is typed into form fields and text boxes.**
+- Files with thousands of comments show their first page at once, and an undo no longer waits for the whole list.
+- Large zooms use much less memory: at 800 % about a fifth of what they used.
+- The page stays in place in documents with pages of different sizes.
+- OK in the watermark, header and page number dialogs no longer waits for previews.
+- Ctrl+F and Ctrl+G show the toolbar when it is hidden. Long page labels are shown whole.
 
 ### Private data
 
@@ -74,6 +104,11 @@ This version also corrects four faults that left private data behind on the comp
 - 비스듬하거나 옆으로 누운 쪽, 팩스, 신분증 사본, 빨간 도장이 찍힌 글자, 본문에 붙여 넣은 그림도 읽습니다. 숫자를 확실히 읽지 못한 번호는 "글자 불확실" 표시를 달아 목록에 올립니다.
 - **스캔한 쪽은 공유하기 전에 반드시 눈으로 확인하세요.** 손글씨, 흐리거나 아주 작은 글자, 도장에 덮인 글자는 놓칠 수 있습니다.
 - 여권 번호, 카드 번호, 계좌 번호, 이메일, 주소는 찾지 않습니다. 영역을 직접 지정해 가리세요.
+- **1.0.2까지의 판으로 가린 파일은 원본과 비교해 보세요.** 줄 간격이 좁은 글에서는 가린 곳의 위아래 줄이나 바로 옆의 글자까지 말없이 지워질 수 있었습니다. 가려야 할 내용은 모두 지워졌고, 남아야 할 글자가 더 지워진 것입니다. 빠진 글자가 있으면 원본에서 다시 가리세요.
+- **메모나 본문을 입력하던 중에 저장하거나 닫아도 입력한 내용이 사라지지 않습니다.** 입력 중에도 Ctrl+S, Ctrl+W, Ctrl+O, Ctrl+P가 듣습니다.
+- **Ctrl+F가 양식 칸과 글상자에 입력한 글자도 찾습니다.**
+- "성명" 아래의 명단은 끝까지 읽어서 고릅니다. 표의 칸 안에서 두 줄로 나뉜 번호, 특이한 구분 기호나 (+82)가 붙은 번호도 찾습니다. 양식의 기본값, 도움말, 선택 목록에 든 이름과 번호도 찾아 지웁니다.
+- 댓글이 수천 개인 파일이 바로 열리고, 크게 확대할 때 메모리를 훨씬 적게 씁니다. 쪽과 표시가 많은 문서도 빠르게 가립니다.
 - 스캔한 문서를 가려도 파일이 커지지 않습니다. 그림 데이터에서 우연히 나온 숫자 때문에 저장이 막히던 문제도 고쳤습니다.
 - **1.0.2까지는 "기록 없이 열기"로 연 파일도 저장하면 백업 폴더에 사본이 남았습니다.** `%LOCALAPPDATA%\Meok\backup` 폴더를 확인하세요(휴대용은 Meok.exe 옆 `data\backup`). 7일이 지나면 지워지고, 도구 > 설정 > 백업의 [지금 비우기]는 다른 파일의 백업까지 모두 지웁니다.
 - 기록 없이 연 파일이 다시 읽기, 암호 입력, 쪽 정리의 저장 뒤에 최근 문서와 복구본에 남던 문제를 고쳤습니다. 최근 문서에 남은 항목은 Delete로 빼세요.
