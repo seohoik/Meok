@@ -285,6 +285,15 @@ def window_edit(c):
     c.want(len(p["ocr_pages"]) == len(c.pages) and p["hits"] == r["hits"], "after another note: pages %s, %d found, not %d" % (p["ocr_pages"], p["hits"], r["hits"]))
 
 
+def window_closed(c):
+    """1.1: the panel is closed while the pages are read: the reading stops and the panel stays closed (the search that followed opened it again)."""
+    st = c.window("cmd CmdReadScans\npii-wait-ocr 150000 1\npii-button close\ndump-state closed\nsleep 3000\nwait-idle 20000\nsleep 300\ndump-state later\n")
+    if c.bad:
+        return
+    c.want(not st["closed"]["panel"]["visible"] and not st["later"]["panel"]["visible"], "the panel is open: %s, then %s" % (st["closed"]["panel"]["visible"], st["later"]["panel"]["visible"]))
+    c.want(not st["later"]["panel"]["ocr_busy"], "the pages are still read")
+
+
 def window_change(c):
     """1.1: a stamp on a page that was read: the page is read again by itself, the list is made again, and what had been unticked stays unticked. Apply waits for that."""
     st = c.window(SCAN + READ + "pii-row 3\nsleep 100\ndump-state read\nred-test-leak 1 \"Tel 010-7777-5678\"\ncmd CmdRedactApply\n" + WAIT + "dump-state after\n")
@@ -383,6 +392,7 @@ CASES = {
     "window_whole": (window_whole, [TEXT] + ALL),
     "window_stop": (window_stop, ["letter", "table", "form_tilted", "card", "letter", "table_fax", "letter", "card"]),
     "window_edit": (window_edit, ["letter", "card", "letter", "table_fax"]),
+    "window_closed": (window_closed, ["letter", "table", "letter", "card"]),
     "window_change": (window_change, ["letter", "card"]),
     "window_other": (window_other, ["letter", "table", "letter", "table_fax"]),
     "window_fix": (window_fix, ["letter", "form_tilted", "table"]),

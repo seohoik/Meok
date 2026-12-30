@@ -364,6 +364,17 @@ def extract_is_checked(d, state):
            (["an extract with a number that was missed was written"] if (d / "bad.pdf").exists() else []) + ([] if f["banner"] == "fail" else ["the result says %r" % f["banner"]])
 
 
+def keyboard_stays(d, state):
+    """A search that is started from the page puts the keyboard on the list; the one that follows a name leaves it in the box, where the next name is typed."""
+    a, p = dump(d, "first")["redact"]["panel"], state["redact"]["panel"]
+    return ([] if a["has_focus"] else ["the list has no keyboard after the search"]) + ([] if p["focus_edit"] == "name" else ["the box lost the keyboard"]) + ([] if len(p["names"]) == 2 else ["names: %r" % p["names"]])
+
+
+def progress_moves(d, state):
+    r = dump(d, "mid")["redact"]
+    return [] if r["progress_ticks"] > 0 or not r["panel"]["scanning"] else ["the line about the progress stands still"]
+
+
 def pressed_twice(d, state):
     """The page organiser holds a change that is not saved: the first try to open a file is refused with a word, the second one opens it, as the word says."""
     m = dump(d, "mid")
@@ -470,6 +481,9 @@ CASES = {
                          "org-extract-sel part.pdf\nsleep 800\nwait-idle 10000\n" + END, shown_is_extracted),
     "extract_is_checked": (PAGES, OPEN + SCAN + HOLD + "org-open\nwait-idle 10000\norg-click 2\norg-click 4 ctrl\norg-extract-sel part.pdf\nsleep 800\nwait-idle 10000\nred-test-leak 4 \"Resident %s end\"\nsleep 500\nwait-idle 5000\n" % A +
                            "org-extract-sel bad.pdf\nsleep 1000\nwait-idle 10000\n" + END, extract_is_checked),
+    "search_keeps_keyboard": (PAGES, OPEN + SCAN + "dump-state first\npii-focus name\ntype \"Alice Example\"\nkey ENTER\nsleep 300\nwait-idle 10000\ntype \"Signed\"\nkey ENTER\nsleep 300\nwait-idle 10000\n" + END, keyboard_stays),
+    "search_progress": (lambda p: make_pages(p, [[(40, 800 - 14 * k, 9, "Contract line %d.%d that takes some time to read 010-1234-%04d and more words" % (n, k, k)) for k in range(50)] for n in range(600)], (595, 842)),
+                        OPEN + "cmd CmdPiiScan\nsleep 500\ndump-state mid\nwait-idle 30000\n" + END, progress_moves),
     "organiser_pressed_twice": (two_files, OPEN + "org-open\nwait-idle 10000\norg-click 2\norg-cmd rotate-right\nopen b.pdf\nsleep 300\nwait-idle 10000\ndump-state mid\nopen b.pdf\nsleep 300\nwait-idle 10000\n" + END, pressed_twice),
     "organiser_large_window": (lambda p: make_pages(p, [[(200, 400, 60, "P%d" % n)] for n in range(1, 201)]), OPEN + "org-open\nwait-idle 10000\norg-client 1900 1000\norg-size 0\nsleep 300\nwait-idle 20000\nsleep 300\n" + END, all_thumbnails),
     "organiser_fine_wheel": (lambda p: make_pages(p, [[(200, 400, 60, "P%d" % n)] for n in range(1, 61)]), OPEN + "org-open\nwait-idle 10000\norg-size 1\n" + "org-wheel -30\n" * 4 + "dump-state a\n" + "org-wheel 30 ctrl\n" * 3 +
