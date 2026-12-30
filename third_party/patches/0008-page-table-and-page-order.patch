@@ -1,0 +1,492 @@
+Meok addition for MuPDF 1.28.7: the table of the pages stays while the pages do, and pdf_rearrange_pages takes time in proportion to the document.
+
+MuPDF keeps a table of the pages, so that page i is found at once. Every change to any object threw it away: a program that goes through a document,
+looks up a page and then changes it or something on it (a page number, a comment that becomes part of the page, an entry that is cleaned) had
+the table built again for every page. Now a change throws it away only where it can alter which pages there are: inside the root, inside a node of the
+page tree, and inside an array that holds pages. An operation that is abandoned throws it away too, since the table may have been made inside it.
+
+pdf_rearrange_pages is what every change to the order of pages goes through. Four more of its steps took time that grew with the square of the
+document:
+ - whether a destination or a widget lies on a retained page was asked by a walk over all pages, for each link, bookmark, name and widget;
+ - whether a name is one of the retained destinations was asked by a walk over all names;
+ - a tree of form fields was cleaned once for each of its widgets, not once;
+ - an entry that goes was taken out of the middle of its array, with all entries after it moved up.
+A turn of all pages of a file with 10,000 pages took 11 seconds.
+
+Now the retained pages are looked up before the first of them is changed and are a table of bits, the retained names are sorted, a tree of fields is
+cleaned once, and an array is packed in one pass. What is kept, and in which order, is the same as before.
+
+This is a Meok change, not a backport: there is no upstream reference.
+Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+ Files changed: source/pdf/pdf-object.c (prepare_object_for_alteration, pdf_abandon_operation; may_change_page_tree and is_page_or_node are new),
+ source/pdf/pdf-clean-file.c (pdf_rearrange_pages_imp and the functions that it uses).
+
+--- a/source/pdf/pdf-object.c	2026-12-30 01:59:50.601908931 +0000
++++ b/source/pdf/pdf-object.c	2026-12-30 02:00:08.411215171 +0000
+@@ -1480,6 +1480,9 @@
+ 	/* Undo the changes we are about the discard. */
+ 	swap_fragments(ctx, doc, entry);
+ 
++	/* Meok: the page maps may have been made inside the operation. */
++	pdf_drop_page_tree_internal(ctx, doc);
++
+ 	/* And discard entry. */
+ 	if (entry->prev == NULL)
+ 	{
+@@ -1867,6 +1870,57 @@
+ 	}
+ }
+ 
++/* Meok: can a change inside the object number num alter which pages there are,
++ * or their order? The page maps are only made for a tree whose nodes all say
++ * /Type /Pages or /Type /Page, so a change matters inside the root, inside a
++ * node and inside an array that holds pages (a /Kids array of its own). Nothing
++ * is loaded here: what is not in memory counts as "yes". */
++static int is_page_or_node(fz_context *ctx, pdf_document *doc, pdf_obj *obj)
++{
++	pdf_xref_entry *entry;
++	pdf_obj *type;
++
++	if (obj == NULL || obj < PDF_LIMIT)
++		return 0;
++	if (obj->kind == PDF_INDIRECT)
++	{
++		entry = pdf_get_xref_entry_no_change(ctx, doc, REF(obj)->num);
++		obj = entry ? entry->obj : NULL;
++		if (obj == NULL)
++			return 1;
++		if (obj < PDF_LIMIT)
++			return 0;
++	}
++	if (obj->kind != PDF_DICT)
++		return 0;
++	type = pdf_dict_get(ctx, obj, PDF_NAME(Type));
++	return type == PDF_NAME(Page) || type == PDF_NAME(Pages) || (type >= PDF_LIMIT && type->kind == PDF_INDIRECT);
++}
++
++static int may_change_page_tree(fz_context *ctx, pdf_document *doc, int num, pdf_obj *val)
++{
++	pdf_xref_entry *entry = pdf_get_xref_entry_no_change(ctx, doc, num);
++	pdf_obj *obj = entry ? entry->obj : NULL;
++	pdf_obj *type;
++	int len;
++
++	if (obj == NULL || obj < PDF_LIMIT)
++		return 1;
++	if (obj->kind == PDF_ARRAY)
++	{
++		len = ARRAY(obj)->len;
++		if (is_page_or_node(ctx, doc, val))
++			return 1;
++		return len > 0 && (is_page_or_node(ctx, doc, ARRAY(obj)->items[0]) || is_page_or_node(ctx, doc, ARRAY(obj)->items[len-1]));
++	}
++	if (obj->kind != PDF_DICT)
++		return 1;
++	if (num == pdf_to_num(ctx, pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root))))
++		return 1;
++	type = pdf_dict_get(ctx, obj, PDF_NAME(Type));
++	return type == PDF_NAME(Pages) || type == PDF_NAME(Catalog) || (type >= PDF_LIMIT && type->kind == PDF_INDIRECT);
++}
++
+ static void prepare_object_for_alteration(fz_context *ctx, pdf_obj *obj, pdf_obj *val)
+ {
+ 	pdf_document *doc, *val_doc;
+@@ -1917,7 +1971,7 @@
+ 			/* We have a local_xref and it's in force. By convention, we
+ 			 * never do structural changes in local_xrefs. */
+ 		}
+-		else
++		else if (may_change_page_tree(ctx, doc, parent, val))
+ 			pdf_drop_page_tree_internal(ctx, doc);
+ 	}
+ 
+--- a/source/pdf/pdf-clean-file.c	2026-12-30 01:45:45.142893775 +0000
++++ b/source/pdf/pdf-clean-file.c	2026-12-30 01:47:46.835752085 +0000
+@@ -24,31 +24,61 @@
+ #include "mupdf/pdf.h"
+ #include "pdf-imp.h"
+ 
++#include <stdlib.h>
+ #include <string.h>
+ 
++/* Meok: what is kept, in a form that answers at once: one bit for each object
++ * number of a retained page, and the names of the retained destinations in
++ * sorted order. (Every question was a walk over all pages or all names.) */
++typedef struct
++{
++	int page_len;
++	unsigned char *page_bits;
++	int name_len;
++	const char **names;
++} retained;
++
++static int
++page_is_retained(const retained *keep, int num)
++{
++	return num >= 0 && num < keep->page_len && (keep->page_bits[num >> 3] >> (num & 7)) & 1;
++}
++
+ static int
+-string_in_names_list(fz_context *ctx, pdf_obj *p, pdf_obj *names_list)
++cmp_names(const void *a, const void *b)
+ {
+-	int n = pdf_array_len(ctx, names_list);
++	return strcmp(*(const char * const *)a, *(const char * const *)b);
++}
++
++static void
++sort_names_list(fz_context *ctx, retained *keep, pdf_obj *names_list)
++{
++	int n = pdf_array_len(ctx, names_list) / 2;
+ 	int i;
+-	char *str = pdf_to_str_buf(ctx, p);
+ 
+-	for (i = 0; i < n ; i += 2)
+-	{
+-		if (!strcmp(pdf_to_str_buf(ctx, pdf_array_get(ctx, names_list, i)), str))
+-			return 1;
+-	}
+-	return 0;
++	if (n == 0)
++		return;
++	keep->names = fz_malloc_array(ctx, n, const char *);
++	for (i = 0; i < n; i++)
++		keep->names[i] = pdf_to_str_buf(ctx, pdf_array_get(ctx, names_list, i * 2));
++	keep->name_len = n;
++	qsort((void *)keep->names, n, sizeof(*keep->names), cmp_names);
++}
++
++static int
++string_in_names_list(fz_context *ctx, pdf_obj *p, const retained *keep)
++{
++	const char *str = pdf_to_str_buf(ctx, p);
++
++	return keep->name_len > 0 && bsearch(&str, (const void *)keep->names, keep->name_len, sizeof(*keep->names), cmp_names) != NULL;
+ }
+ 
+ /*
+  * Recreate page tree to only retain specified pages.
+  */
+ 
+-static void retainpage(fz_context *ctx, pdf_document *doc, pdf_obj *parentobj, pdf_obj *kids, int page, pdf_obj *structparents, pdf_obj *ostructparents)
++static void retainpage(fz_context *ctx, pdf_document *doc, pdf_obj *parentobj, pdf_obj *kids, pdf_obj *pageref, pdf_obj *structparents, pdf_obj *ostructparents)
+ {
+-	pdf_obj *pageref = pdf_lookup_page_obj(ctx, doc, page);
+-
+ 	pdf_flatten_inheritable_page_items(ctx, pageref);
+ 
+ 	pdf_dict_put(ctx, pageref, PDF_NAME(Parent), parentobj);
+@@ -85,22 +115,14 @@
+ 	}
+ }
+ 
+-static int dest_is_valid_page(fz_context *ctx, pdf_obj *obj, int *page_object_nums, int pagecount)
++static int dest_is_valid_page(fz_context *ctx, pdf_obj *obj, const retained *keep)
+ {
+-	int i;
+ 	int num = pdf_to_num(ctx, obj);
+ 
+-	if (num == 0)
+-		return 0;
+-	for (i = 0; i < pagecount; i++)
+-	{
+-		if (page_object_nums[i] == num)
+-			return 1;
+-	}
+-	return 0;
++	return num != 0 && page_is_retained(keep, num);
+ }
+ 
+-static int dest_is_valid(fz_context *ctx, pdf_obj *o, int page_count, int *page_object_nums, pdf_obj *names_list)
++static int dest_is_valid(fz_context *ctx, pdf_obj *o, const retained *keep)
+ {
+ 	pdf_obj *p;
+ 
+@@ -108,9 +130,9 @@
+ 	if (pdf_name_eq(ctx, pdf_dict_get(ctx, p, PDF_NAME(S)), PDF_NAME(GoTo)))
+ 	{
+ 		pdf_obj *d = pdf_dict_get(ctx, p, PDF_NAME(D));
+-		if (pdf_is_array(ctx, d) && !dest_is_valid_page(ctx, pdf_array_get(ctx, d, 0), page_object_nums, page_count))
++		if (pdf_is_array(ctx, d) && !dest_is_valid_page(ctx, pdf_array_get(ctx, d, 0), keep))
+ 			return 0;
+-		else if (pdf_is_string(ctx, d) && !string_in_names_list(ctx, d, names_list))
++		else if (pdf_is_string(ctx, d) && !string_in_names_list(ctx, d, keep))
+ 			return 0;
+ 	}
+ 
+@@ -118,49 +140,56 @@
+ 	if (p == NULL)
+ 		return 1; /* A name with no dest counts as valid. */
+ 	else if (pdf_is_string(ctx, p))
+-		return string_in_names_list(ctx, p, names_list);
+-	else if (!dest_is_valid_page(ctx, pdf_array_get(ctx, p, 0), page_object_nums, page_count))
++		return string_in_names_list(ctx, p, keep);
++	else if (!dest_is_valid_page(ctx, pdf_array_get(ctx, p, 0), keep))
+ 		return 0;
+ 
+ 	return 1;
+ }
+ 
+-static int strip_stale_annot_refs(fz_context *ctx, pdf_obj *field, int page_count, int *page_object_nums)
++/* Meok: the entries that stay are moved up and the rest is cut off at the
++ * end, so that an entry is moved once. */
++static void keep_entry(fz_context *ctx, pdf_obj *array, int from, int *to)
++{
++	if (from != *to)
++		pdf_array_put(ctx, array, *to, pdf_array_get(ctx, array, from));
++	(*to)++;
++}
++
++static void cut_entries(fz_context *ctx, pdf_obj *array, int len)
++{
++	int n = pdf_array_len(ctx, array);
++
++	while (n > len)
++		pdf_array_delete(ctx, array, --n);
++}
++
++static int strip_stale_annot_refs(fz_context *ctx, pdf_obj *field, const retained *keep)
+ {
+ 	pdf_obj *kids = pdf_dict_get(ctx, field, PDF_NAME(Kids));
+ 	int len = pdf_array_len(ctx, kids);
+-	int j;
++	int j, n = 0;
+ 
+ 	if (kids)
+ 	{
+ 		for (j = 0; j < len; j++)
+-		{
+-			if (strip_stale_annot_refs(ctx, pdf_array_get(ctx, kids, j), page_count, page_object_nums))
+-			{
+-				pdf_array_delete(ctx, kids, j);
+-				len--;
+-				j--;
+-			}
+-		}
++			if (!strip_stale_annot_refs(ctx, pdf_array_get(ctx, kids, j), keep))
++				keep_entry(ctx, kids, j, &n);
++		cut_entries(ctx, kids, n);
+ 
+-		return pdf_array_len(ctx, kids) == 0;
++		return n == 0;
+ 	}
+ 	else
+ 	{
+ 		pdf_obj *page = pdf_dict_get(ctx, field, PDF_NAME(P));
+-		int page_num = pdf_to_num(ctx, page);
+-
+-		for (j = 0; j < page_count; j++)
+-			if (page_num == page_object_nums[j])
+-				return 0;
+ 
+-		return 1;
++		return !page_is_retained(keep, pdf_to_num(ctx, page));
+ 	}
+ }
+ 
+-static int strip_outlines(fz_context *ctx, pdf_document *doc, pdf_obj *outlines, int page_count, int *page_object_nums, pdf_obj *names_list, pdf_mark_bits *marks);
++static int strip_outlines(fz_context *ctx, pdf_document *doc, pdf_obj *outlines, const retained *keep, pdf_mark_bits *marks);
+ 
+-static int strip_outline(fz_context *ctx, pdf_document *doc, pdf_obj *outlines, int page_count, int *page_object_nums, pdf_obj *names_list, pdf_obj **pfirst, pdf_obj **plast, pdf_mark_bits *marks)
++static int strip_outline(fz_context *ctx, pdf_document *doc, pdf_obj *outlines, const retained *keep, pdf_obj **pfirst, pdf_obj **plast, pdf_mark_bits *marks)
+ {
+ 	pdf_obj *prev = NULL;
+ 	pdf_obj *first = NULL;
+@@ -173,9 +202,9 @@
+ 
+ 		/* Strip any children to start with. This takes care of
+ 		 * First/Last/Count for us. */
+-		nc = strip_outlines(ctx, doc, current, page_count, page_object_nums, names_list, marks);
++		nc = strip_outlines(ctx, doc, current, keep, marks);
+ 
+-		if (!dest_is_valid(ctx, current, page_count, page_object_nums, names_list))
++		if (!dest_is_valid(ctx, current, keep))
+ 		{
+ 			if (nc == 0)
+ 			{
+@@ -224,7 +253,7 @@
+ 	return count;
+ }
+ 
+-static int strip_outlines(fz_context *ctx, pdf_document *doc, pdf_obj *outlines, int page_count, int *page_object_nums, pdf_obj *names_list, pdf_mark_bits *marks)
++static int strip_outlines(fz_context *ctx, pdf_document *doc, pdf_obj *outlines, const retained *keep, pdf_mark_bits *marks)
+ {
+ 	int nc;
+ 	pdf_obj *first;
+@@ -240,7 +269,7 @@
+ 	if (!pdf_is_dict(ctx, first))
+ 		nc = 0;
+ 	else
+-		nc = strip_outline(ctx, doc, first, page_count, page_object_nums, names_list, &first, &last, marks);
++		nc = strip_outline(ctx, doc, first, keep, &first, &last, marks);
+ 
+ 	if (nc == 0)
+ 	{
+@@ -267,8 +296,9 @@
+ 	pdf_obj *outlines;
+ 	pdf_obj *ocproperties;
+ 	pdf_obj *allfields = NULL;
++	pdf_obj **pagerefs = NULL;
+ 	int pagecount, i;
+-	int *page_object_nums = NULL;
++	retained keep = { 0 };
+ 	pdf_obj *structtreeroot = NULL;
+ 	pdf_obj *ostructparents = NULL;
+ 	pdf_obj *structparents = NULL;
+@@ -292,7 +322,8 @@
+ 	fz_var(root);
+ 	fz_var(names_list);
+ 	fz_var(allfields);
+-	fz_var(page_object_nums);
++	fz_var(pagerefs);
++	fz_var(keep);
+ 	fz_var(kids);
+ 	fz_var(marks);
+ 	fz_var(olddests);
+@@ -318,20 +349,31 @@
+ 		/* Create a new kids array with only the pages we want to keep */
+ 		kids = pdf_new_array(ctx, doc, 1);
+ 
++		/* Meok: all pages are looked up before the first of them is
++		 * changed. A change to an object throws the table of the pages
++		 * away, and it was built again for each page. */
++		pagerefs = fz_calloc(ctx, fz_maxi(count, 1), sizeof(*pagerefs));
++		for (i = 0; i < count; ++i)
++			pagerefs[i] = pdf_keep_obj(ctx, pdf_lookup_page_obj(ctx, doc, new_page_list[i]));
++
+ 		/* Retain pages specified */
+ 		for (i = 0; i < count; ++i)
+-			retainpage(ctx, doc, pages, kids, new_page_list[i], structparents, ostructparents);
++			retainpage(ctx, doc, pages, kids, pagerefs[i], structparents, ostructparents);
+ 
+ 		/* Update page count */
+ 		pdf_dict_put_int(ctx, pages, PDF_NAME(Count), pdf_array_len(ctx, kids));
+ 		pdf_dict_put(ctx, pages, PDF_NAME(Kids), kids);
+ 
+ 		pagecount = pdf_count_pages(ctx, doc);
+-		page_object_nums = fz_calloc(ctx, pagecount, sizeof(*page_object_nums));
++		if (pagecount > count)
++			fz_throw(ctx, FZ_ERROR_FORMAT, "cannot find page %d in page tree", count+1);
++		keep.page_len = pdf_xref_len(ctx, doc);
++		keep.page_bits = fz_calloc(ctx, fz_bytes_from_bits(keep.page_len), 1);
+ 		for (i = 0; i < pagecount; i++)
+ 		{
+-			pdf_obj *pageref = pdf_lookup_page_obj(ctx, doc, i);
+-			page_object_nums[i] = pdf_to_num(ctx, pageref);
++			int num = pdf_to_num(ctx, pagerefs[i]);
++			if (num >= 0 && num < keep.page_len)
++				keep.page_bits[num >> 3] |= 1 << (num & 7);
+ 		}
+ 
+ 		/* If we had an old Dests tree (now reformed as an olddests
+@@ -354,13 +396,15 @@
+ 				pdf_obj *dest = pdf_dict_get(ctx, val, PDF_NAME(D));
+ 
+ 				dest = pdf_array_get(ctx, dest ? dest : val, 0);
+-				if (dest_is_valid_page(ctx, dest, page_object_nums, pagecount))
++				if (dest_is_valid_page(ctx, dest, &keep))
+ 				{
+ 					pdf_array_push_string(ctx, names_list, pdf_to_name(ctx, key), strlen(pdf_to_name(ctx, key)));
+ 					pdf_array_push(ctx, names_list, val);
+ 				}
+ 			}
+ 
++			sort_names_list(ctx, &keep, names_list);
++
+ 			pdf_drop_obj(ctx, olddests);
+ 			olddests = NULL;
+ 		}
+@@ -368,37 +412,26 @@
+ 		/* Edit each pages /Annot list to remove any links that point to nowhere. */
+ 		for (i = 0; i < pagecount; i++)
+ 		{
+-			pdf_obj *pageref = pdf_lookup_page_obj(ctx, doc, i);
+-
+-			pdf_obj *annots = pdf_dict_get(ctx, pageref, PDF_NAME(Annots));
++			pdf_obj *annots = pdf_dict_get(ctx, pagerefs[i], PDF_NAME(Annots));
+ 
+ 			int len = pdf_array_len(ctx, annots);
+-			int j;
++			int j, n = 0;
+ 
+ 			for (j = 0; j < len; j++)
+ 			{
+ 				pdf_obj *o = pdf_array_get(ctx, annots, j);
+ 
+-				if (!pdf_name_eq(ctx, pdf_dict_get(ctx, o, PDF_NAME(Subtype)), PDF_NAME(Link)))
+-					continue;
+-
+-				if (!dest_is_valid(ctx, o, pagecount, page_object_nums, names_list))
+-				{
+-					/* Remove this annotation */
+-					pdf_array_delete(ctx, annots, j);
+-					len--;
+-					j--;
+-				}
++				if (!pdf_name_eq(ctx, pdf_dict_get(ctx, o, PDF_NAME(Subtype)), PDF_NAME(Link)) || dest_is_valid(ctx, o, &keep))
++					keep_entry(ctx, annots, j, &n);
+ 			}
++			cut_entries(ctx, annots, n);
+ 		}
+ 
+ 		/* Locate all fields on retained pages */
+ 		allfields = pdf_new_array(ctx, doc, 1);
+ 		for (i = 0; i < pagecount; i++)
+ 		{
+-			pdf_obj *pageref = pdf_lookup_page_obj(ctx, doc, i);
+-
+-			pdf_obj *annots = pdf_dict_get(ctx, pageref, PDF_NAME(Annots));
++			pdf_obj *annots = pdf_dict_get(ctx, pagerefs[i], PDF_NAME(Annots));
+ 
+ 			int len = pdf_array_len(ctx, annots);
+ 			int j;
+@@ -413,14 +446,17 @@
+ 		}
+ 
+ 		/* From non-terminal widget fields, strip out annot references not
+-		 * belonging to any retained page. */
++		 * belonging to any retained page. (Meok: once for each tree of
++		 * fields, not once for each of its widgets.) */
++		marks = pdf_new_mark_bits(ctx, doc);
+ 		for (i = 0; i < pdf_array_len(ctx, allfields); i++)
+ 		{
+ 			pdf_obj *f = pdf_array_get(ctx, allfields, i);
+ 
+ 			f = pdf_parent_root(ctx, f, NULL);
+ 
+-			strip_stale_annot_refs(ctx, f, pagecount, page_object_nums);
++			if (!pdf_mark_bits_set(ctx, marks, f))
++				strip_stale_annot_refs(ctx, f, &keep);
+ 		}
+ 
+ 		/* For terminal fields, if action destination is not valid,
+@@ -429,12 +465,12 @@
+ 		{
+ 			pdf_obj *f = pdf_array_get(ctx, allfields, i);
+ 
+-			if (!dest_is_valid(ctx, f, pagecount, page_object_nums, names_list))
++			if (!dest_is_valid(ctx, f, &keep))
+ 				pdf_dict_del(ctx, f, PDF_NAME(A));
+ 		}
+ 
+-		marks = pdf_new_mark_bits(ctx, doc);
+-		if (strip_outlines(ctx, doc, outlines, pagecount, page_object_nums, names_list, marks) == 0)
++		pdf_mark_bits_reset(ctx, marks);
++		if (strip_outlines(ctx, doc, outlines, &keep, marks) == 0)
+ 		{
+ 			pdf_dict_del(ctx, root, PDF_NAME(Outlines));
+ 		}
+@@ -442,7 +478,12 @@
+ 	fz_always(ctx)
+ 	{
+ 		pdf_drop_mark_bits(ctx, marks);
+-		fz_free(ctx, page_object_nums);
++		fz_free(ctx, keep.page_bits);
++		fz_free(ctx, (void *)keep.names);
++		if (pagerefs)
++			for (i = 0; i < count; i++)
++				pdf_drop_obj(ctx, pagerefs[i]);
++		fz_free(ctx, pagerefs);
+ 		pdf_drop_obj(ctx, allfields);
+ 		pdf_drop_obj(ctx, root);
+ 		pdf_drop_obj(ctx, kids);
