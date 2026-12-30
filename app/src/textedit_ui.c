@@ -391,6 +391,7 @@ static LRESULT CALLBACK edit_sub(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR 
     case WM_CHAR: if (wp == '\r' || wp == '\n' || wp == 27 || wp == '\t') return 0; break;      /* Enter, Esc and Tab are keys here, not characters */
     case WM_KEYDOWN:
         if (wp == VK_PROCESSKEY) break;                                                         /* the IME has it */
+        if (cmd_key_typing((unsigned)wp, app_mods())) return 0;
         if (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_TAB) {
             if (composing_now() || recently_ended()) return 0;                                  /* an open syllable, or the key that finished one */
             PostMessageW(te.sink, WM_MK_TE_END, wp == VK_ESCAPE ? 0 : 1, te.serial);            /* never inside this handler: the box is destroyed by the answer */

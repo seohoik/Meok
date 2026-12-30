@@ -325,6 +325,7 @@ int         cmd_enabled(int id);
 int         cmd_checked(int id);
 void        cmd_run(int id);                             /* runs an enabled command; a command not built yet says so in the status bar */
 int         cmd_key(unsigned vk, int mods, int in_text); /* a key press: 1 when it was a command (in_text: a text box has the keyboard) */
+int         cmd_key_typing(unsigned vk, int mods);            /* 1.1: in a note or a line that is being typed: the commands of the file */
 HMENU       cmd_build_menubar(void);                     /* 6.4, from the table */
 void        cmd_menu_update(HMENU popup);                /* enabled and check state, on WM_INITMENUPOPUP */
 int         cmd_menu_has(int id);                        /* WP-4.1: the command is in its menu now (SumatraPDF hidden when not found); a script's question */

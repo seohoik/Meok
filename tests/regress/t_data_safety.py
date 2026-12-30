@@ -252,6 +252,7 @@ CASES = {
     "note_then_open": ([OPEN + NOTE + "open other.pdf\n" + SAVED], chk_left_open),
     "note_then_save": ([OPEN + NOTE + "cmd CmdSave\n" + SAVED], lambda d, st: typed(d / "in.pdf")),
     "note_then_save_as": ([OPEN + edit("CmdHighlight") + NOTE + "save-as new.pdf\n" + SAVED], lambda d, st: typed(d / "new.pdf") + original_same(d) + window_on(st["end"], "new.pdf")),
+    "note_then_ctrl_s": ([OPEN + NOTE + "key Ctrl+S\n" + SAVED], lambda d, st: typed(d / "in.pdf")),
     "note_open_syllable": ([OPEN + NOTE + "annot-ime \"메모한\"\ncmd CmdSave\n" + SAVED], chk_syllable),
     "note_changed_then_save": ([OPEN + edit("CmdHighlight") + NOTE + "key Ctrl+Enter\nwait-idle 5000\ncmd CmdSave\nsleep 700\nwait-idle 10000\n" + CHANGE + "cmd CmdSave\n" + SAVED], lambda d, st: typed(d / "in.pdf", b"typed later")),
     "note_changed_during_save": ([OPEN + edit("CmdHighlight") + NOTE + "key Ctrl+Enter\nwait-idle 5000\nclick-pt 1 60 57\ncmd CmdAnnotDelete\nwait-idle 5000\ndt-hold 1000\ncmd CmdSave\n" + CHANGE + "key Ctrl+Enter\nsleep 1500\nwait-idle 10000\ncmd CmdSave\n" + SAVED],

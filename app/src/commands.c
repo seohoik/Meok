@@ -43,15 +43,15 @@ static int en_fwd(void);
 #define C(id, name, k1, k2, menu, fl, en) [id] = {name, k1, k2, menu, fl, en, 0, 0, 0, 0, 0, 0}
 static cmd_info g_cmd[CMD__COUNT] = {
     /* 파일 */
-    C(CMD_OPEN, "CmdOpen", "Ctrl+O", NULL, M_FILE, 0, en_always),
+    C(CMD_OPEN, "CmdOpen", "Ctrl+O", NULL, M_FILE, CF_TEXTBOX, en_always),
     C(CMD_OPEN_NOHIST, "CmdOpenNoHistory", "Ctrl+Shift+O", NULL, M_FILE, 0, en_always),
     C(CMD_RECENT, "CmdRecent", NULL, NULL, M_FILE, 0, en_always),
-    C(CMD_SAVE, "CmdSave", "Ctrl+S", NULL, M_FILE, CF_SEP, annot_en_save),
-    C(CMD_SAVE_AS, "CmdSaveAs", "Ctrl+Shift+S", NULL, M_FILE, 0, dlg_en_save_as),
-    C(CMD_PRINT, "CmdPrint", "Ctrl+P", NULL, M_FILE, CF_SEP, bridge_en_print),
+    C(CMD_SAVE, "CmdSave", "Ctrl+S", NULL, M_FILE, CF_SEP | CF_TEXTBOX, annot_en_save),
+    C(CMD_SAVE_AS, "CmdSaveAs", "Ctrl+Shift+S", NULL, M_FILE, CF_TEXTBOX, dlg_en_save_as),
+    C(CMD_PRINT, "CmdPrint", "Ctrl+P", NULL, M_FILE, CF_SEP | CF_TEXTBOX, bridge_en_print),
     C(CMD_DOC_INFO, "CmdDocInfo", "Ctrl+D", NULL, M_FILE, 0, dlg_en_extra),
     C(CMD_VIEW_SUMATRA, "CmdViewInSumatra", "Ctrl+E", NULL, M_FILE, 0, bridge_en_view),
-    C(CMD_CLOSE, "CmdClose", "Ctrl+W", "q", M_FILE, CF_SEP, en_always),
+    C(CMD_CLOSE, "CmdClose", "Ctrl+W", "q", M_FILE, CF_SEP | CF_TEXTBOX, en_always),
     C(CMD_QUIT, "CmdQuit", "Ctrl+Q", NULL, M_FILE, 0, en_always),
     /* 편집 */
     C(CMD_UNDO, "CmdUndo", "Ctrl+Z", NULL, M_EDIT, 0, annot_en_undo),
@@ -244,6 +244,19 @@ void notyet(int id)
 
 /* One key press. Pass 1 takes a command whose modifiers are exactly these; pass 2 lets the keys "+", "-" and "/" ignore Shift (they
  * need it on some layouts). While text is typed, only F keys and Ctrl or Alt combinations of commands marked CF_TEXTBOX are taken. */
+/* 1.1: Ctrl+S and the like while a note or a line of the page is being typed. The command comes as a message: it puts the text into the document first (frame_edits_first), and the box that asks here goes with that. */
+int cmd_key_typing(unsigned vk_in, int mods)
+{
+    static const int k_file[] = {CMD_SAVE, CMD_SAVE_AS, CMD_CLOSE, CMD_OPEN, CMD_PRINT};
+    int vk = norm_vk(vk_in), i;
+    if (!(mods & KM_CTRL)) return 0;
+    for (i = 0; i < (int)(sizeof k_file / sizeof k_file[0]); i++) {
+        const cmd_info *c = &g_cmd[k_file[i]];
+        if ((c->vk1 == vk && c->mods1 == mods) || (c->vk2 == vk && c->mods2 == mods)) { PostMessageW(frame_hwnd(), WM_COMMAND, (WPARAM)k_file[i], 0); return 1; }
+    }
+    return 0;
+}
+
 int cmd_key(unsigned vk_in, int mods, int in_text)             /* in_text: 0 no, 1 a text box has the keyboard, 2 as 1 but every enabled Ctrl, Alt or F-key command works */
 {
     int vk = norm_vk(vk_in), pass, i, k;

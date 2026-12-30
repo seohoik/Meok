@@ -559,6 +559,7 @@ static LRESULT CALLBACK ed_sub(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR id
         int mods = app_mods();
         unsigned vk = (unsigned)wp;
         if (vk == VK_PROCESSKEY) break;
+        if (cmd_key_typing(vk, mods)) return 0;
         if (vk == VK_RETURN && (mods & KM_CTRL)) { if (!ed.composing) PostMessageW(annot_panel_hwnd(), WM_MK_ANNOT_END, 1, ed.serial); return 0; }
         if (vk == VK_ESCAPE) { if (!ed.composing) PostMessageW(annot_panel_hwnd(), WM_MK_ANNOT_END, 0, ed.serial); return 0; }
         if (vk == VK_RETURN && st_active() && !ed.composing) { SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"\r\n"); return 0; }   /* the self-test sends no WM_CHAR for a key */
