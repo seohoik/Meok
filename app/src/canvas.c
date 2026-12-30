@@ -19,6 +19,7 @@
 #define PREFETCH  2
 #define MAX_ITEMS 96
 #define CANVAS_CLASS L"MEOK_CANVAS"
+#define LABEL_W 32                      /* wide characters kept of a page label, the last one 0: dt_labels gives 32 bytes of UTF-8 (1.1: with 16 a long label ran into the next one) */
 
 typedef struct { int page; float off_y_pt, dx_pt; int px, py; } Anchor;
 
@@ -44,7 +45,7 @@ static struct {
     unsigned info_doc;
     int    pan;
     POINT  pan_pt;
-    wchar_t *lab;                      /* page labels, 16 wide characters each, NULL when the document has none */
+    wchar_t *lab;                      /* page labels, LABEL_W wide characters each, NULL when the document has none */
     int    nlab;
     int    wheel_lines, wheel_acc;
     HFONT  font, font_big;
@@ -841,10 +842,10 @@ void canvas_set_labels(const char *lab, int n)
     cv.lab = NULL;
     cv.nlab = 0;
     if (!lab || n < 1) return;
-    cv.lab = (wchar_t *)calloc((size_t)n, 16 * sizeof(wchar_t));
+    cv.lab = (wchar_t *)calloc((size_t)n, LABEL_W * sizeof(wchar_t));
     if (!cv.lab) return;
     cv.nlab = n;
-    for (i = 0; i < n; i++) MultiByteToWideChar(CP_UTF8, 0, lab + 32 * i, -1, cv.lab + 16 * i, 16);
+    for (i = 0; i < n; i++) if (!MultiByteToWideChar(CP_UTF8, 0, lab + 32 * i, -1, cv.lab + LABEL_W * i, LABEL_W)) cv.lab[LABEL_W * i] = 0;
     frame_status_changed();
 }
 
@@ -853,7 +854,7 @@ const wchar_t *canvas_label(int p)
     wchar_t num[16];
     if (!cv.lab || p < 0 || p >= cv.nlab) return NULL;
     _snwprintf(num, 16, L"%d", p + 1);
-    return wcscmp(cv.lab + 16 * p, num) ? cv.lab + 16 * p : NULL;
+    return cv.lab[LABEL_W * p] && wcscmp(cv.lab + LABEL_W * p, num) ? cv.lab + LABEL_W * p : NULL;
 }
 
 static void on_wheel(WPARAM wp, LPARAM lp)

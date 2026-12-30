@@ -310,7 +310,7 @@ static void draw_thumbs(HDC dc, int w)
             RECT row = {0, top - S(4), w, top + thh + S(20)}, img = {x, top, x + tw, top + thh}, lab = {0, top + thh + S(1), w, top + thh + S(19)};
             Thumb *t = th_find(p, thumb_scale(p));
             const wchar_t *label = canvas_label(p);
-            wchar_t num[24];
+            wchar_t num[48];
             if (p == sb.cur) {
                 RECT bar = {0, row.top, S(4), row.bottom};
                 FillRect(dc, &row, cur);
@@ -345,7 +345,8 @@ static void draw_thumbs(HDC dc, int w)
                 Ellipse(dc, img.right - S(15), img.top + S(4), img.right - S(5), img.top + S(14));
                 SelectObject(dc, op); SelectObject(dc, ob); DeleteObject(rp); DeleteObject(rb);
             }
-            if (label) _snwprintf(num, 24, L"%d  (%ls)", p + 1, label); else _snwprintf(num, 24, L"%d", p + 1);
+            if (label) _snwprintf(num, 47, L"%d  (%ls)", p + 1, label); else _snwprintf(num, 47, L"%d", p + 1);
+            num[47] = 0;
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, th(TC_TEXT2));
             DrawTextW(dc, num, -1, &lab, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
