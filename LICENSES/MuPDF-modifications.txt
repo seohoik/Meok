@@ -40,5 +40,13 @@ Each patch carries the same notice in its own header. The patches themselves are
       Meok addition for MuPDF 1.28.7: a save follows a chain of objects without using the stack for it.
       files changed: source/pdf/pdf-write.c
       Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+  0010-local-objects-and-room-for-new-ones.patch  (SHA-256 ab893efa106a1cfd397aefa1dad864ddc721940c769ef1a0112fc20d70ace181)
+      Meok addition for MuPDF 1.28.7: work on one page after the other no longer costs a table of all objects for each page.
+      files changed: include/mupdf/pdf/document.h, include/mupdf/pdf/xref.h, source/pdf/pdf-xref.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+  0011-widths-of-an-added-font.patch  (SHA-256 702f37ef14ce77e7e433bf451d93779432107c138ee92180f610318e65ae335c)
+      Meok addition for MuPDF 1.28.7: a font goes into a document without a walk over the store for each of its widths.
+      files changed: source/pdf/pdf-font-add.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
 
 No other change is made to MuPDF. The Producer field of a document is not altered by Meok.

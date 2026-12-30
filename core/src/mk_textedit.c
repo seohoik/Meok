@@ -625,9 +625,9 @@ static int doc_gid(fz_context *ctx, const ed_face *fc, uint32_t cp)
 }
 
 /* A family from Windows that can go into the document, or NULL. */
-static fz_font *load_family(fz_context *ctx, const char *name, int bold, int italic, int *not_embeddable)
+static fz_font *load_family(fz_context *ctx, mk_session *s, const char *name, int bold, int italic, int *not_embeddable)
 {
-    fz_font *f = fz_load_system_font(ctx, name, bold, italic, 0);
+    fz_font *f = mk_system_font(ctx, s, name, bold, italic);
     if (f && !pdf_font_writing_supported(ctx, f)) { fz_drop_font(ctx, f); f = NULL; if (not_embeddable) *not_embeddable = 1; }
     return f;
 }
@@ -641,7 +641,7 @@ static void ed_choose(fz_context *ctx, const ed_run *r, const ed_face *fc, const
     int noemb = 0, i, own, spaces = 0;
     const char *fam = strip_tag(fc->fname);
     if (family && family[0]) {                                                   /* the user's own choice: it must have every character */
-        f = load_family(ctx, family, fc->bold, fc->italic, &noemb);
+        f = load_family(ctx, r->s, family, fc->bold, fc->italic, &noemb);
         if (!f) PFAIL(pl, noemb ? "FONT_NOT_EMBEDDABLE" : "FONT_NOT_FOUND", noemb ? "The font '%s' does not allow embedding in a document." : "The font '%s' is not installed.", family);
         if (!has_all(ctx, f, c, n)) { fz_drop_font(ctx, f); PFAIL(pl, "EDIT_GLYPH_MISSING", "The font '%s' does not have every character of the new text.", family); }
         sl->tier = 2; snprintf(sl->used, sizeof sl->used, "%s", family);
@@ -660,8 +660,8 @@ static void ed_choose(fz_context *ctx, const ed_run *r, const ed_face *fc, const
     if (!(hk[0] && strstr(key, hk))) {                                              /* tier 2: the same family from Windows (hidden by the test switch) */
         const char *alias = strncmp(key, "helvetica", 9) == 0 ? "Arial" : strncmp(key, "times", 5) == 0 ? "Times New Roman" : strncmp(key, "courier", 7) == 0 ? "Courier New" : NULL;
         const char *got = fam;
-        f = load_family(ctx, fam, fc->bold, fc->italic, NULL);
-        if (!f && alias) { f = load_family(ctx, alias, fc->bold, fc->italic, NULL); got = alias; }       /* Helvetica, Times and Courier: the Windows look-alikes */
+        f = load_family(ctx, r->s, fam, fc->bold, fc->italic, NULL);
+        if (!f && alias) { f = load_family(ctx, r->s, alias, fc->bold, fc->italic, NULL); got = alias; }       /* Helvetica, Times and Courier: the Windows look-alikes */
         if (f && !has_all(ctx, f, c, n)) { fz_drop_font(ctx, f); f = NULL; }
         if (f) { sl->tier = 2; snprintf(sl->used, sizeof sl->used, "%s", got); }
     }
@@ -676,12 +676,12 @@ static void ed_choose(fz_context *ctx, const ed_run *r, const ed_face *fc, const
             const char *of = strip_tag(o->fname);
             mk_font_key(of, key, sizeof key);
             if (o == fc || (hk[0] && strstr(key, hk))) continue;
-            f = load_family(ctx, of, fc->bold, fc->italic, NULL);
+            f = load_family(ctx, r->s, of, fc->bold, fc->italic, NULL);
             if (f && !has_all(ctx, f, c, n)) { fz_drop_font(ctx, f); f = NULL; }
             if (f) snprintf(sl->used, sizeof sl->used, "%s", of);
         }
-        if (!f) { f = load_family(ctx, fb, fc->bold, fc->italic, NULL); if (f) snprintf(sl->used, sizeof sl->used, "%s", fb); }
-        if (!f && fc->serif) { f = load_family(ctx, "Malgun Gothic", fc->bold, fc->italic, NULL); if (f) snprintf(sl->used, sizeof sl->used, "Malgun Gothic"); }      /* Windows without its Korean fonts has no 바탕 */
+        if (!f) { f = load_family(ctx, r->s, fb, fc->bold, fc->italic, NULL); if (f) snprintf(sl->used, sizeof sl->used, "%s", fb); }
+        if (!f && fc->serif) { f = load_family(ctx, r->s, "Malgun Gothic", fc->bold, fc->italic, NULL); if (f) snprintf(sl->used, sizeof sl->used, "Malgun Gothic"); }      /* Windows without its Korean fonts has no 바탕 */
         if (!f) PFAIL(pl, "FONT_NOT_FOUND", "No installed font can show this text (looked for %s).", fb);
         sl->tier = 3;
     }

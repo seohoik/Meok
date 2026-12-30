@@ -88,6 +88,8 @@ This version also corrects four faults that left private data behind on the comp
 - Comments of an added file stay comments, with their text, their author and their answers. Until now only their appearance was left, and the text behind a note was lost without a message.
 - Layers that are switched off in an added file stay off. Until now they could be shown.
 - Splitting a long document into many parts, turning or moving many pages, and saving a file with very many objects take much less time.
+- So do page numbers on a long document, and turning its form fields and comments into page content: 24,000 pages with a field each took 27 seconds and now take about 7.
+- Changing text and adding text boxes in many places is several times faster, and each change needs a small part of the memory that it took.
 - Every page in view gets its picture, also in a large window. A touchpad scrolls the pages.
 - Opening a file over unsaved page changes works when you confirm it a second time.
 

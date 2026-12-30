@@ -202,13 +202,34 @@ static int file_has_pdf_header(const char *path_utf8)
     return ok;
 }
 
+fz_font *mk_system_font(fz_context *ctx, mk_session *s, const char *name, int bold, int italic)
+{
+    fz_font *f;
+    int i, room = (int)(sizeof s->sys_font / sizeof s->sys_font[0]);
+    for (i = 0; i < room; i++)
+        if (s->sys_font[i].font && s->sys_font[i].bold == bold && s->sys_font[i].italic == italic && !strcmp(s->sys_font[i].name, name)) return fz_keep_font(ctx, s->sys_font[i].font);
+    f = fz_load_system_font(ctx, name, bold, italic, 0);
+    if (f && strlen(name) < sizeof s->sys_font[0].name) {
+        i = s->sys_font_next;
+        s->sys_font_next = (i + 1) % room;
+        fz_drop_font(ctx, s->sys_font[i].font);
+        s->sys_font[i].font = fz_keep_font(ctx, f);
+        s->sys_font[i].bold = bold;
+        s->sys_font[i].italic = italic;
+        snprintf(s->sys_font[i].name, sizeof s->sys_font[i].name, "%s", name);
+    }
+    return f;
+}
+
 static void free_session(mk_session *s)
 {
+    size_t i;
     if (!s) return;
     mk_ocr_cache_free(s);
     if (s->ctx) {
         mk_pages_free_sources(s);
         mk_origin_clear(s, 0);
+        for (i = 0; i < sizeof s->sys_font / sizeof s->sys_font[0]; i++) fz_drop_font(s->ctx, s->sys_font[i].font);
         fz_drop_document(s->ctx, s->doc);
         fz_drop_context(s->ctx);
     }

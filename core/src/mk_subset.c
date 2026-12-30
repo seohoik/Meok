@@ -44,15 +44,56 @@ static int has_tag(const char *n)
     return 1;
 }
 
+void mk_put_to_unicode(fz_context *ctx, pdf_document *doc, pdf_obj *font, fz_buffer *map)
+{
+    pdf_obj *old = pdf_dict_get(ctx, font, PDF_NAME(ToUnicode));
+    if (pdf_is_stream(ctx, old)) pdf_update_stream(ctx, doc, old, map, 0);
+    else pdf_dict_put_drop(ctx, font, PDF_NAME(ToUnicode), pdf_add_stream(ctx, doc, map, NULL, 0));
+}
+
+/* MuPDF writes the width of every glyph of the font, which is an object in memory for each of up to 30,000 numbers. These are the widths of the glyphs
+ * g[0..n), in rising order, in their place. */
+static void trim_widths(fz_context *ctx, pdf_document *doc, pdf_obj *dfont, const int *g, int n)
+{
+    pdf_obj *w = pdf_dict_get(ctx, dfont, PDF_NAME(W)), *nw = NULL, *run = NULL, **of = NULL;
+    int i, k, len = pdf_array_len(ctx, w);
+    fz_var(nw); fz_var(of);
+    if (len == 0) return;
+    fz_try(ctx) {
+        of = (pdf_obj **)fz_calloc(ctx, (size_t)n + 1, sizeof *of);
+        for (i = 0; i + 1 < len; ) {
+            int first = pdf_array_get_int(ctx, w, i), last, lo = 0, hi = n;
+            pdf_obj *second = pdf_array_get(ctx, w, i + 1);
+            int list = pdf_is_array(ctx, second);
+            if (!list && i + 2 >= len) break;
+            last = list ? first + pdf_array_len(ctx, second) - 1 : pdf_to_int(ctx, second);
+            while (lo < hi) { int mid = lo + (hi - lo) / 2; if (g[mid] < first) lo = mid + 1; else hi = mid; }
+            for (k = lo; k < n && g[k] <= last; k++) of[k] = list ? pdf_array_get(ctx, second, g[k] - first) : pdf_array_get(ctx, w, i + 2);
+            i += list ? 2 : 3;
+        }
+        nw = pdf_new_array(ctx, doc, 8);
+        for (k = 0; k < n; k++) {
+            if (!of[k]) continue;
+            if (k == 0 || !of[k - 1] || g[k - 1] != g[k] - 1) { pdf_array_push_int(ctx, nw, g[k]); run = pdf_array_push_array(ctx, nw, 4); }
+            pdf_array_push(ctx, run, of[k]);
+        }
+        if (pdf_is_indirect(ctx, w)) pdf_update_object(ctx, doc, pdf_to_num(ctx, w), nw);
+        else pdf_dict_put(ctx, dfont, PDF_NAME(W), nw);
+    }
+    fz_always(ctx) { pdf_drop_obj(ctx, nw); fz_free(ctx, of); }
+    fz_catch(ctx) fz_rethrow(ctx);
+}
+
 void mk_subset_added_font(fz_context *ctx, pdf_document *doc, pdf_obj *font, const int *gids_in, int n)
 {
     pdf_obj *dfont, *desc, *ff = NULL, *sub;
     int ttf = 0, cff = 0, i, ng = 0, flags, symbolic;
     int *g = NULL;
-    fz_buffer *buf = NULL, *nb = NULL;
+    fz_buffer *buf = NULL, *nb = NULL, *z = NULL;
+    unsigned char *zd = NULL;
     char tag[7], name[160];
     const char *base;
-    fz_var(g); fz_var(buf); fz_var(nb);
+    fz_var(g); fz_var(buf); fz_var(nb); fz_var(z); fz_var(zd);
 
     if (!pdf_name_eq(ctx, pdf_dict_get(ctx, font, PDF_NAME(Subtype)), PDF_NAME(Type0))) return;       /* a substitute font has no file of ours */
     dfont = pdf_array_get(ctx, pdf_dict_get(ctx, font, PDF_NAME(DescendantFonts)), 0);
@@ -79,8 +120,17 @@ void mk_subset_added_font(fz_context *ctx, pdf_document *doc, pdf_obj *font, con
         ng = n;
         buf = pdf_load_stream(ctx, ff);
         nb = ttf ? fz_subset_ttf_for_gids(ctx, buf, g, ng, symbolic, 1) : fz_subset_cff_for_gids(ctx, buf, g, ng, symbolic, 1);
-        pdf_update_stream(ctx, doc, ff, nb, 0);
+        {                                                                 /* 1.1: packed at once. The subset keeps the numbers of the glyphs, so a table in it has an entry for every glyph
+                                                                             of the font: 4 KB in the saved file, but 300 KB in memory for each edit, until the document is closed */
+            size_t zlen = 0;
+            zd = fz_new_deflated_data_from_buffer(ctx, &zlen, nb, FZ_DEFLATE_DEFAULT);
+            z = fz_new_buffer_from_copied_data(ctx, zd, zlen);             /* the block that deflate gives back is as large as the table was */
+            pdf_update_stream(ctx, doc, ff, z, 1);
+            pdf_dict_put(ctx, ff, PDF_NAME(Filter), PDF_NAME(FlateDecode));
+            pdf_dict_del(ctx, ff, PDF_NAME(DecodeParms));
+        }
         if (ttf) pdf_dict_put_int(ctx, ff, PDF_NAME(Length1), (int)nb->len);
+        trim_widths(ctx, doc, dfont, g, ng);
         base = pdf_to_name(ctx, pdf_dict_get(ctx, font, PDF_NAME(BaseFont)));
         if (!has_tag(base)) {
             make_tag(base, g, ng, tag);
@@ -90,7 +140,7 @@ void mk_subset_added_font(fz_context *ctx, pdf_document *doc, pdf_obj *font, con
             pdf_dict_put_name(ctx, desc, PDF_NAME(FontName), name);
         }
     }
-    fz_always(ctx) { fz_free(ctx, g); fz_drop_buffer(ctx, buf); fz_drop_buffer(ctx, nb); }
+    fz_always(ctx) { fz_free(ctx, g); fz_drop_buffer(ctx, buf); fz_drop_buffer(ctx, nb); fz_drop_buffer(ctx, z); fz_free(ctx, zd); }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
@@ -111,8 +161,7 @@ void mk_font_finish_added(fz_context *ctx, pdf_document *doc, pdf_obj *fobj, con
 {
     int *pairs = NULL, k, m = 0;
     fz_buffer *b = NULL;
-    pdf_obj *ref = NULL;
-    fz_var(pairs); fz_var(b); fz_var(ref);
+    fz_var(pairs); fz_var(b);
     fz_try(ctx) {
         pairs = (int *)fz_malloc(ctx, sizeof *pairs * 2 * (size_t)(n ? n : 1));
         for (k = 0; k < n; k++) { pairs[2 * m] = gid[k]; pairs[2 * m + 1] = cp[k]; m++; }
@@ -131,11 +180,10 @@ void mk_font_finish_added(fz_context *ctx, pdf_document *doc, pdf_obj *fobj, con
             fz_append_string(ctx, b, "endbfchar\n");
         }
         fz_append_string(ctx, b, "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-        ref = pdf_add_stream(ctx, doc, b, NULL, 0);
-        pdf_dict_put(ctx, fobj, PDF_NAME(ToUnicode), ref);
+        mk_put_to_unicode(ctx, doc, fobj, b);
         mk_subset_added_font(ctx, doc, fobj, gid, n);
     }
-    fz_always(ctx) { fz_free(ctx, pairs); fz_drop_buffer(ctx, b); pdf_drop_obj(ctx, ref); }
+    fz_always(ctx) { fz_free(ctx, pairs); fz_drop_buffer(ctx, b); }
     fz_catch(ctx) fz_rethrow(ctx);
 }
 

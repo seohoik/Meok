@@ -1,0 +1,35 @@
+Meok addition for MuPDF 1.28.7: a font goes into a document without a walk over the store for each of its widths.
+
+pdf_add_cid_font writes the widths of all glyphs of a font into an array, thousands of numbers for a Korean font. The array was an object of the document from
+the start, so each number that was added emptied the store of what hangs on that object: a walk over the whole store, thousands of times for every edited line,
+every text box and every stamp.
+
+Now the array becomes an object of the document when it is complete. The widths are the same as before.
+
+This is a Meok change, not a backport: there is no upstream reference.
+Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+ Files changed: source/pdf/pdf-font-add.c (pdf_add_cid_font_widths).
+
+--- a/source/pdf/pdf-font-add.c	2026-12-30 04:46:59.242283906 +0000
++++ b/source/pdf/pdf-font-add.c	2026-12-30 04:46:59.254528274 +0000
+@@ -253,7 +253,10 @@
+ 
+ 	fz_var(run_obj);
+ 
+-	fw = pdf_add_new_array(ctx, doc, 10);
++	/* Meok: the array becomes an object of the document when it is complete.
++	 * Each change of an object of the document empties the store of what
++	 * hangs on that object, which is a walk over the whole store. */
++	fw = pdf_new_array(ctx, doc, 10);
+ 	fz_try(ctx)
+ 	{
+ 		curr_code = 0;
+@@ -358,7 +361,7 @@
+ 		if (font->width_table != NULL)
+ 			pdf_dict_put_int(ctx, fobj, PDF_NAME(DW), font->width_default);
+ 		if (pdf_array_len(ctx, fw) > 0)
+-			pdf_dict_put(ctx, fobj, PDF_NAME(W), fw);
++			pdf_dict_put_drop(ctx, fobj, PDF_NAME(W), pdf_add_object(ctx, doc, fw));
+ 	}
+ 	fz_always(ctx)
+ 	{

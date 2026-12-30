@@ -44,6 +44,8 @@ struct mk_session {
     char         *damaged_src;       /* path of a source file that needed repair: mk_save never writes to it (6.9), for the life of the session */
     int           generation;        /* incremented by every mutation, undo, redo and reload (design 4.2) */
     int           contents;          /* 1.1: the same for the changes of what the pages say: not for annotations and properties (mk_content_count) */
+    struct { fz_font *font; char name[96]; int bold, italic; } sys_font[4];     /* 1.1: the last fonts taken from Windows for text that goes into the document (mk_system_font) */
+    int           sys_font_next;
     int           reloads;           /* 1.0.1: incremented when the saved file takes the place of the document: the save renumbers the objects */
     unsigned char *changed;          /* per page: 1 = changed since the last save (step 4 renders these) */
     int           changed_cap;
@@ -159,6 +161,11 @@ void mk_mark_needs_subset(mk_session *s);
  * (substitutes, no font file) are left alone. mk_subset_guard: 0 when pdf_subset_fonts(doc, 0, NULL) may run, 1 when it must be skipped, with
  * the reason ("pattern", "softmask", "type3", "acroform-dr", "extgstate", "annotation", "unreadable") in reason. */
 void mk_subset_added_font(fz_context *ctx, pdf_document *doc, pdf_obj *font, const int *gids, int n);
+/* mk_session.c (1.1): a font of Windows by its family name, or NULL; the caller drops it. The session keeps the last few: MuPDF takes the checksum of the whole file and
+ * the width of every glyph for a font that it has not seen, and an edit or a text box on every page asks for the same font each time. */
+fz_font *mk_system_font(fz_context *ctx, mk_session *s, const char *name, int bold, int italic);
+/* 1.1: the map of characters of a font object just made by pdf_add_cid_font: in the place of the one MuPDF made for every glyph of the font. */
+void mk_put_to_unicode(fz_context *ctx, pdf_document *doc, pdf_obj *font, fz_buffer *map);
 int  mk_subset_guard(fz_context *ctx, pdf_document *doc, char *reason, size_t cap);
 /* mk_subset.c (WP-1.11): decision 0006 for one font the PDF device just embedded: ToUnicode of exactly the n glyphs drawn (gid[i] stands for cp[i]),
  * then the font file cut to them. The caller calls mk_forget_resources afterwards. */

@@ -131,8 +131,7 @@ static void trim_tounicode(fz_context *ctx, pdf_document *doc, pdf_obj *res, con
         pdf_obj *f;
         int (*pr)[2] = NULL, np = 0, m;
         fz_buffer *b = NULL;
-        pdf_obj *stm = NULL;
-        fz_var(pr); fz_var(b); fz_var(stm);
+        fz_var(pr); fz_var(b);
         snprintf(key, sizeof key, "F%d", k);
         f = pdf_dict_gets(ctx, fonts, key);
         if (!pdf_name_eq(ctx, pdf_dict_get(ctx, f, PDF_NAME(Subtype)), PDF_NAME(Type0))) continue;     /* a substitute font: not ours to touch */
@@ -152,8 +151,7 @@ static void trim_tounicode(fz_context *ctx, pdf_document *doc, pdf_obj *res, con
                 m++;
             }
             fz_append_string(ctx, b, m ? "endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n" : "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-            stm = pdf_add_stream(ctx, doc, b, NULL, 0);
-            pdf_dict_put(ctx, f, PDF_NAME(ToUnicode), stm);
+            mk_put_to_unicode(ctx, doc, f, b);
             if (!g_mk_test_hooks.full_fonts) {
                 int *gl = (int *)fz_malloc(ctx, ((size_t)np + 1) * sizeof *gl);
                 for (i = 0; i < np; i++) gl[i] = pr[i][0];
@@ -162,7 +160,7 @@ static void trim_tounicode(fz_context *ctx, pdf_document *doc, pdf_obj *res, con
                 fz_catch(ctx) fz_rethrow(ctx);
             }
         }
-        fz_always(ctx) { pdf_drop_obj(ctx, stm); fz_drop_buffer(ctx, b); fz_free(ctx, pr); }
+        fz_always(ctx) { fz_drop_buffer(ctx, b); fz_free(ctx, pr); }
         fz_catch(ctx) fz_rethrow(ctx);
     }
 }
@@ -288,8 +286,8 @@ static fz_font *embeddable_font(mk_session *s, const char *family, mk_status *st
     int named = family && family[0];
     fz_var(f);
     fz_try(ctx) {
-        if (named) f = fz_load_system_font(ctx, family, 0, 0, 0);
-        if (!f) f = fz_load_system_font(ctx, MK_DEFAULT_FAMILY, 0, 0, 0);
+        if (named) f = mk_system_font(ctx, s, family, 0, 0);
+        if (!f) f = mk_system_font(ctx, s, MK_DEFAULT_FAMILY, 0, 0);
         if (!f) f = fz_load_system_cjk_font(ctx, MK_DEFAULT_FAMILY, FZ_ADOBE_KOREA, 0);
     }
     fz_catch(ctx) f = NULL;

@@ -38,6 +38,8 @@ for 64-bit Windows with llvm-mingw. Nothing is installed with administrator righ
 7. `third_party/patches/0007-equal-objects-by-checksum.patch`
 8. `third_party/patches/0008-page-table-and-page-order.patch`
 9. `third_party/patches/0009-mark-without-recursion.patch`
+10. `third_party/patches/0010-local-objects-and-room-for-new-ones.patch`
+11. `third_party/patches/0011-widths-of-an-added-font.patch`
 
 ## Commands
 

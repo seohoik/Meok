@@ -471,6 +471,7 @@ def main():
             long_file("f_%d.pdf" % k, 1500 * k, True)
             long_file("e_%d.pdf" % k, 1, False, 30000 * k)
             long_file("s_%d.pdf" % k, 50 * k, own=500)
+            long_file("t_%d.pdf" % k, 400 * k)
 
         def took(k, args):
             t0 = time.perf_counter()
@@ -479,13 +480,13 @@ def main():
         base = took(1, ("version",))                                             # what it costs to start the program, at best
         for what, args in (("rotate", ("pages", "m_%d.pdf", "--rotate", "1:90")), ("fields", ("pages", "f_%d.pdf", "--delete", "2")), ("merge", ("pages", "m_%d.pdf", "--insert", "m_%d.pdf@1")),
                            ("page numbers", ("stamp", "m_%d.pdf", "--pageno", "{page}")), ("flatten", ("flatten", "f_%d.pdf")), ("save", ("resave", "e_%d.pdf")),
+                           ("redact", ("redact", "m_%d.pdf", "--text", "page")), ("edit", ("replace-text", "t_%d.pdf", "--find", "page", "--with", "side", "--all")),
                            ("split", ("split", "s_%d.pdf", "--every", "1", "--pattern", "timed.%03d.pdf"))):
             args = (*args, *(() if what == "split" else ("-o", "timed.pdf")), "--overwrite")
             for again in range(3):                                               # a machine that is busy with something else for a moment is no fault
                 base = min(base, took(1, ("version",)))
                 t = [max(took(k, args) - base, 0.2) for k in (1, 4)]
-                if a.keep:
-                    print("  %-14s %6.2f s %6.2f s" % (what, *t), flush=True)
+                print("  %-14s %6.2f s %6.2f s" % (what, *t), flush=True)
                 if t[1] <= 8 * t[0]:
                     break
             else:
