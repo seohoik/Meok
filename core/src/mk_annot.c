@@ -508,6 +508,22 @@ static void rebuild_freetext(mk_session *s, fz_context *ctx, pdf_annot *an, cons
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
+/* 1.1: the words of a comment are in the file more than once: as rich text (/RC, which other programs show in place of /Contents), in the window of the comment (older programs wrote the
+ * words and the name there too), and under a line that shows its words as a caption, in its picture. A new text left the old one in all of them. */
+static void forget_in_window(fz_context *ctx, pdf_obj *o, pdf_obj *key)
+{
+    pdf_obj *pop = pdf_dict_get(ctx, o, PDF_NAME(Popup));
+    if (pdf_is_dict(ctx, pop) && pdf_dict_get(ctx, pop, key)) pdf_dict_del(ctx, pop, key);                /* only then: every object that is touched goes into the undo record */
+}
+
+static void forget_old_words(fz_context *ctx, pdf_annot *an, pdf_obj *o)
+{
+    pdf_dict_del(ctx, o, PDF_NAME(RC));
+    forget_in_window(ctx, o, PDF_NAME(Contents));
+    forget_in_window(ctx, o, PDF_NAME(RC));
+    if (pdf_annot_type(ctx, an) == PDF_ANNOT_LINE && pdf_dict_get_bool(ctx, o, PDF_NAME(Cap))) { pdf_annot_request_resynthesis(ctx, an); pdf_update_annot(ctx, an); }
+}
+
 static void op_set(fz_context *ctx, mk_session *s, void *p)
 {
     setarg *a = (setarg *)p;
@@ -525,9 +541,13 @@ static void op_set(fz_context *ctx, mk_session *s, void *p)
         switch (a->what) {
         case 1:                                              /* contents: a text box is laid out again, others keep their appearance */
             pdf_dict_put_text_string(ctx, o, PDF_NAME(Contents), a->value);
+            forget_old_words(ctx, an, o);
             if (ftext) rebuild_freetext(s, ctx, an, NULL, NULL);
             break;
-        case 2: pdf_dict_put_text_string(ctx, o, PDF_NAME(T), a->value); break;
+        case 2:
+            pdf_dict_put_text_string(ctx, o, PDF_NAME(T), a->value);
+            forget_in_window(ctx, o, PDF_NAME(T));
+            break;
         case 3:
             if (ftext) rebuild_freetext(s, ctx, an, a->rgb, NULL);
             else { pdf_set_annot_color(ctx, an, 3, a->rgb); pdf_update_annot(ctx, an); }

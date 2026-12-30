@@ -140,6 +140,96 @@ static void t_note_set_delete(mk_test *t)
 
 /* 1.0.1: changing an annotation must leave it to the page that owns it. Up to 1.0.0 every change gave away a reference that was not the caller's, so the annotation was freed twice
  * when the page was closed: a crash, or silent damage, depending on what the memory held. The page is kept open here and the references are counted, so the fault shows every time. */
+/* 1.1: a comment written by another program, with the same words as rich text and in its window: a new text and a new name leave none of the old ones in the saved file, and undo brings them
+ * all back. A line with its words as a caption has them in its picture. */
+static void t_set_leaves_nothing(mk_test *t)
+{
+    static const char *const old[] = { "OLDWORDS", "OLDNAME", "OLDRICH", "OLDWINDOW" };
+    fz_context *ctx;
+    mk_session *s = open_doc(t);
+    char path[700];
+    unsigned char *b = NULL;
+    size_t n = 0, i, k;
+    mk_oserr e;
+    mk_save_opts o;
+    int id = 0, line = 0;
+    pdf_obj *page, *an, *a, *pop, *ln, *l;
+    if (!s) return;
+    ctx = s->ctx;
+    pdf_begin_operation(ctx, s->pdf, "test.setup");
+    page = pdf_lookup_page_obj(ctx, s->pdf, 0);
+    an = pdf_dict_put_array(ctx, page, PDF_NAME(Annots), 4);
+    a = pdf_add_new_dict(ctx, s->pdf, 10);
+    pop = pdf_add_new_dict(ctx, s->pdf, 8);
+    ln = pdf_add_new_dict(ctx, s->pdf, 8);
+    pdf_array_push(ctx, an, a); pdf_array_push(ctx, an, pop); pdf_array_push(ctx, an, ln);
+    pdf_dict_put(ctx, a, PDF_NAME(Type), PDF_NAME(Annot));
+    pdf_dict_put(ctx, a, PDF_NAME(Subtype), PDF_NAME(Text));
+    pdf_dict_put_rect(ctx, a, PDF_NAME(Rect), fz_make_rect(200, 100, 220, 120));
+    pdf_dict_put_text_string(ctx, a, PDF_NAME(Contents), "OLDWORDS");
+    pdf_dict_put_text_string(ctx, a, PDF_NAME(T), "OLDNAME");
+    pdf_dict_put_text_string(ctx, a, PDF_NAME(RC), "<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>OLDRICH</p></body>");
+    pdf_dict_put(ctx, a, PDF_NAME(Popup), pop);
+    pdf_dict_put(ctx, pop, PDF_NAME(Type), PDF_NAME(Annot));
+    pdf_dict_put(ctx, pop, PDF_NAME(Subtype), PDF_NAME(Popup));
+    pdf_dict_put_rect(ctx, pop, PDF_NAME(Rect), fz_make_rect(220, 20, 290, 100));
+    pdf_dict_put(ctx, pop, PDF_NAME(Parent), a);
+    pdf_dict_put_text_string(ctx, pop, PDF_NAME(Contents), "OLDWINDOW");
+    pdf_dict_put_text_string(ctx, pop, PDF_NAME(T), "OLDNAME");
+    pdf_dict_put(ctx, ln, PDF_NAME(Type), PDF_NAME(Annot));
+    pdf_dict_put(ctx, ln, PDF_NAME(Subtype), PDF_NAME(Line));
+    pdf_dict_put_rect(ctx, ln, PDF_NAME(Rect), fz_make_rect(20, 40, 180, 80));
+    l = pdf_dict_put_array(ctx, ln, PDF_NAME(L), 4);
+    for (i = 0; i < 4; i++) pdf_array_push_int(ctx, l, i == 0 ? 30 : i == 2 ? 170 : 60);
+    pdf_dict_put_bool(ctx, ln, PDF_NAME(Cap), 1);
+    pdf_dict_put_text_string(ctx, ln, PDF_NAME(Contents), "OLDWORDS");
+    id = pdf_to_num(ctx, a);
+    line = pdf_to_num(ctx, ln);
+    pdf_drop_obj(ctx, a); pdf_drop_obj(ctx, pop); pdf_drop_obj(ctx, ln);
+    pdf_end_operation(ctx, s->pdf);
+    s->generation++;
+
+    MK_CHECK_INT(t, mk_annot_set(s, 0, line, "color", "1,0,0"), MK_OK);                       /* its picture, with the caption */
+    MK_CHECK_INT(t, mk_annot_set(s, 0, id, "contents", "new words"), MK_OK);
+    MK_CHECK_INT(t, mk_annot_set(s, 0, id, "author", "\xea\xb0\x95\xeb\x82\x98\xeb\x9e\x98"), MK_OK);
+    MK_CHECK_INT(t, mk_annot_set(s, 0, line, "contents", "new words"), MK_OK);
+    for (i = 0; i < 4; i++) MK_CHECK_INT(t, mk_undo(s), MK_OK);
+    a = pdf_array_get(ctx, pdf_dict_get(ctx, pdf_lookup_page_obj(ctx, s->pdf, 0), PDF_NAME(Annots)), 0);
+    MK_CHECK_STR(t, pdf_dict_get_text_string(ctx, a, PDF_NAME(Contents)), "OLDWORDS");
+    MK_CHECK_STR(t, pdf_dict_get_text_string(ctx, a, PDF_NAME(T)), "OLDNAME");
+    MK_CHECK(t, strstr(pdf_dict_get_text_string(ctx, a, PDF_NAME(RC)), "OLDRICH") != NULL);
+    MK_CHECK_STR(t, pdf_dict_get_text_string(ctx, pdf_dict_get(ctx, a, PDF_NAME(Popup)), PDF_NAME(Contents)), "OLDWINDOW");
+    for (i = 0; i < 4; i++) MK_CHECK_INT(t, mk_redo(s), MK_OK);
+    scratch(path, sizeof path, "rc.pdf");
+    mk_save_opts_init(&o);
+    o.allow_overwrite = 1;
+    MK_CHECK_INT(t, mk_save(s, path, &o, NULL, NULL), MK_OK);
+    if (mk_os_read_all(path, 1 << 20, &b, &n, &e) == 0) {
+        mk_session *r = NULL;
+        MK_CHECK_INT(t, mk_open_memory(b, n, NULL, NULL, &r), MK_OK);
+        if (r) {                                                                               /* the objects as they are in the file: strings may be packed in object streams */
+            int num, len = pdf_xref_len(r->ctx, r->pdf);
+            for (num = 1; num < len; num++) {
+                pdf_obj *ob = pdf_load_object(r->ctx, r->pdf, num);
+                size_t tl = 0;
+                char *txt = pdf_sprint_obj(r->ctx, NULL, 0, &tl, ob, 1, 0);
+                for (k = 0; k < sizeof old / sizeof *old; k++) if (strstr(txt, old[k])) MK_CHECK_STR(t, old[k], "gone");
+                fz_free(r->ctx, txt);
+                if (pdf_obj_num_is_stream(r->ctx, r->pdf, num)) {
+                    fz_buffer *sb = pdf_load_stream_number(r->ctx, r->pdf, num);
+                    MK_CHECK(t, !strstr(fz_string_from_buffer(r->ctx, sb), "OLDWORDS"));
+                    fz_drop_buffer(r->ctx, sb);
+                }
+                pdf_drop_obj(r->ctx, ob);
+            }
+            mk_close(r);
+        }
+        free(b);
+    } else MK_CHECK(t, 0);
+    mk_os_delete(path);
+    mk_close(s);
+}
+
 static void t_note_set_owner(mk_test *t)
 {
     static const char *const kv[4][2] = { { "contents", "changed" }, { "author", "someone" }, { "color", "#ff0000" }, { "opacity", "0.5" } };
@@ -441,6 +531,7 @@ const mk_test_case mk_tests_annot[] = {
     { "annot.markup.undo_names", t_markup_undo },
     { "annot.note.set_delete", t_note_set_delete },
     { "annot.note.set_owner", t_note_set_owner },
+    { "annot.note.old_words", t_set_leaves_nothing },
     { "annot.freetext.font_embedded", t_freetext_font },
     { "annot.freetext.not_embeddable", t_not_embeddable },
     { "annot.subset.guard", t_subset_guard },
