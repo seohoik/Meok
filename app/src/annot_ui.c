@@ -417,6 +417,14 @@ static void error_notice(const AResult *r)
     err_show(r->code, r->msg, r->path, ERR_STATUS);               /* WP-1.20: the one place (errors.c) */
 }
 
+/* 1.1: did this change what the pages say, or only the comments that lie on them? An annotation leaves the text, the selection and the places of what was found as they are; a dialog's job
+ * (stamps, flattening) and the undo or redo of anything else do not. */
+static int content_moved(const AResult *r)
+{
+    if (r->op == AJ_SYNC) return 1;
+    return r->ok && (r->op == AJ_UNDO || r->op == AJ_REDO) && strncmp(r->done_title, "annot.", 6) && strcmp(r->done_title, "properties.set");
+}
+
 void annot_on_result(void *p)
 {
     AResult *r = (AResult *)p;
@@ -484,6 +492,7 @@ void annot_on_result(void *p)
         else if (r->op == AJ_SET) frame_notice(ui_w(US_AN_CHANGED));
         else if (r->op != AJ_LIST && r->op != AJ_SYNC) notice(US_AN_ADDED, annot_type_label(r->op == AJ_MARKUP ? ua.lm_kind : r->sel_kind));
     }
+    if (content_moved(r)) sel_pages_changed(r->first, r->first < 0 ? -1 : r->last);
     if (r->op == AJ_SAVE && ed.h && ed.end_later) annot_editor_end(1);
     if (r->first <= r->last || (r->first == -1 && r->last == -1)) { canvas_pages_changed(r->first, r->last); sidebar_pages_edited(r->first, r->last); te_pages_edited(); }
     frame_title_refresh();

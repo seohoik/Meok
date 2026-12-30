@@ -733,6 +733,7 @@ static void on_result(TRes *r)
         if (!r->changed) { notice(tx(TS_SAME)); break; }
         te.edits++;
         notice_done(r);
+        sel_pages_changed(r->page, r->page);                                     /* 1.1 */
         canvas_pages_changed(r->page, r->page);
         sidebar_pages_edited(r->page, r->page);
         annot_sync(0, -1, 1);                                                    /* the list again: the dirty flag, the undo state and the title come from there (1.1: it counts as a change until then) */

@@ -351,6 +351,7 @@ int         sel_has(void);
 int         sel_mouse(UINT msg, WPARAM wp, LPARAM lp);   /* canvas mouse messages: 1 when consumed */
 void        sel_on_text(dt_text *t);
 void        sel_doc_changed(void);                       /* a document was opened or closed: forget the text pages */
+void        sel_pages_changed(int first, int last);      /* 1.1: the content of these pages (0-based, -1 = all) was edited: forget their text, and a selection on them */
 void        sel_copy(void);
 void        sel_all(void);
 void        sel_find_all(void);                          /* the selected text goes into the find box */

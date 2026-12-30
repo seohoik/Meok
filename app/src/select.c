@@ -129,6 +129,16 @@ void sel_doc_changed(void)
     sl.n_click = 0;
 }
 
+/* 1.1: the content of these pages (0-based, -1 = all) was changed: what was read from them is out of date. Their text is asked for again when it is needed, and a selection on one of them goes:
+ * the letters under it are others now, and Ctrl+C, a highlight or a redaction mark went by the text and the places of before. An answer that is still on its way was made before the change or
+ * after it, and comes in that order, so nothing else has to be remembered. */
+void sel_pages_changed(int first, int last)
+{
+    int i;
+    for (i = sl.ntp - 1; i >= 0; i--) if (first < 0 || (sl.tp[i].page >= first && sl.tp[i].page <= last)) { mk_text_free(sl.tp[i].t); sl.tp[i] = sl.tp[--sl.ntp]; }
+    if (sl.page >= 0 && (first < 0 || (sl.page >= first && sl.page <= last))) { sel_clear(); sl.n_click = 0; }
+}
+
 static void recompute(void)
 {
     mk_textpage *t;
