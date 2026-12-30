@@ -132,7 +132,10 @@ void mk_gone_begin(fz_context *ctx, mk_gone *g, pdf_document *pdf, pdf_obj **pag
         for (i = 0; i < npages; i++) if (!g->stays[i]) { if (mk_numset_has(ctx, &kept, page[i])) g->stays[i] = 1; else g->ngone++; }
         if (g->ngone > 0) {
             for (i = 0; i < npages; i++) if (g->stays[i]) page_parts(ctx, page[i], &kept, NULL);
-            for (i = 0; i < npages; i++) if (!g->stays[i]) { mk_numset_add(ctx, &g->gone, page[i]); page_parts(ctx, page[i], &g->gone, &kept); }
+            for (i = 0; i < npages; i++) if (!g->stays[i]) {
+                if (!mk_numset_has(ctx, &kept, page[i])) mk_numset_add(ctx, &g->gone, page[i]);                 /* in a damaged file one object can be a page and the content of another one */
+                page_parts(ctx, page[i], &g->gone, &kept);
+            }
             if (struct_gone) structure_goes(ctx, g, pdf_dict_get(ctx, pdf_dict_get(ctx, pdf_trailer(ctx, pdf), PDF_NAME(Root)), PDF_NAME(StructTreeRoot)));
         }
     }

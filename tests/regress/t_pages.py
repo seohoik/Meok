@@ -389,6 +389,22 @@ def main():
                 bad.append("%s: %d bookmarks, not %d" % (args[0], got, left))
         return "bookmarks", bad
 
+    def shared_content():
+        """Content that a page which stays has in common with the removed one stays, also in a damaged file where the removed page is that content itself."""
+        bad = []
+        for name in ("shared", "double"):
+            d = Pdf()
+            d.page(text("SECRETPAGE"))
+            d.page(text("second page"))
+            d.put("both", "/Type /Page /Parent @tree /MediaBox [0 0 400 300] /Resources << >>", text("common line", 200))
+            d.o["p1"] = (d.o["p1"][0].replace("@c1", "[@both @c1]"), None)
+            d.o["p2"] = (d.o["p2"][0].replace("@c2", "[@both @c2]"), None)
+            d.kids = ["@p1", "@p2"] if name == "shared" else ["@both", "@p2"]
+            d.save(work / (name + ".pdf"))
+            run(bad, "pages", name + ".pdf", "--delete", "1", "-o", name + ".out.pdf")
+            look(bad, name + ".out.pdf", there=["common line", "second page"])
+        return "shared_content", bad
+
     def field_circle():
         """Damaged files. The kids of a field lead back to it, twice in every round: the program answers, and the field stays. A form of 20,000 levels is refused with a message."""
         bad, d = [], three("/Annots [@w]")
@@ -470,7 +486,7 @@ def main():
         return "speed", bad
 
     jobs = {"layers": layers, "flatten": flatten, "comments": comments, "part_of_file": part_of_file, "new_words": new_words, "format_words": format_words, "edit_tight": edit_tight, "bookmarks": bookmarks,
-            "field_circle": field_circle, "split": split}
+            "shared_content": shared_content, "field_circle": field_circle, "split": split}
     for w in ways():
         jobs[w[0]] = lambda w=w: removed(*w)
     failed = 0
