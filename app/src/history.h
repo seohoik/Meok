@@ -101,6 +101,8 @@ void        inst_note_suppressed(void);
 int         inst_acquire(const wchar_t *path, int forward_page);           /* 0: this process now owns the file; 1: it is open in another window and that window was told */
 void        inst_release(void);
 void        inst_set_window(HWND frame);                                   /* the property the other processes find */
+void        inst_set_find(const wchar_t *text);                       /* 1.2: what the other window is to look for when the next inst_acquire finds the file open there; NULL: nothing */
+const wchar_t *inst_found_text(void);                                 /* and what this window was asked to look for by the last inst_on_copydata, "" if nothing */
 int         inst_on_copydata(const COPYDATASTRUCT *cd, int *page_out);     /* WM_COPYDATA: 1 when it is for this window's document */
 void        inst_dump(mk_json_out *j);
 int         inst_forwards(void);
@@ -126,7 +128,7 @@ void        home_import_file(const char *file_utf8);
 void        home_on_exist(void);
 int         home_button_point(int which, int *x, int *y);                  /* 0 open, 1 import, 2 clear: self-test */
 enum { SPAWN_PRIVATE = 1, SPAWN_RECOVER = 2 };
-int         home_spawn(const char *path, int page, int how);               /* another Meok with this file */
+int         home_spawn(const char *path, int page, int how);               /* another Meok with this file; path NULL: the folder search (1.2) */
 void        home_reopen_unclosed(void);
 
 /* ------------------------------------------------------------------ frame.c additions (WP-1.15) */

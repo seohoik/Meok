@@ -125,6 +125,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: python tests/regress/t_limits.py --exe build/out/release/Meok.exe
 
+      - name: Folder search, index
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_index.py --exe build/out/release/meok-cli.exe
+
+      - name: Folder search, window
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_folder_search.py --exe build/out/release/Meok.exe
+
       - name: Scanned documents
         if: ${{ !cancelled() }}
         run: |

@@ -405,5 +405,6 @@ Section "Uninstall"
     Delete "$LOCALAPPDATA\Meok\session.tsv"
     Delete "$LOCALAPPDATA\Meok\meok.log"
   ${EndIf}
+  RMDir /r "$LOCALAPPDATA\Meok\index"                         ; 1.2: the index of the folder search holds the text of the user's documents and nothing that cannot be made again: it goes with the program, whatever the boxes say
   RMDir "$LOCALAPPDATA\Meok"
 SectionEnd

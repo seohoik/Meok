@@ -30,7 +30,7 @@
  *   assert-notice "text"   assert-edit <page|find> "text"
  * WP-1.15 (home screen, history, single-file mutex): keys and `type` go to the home screen's box or list like any others, and
  *   open-private <file>     hist-flush (write the pending view state now, as the 5 s debounce would)
- *   home-click <row> [star]   home-button <open|import|clear>    (the mouse as real messages to the home window; rows count from 0)
+ *   home-click <row> [star]   home-button <open|import|clear|folders>    (the mouse as real messages to the home window; rows count from 0)
  *   locate-pick <path>      (the answer of the dialog "where did this file go"; the self-test shows no dialog)
  *   import-file <path>      (SumatraPDF's settings, read only; the default file is never read in the self-test)
  *   hist-bulk <n> <prefix>  (n touches of invented paths, one write cycle each: the concurrent-writer test)
@@ -56,6 +56,7 @@
 #include "red_ui.h"
 #include "recovery.h"
 #include "bridge_ui.h"
+#include "search_win.h"
 
 #include <shellapi.h>
 #include <shlobj.h>
@@ -462,6 +463,8 @@ static void state_json(mk_json_out *j, const char *name)
     bridge_dump(j);                                                 /* WP-4.1: where SumatraPDF is, the command lines built, the counts */
     mk_json_key(j, "recovery");
     rec_dump(j);                                                    /* WP-2.8: the snapshot schedule, what was written and when, the question */
+    mk_json_key(j, "folder_search");
+    sw_dump(j);                                                     /* 1.2 */
     mk_json_key(j, "render");
     dt_stats_json(j);
     mk_json_key(j, "stalls");
@@ -624,7 +627,7 @@ static void run_command(char *line)
         if (!ok) fail("no home row %s", t[1]); else send_click(home_hwnd(), x, y, 1);
     }
     else if (!strcmp(t[0], "home-button") && n >= 2) {
-        int x, y, which = !strcmp(t[1], "open") ? 0 : !strcmp(t[1], "import") ? 1 : 2;
+        int x, y, which = !strcmp(t[1], "open") ? 0 : !strcmp(t[1], "import") ? 1 : !strcmp(t[1], "folders") ? 3 : 2;
         home_button_point(which, &x, &y);
         send_click(home_hwnd(), x, y, 1);
     }
@@ -822,6 +825,7 @@ static void run_command(char *line)
         if (r == 0) r = red_selftest(t, n, e, sizeof e);                   /* WP-1.16: the review panel, marks, the confirmation, the result dialog */
         if (r == 0) r = rec_selftest(t, n, e, sizeof e);                   /* WP-2.8: the recovery snapshot: rec-wait-written, rec-kill, assert-rec */
         if (r == 0) r = bridge_selftest(t, n, e, sizeof e);                /* WP-4.1: the SumatraPDF bridge, the print hand-off and the About box */
+        if (r == 0) r = sw_selftest(t, n, e, sizeof e);                    /* 1.2: the folder search: fs-* */
         if (r == 0) fail("unknown command or missing argument"); else if (r < 0) fail("%s", e);
     }
 }

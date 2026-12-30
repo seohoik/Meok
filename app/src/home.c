@@ -37,7 +37,7 @@ static struct {
     Row    *rows;
     int     nrows;
     wchar_t filter[200];
-    RECT    r_open, r_import, r_filter, r_list, r_clear;
+    RECT    r_open, r_folders, r_import, r_filter, r_list, r_clear;
     char    sel_path[1040];
     int     sel_kind;
     char    locate_old[1040], last_folder[1040], last_dialog[1040], spawn[MAX_SPAWN][1100];
@@ -207,6 +207,7 @@ static void layout(void)
     if (hm.cw < S(240)) hm.cw = S(240);
     hm.cx = (hm.w - hm.cw) / 2;
     SetRect(&hm.r_open, hm.cx, S(24), hm.cx + S(170), S(24) + S(34));
+    SetRect(&hm.r_folders, hm.r_open.right + S(10), S(24), hm.r_open.right + S(10) + S(150), S(24) + S(34));
     SetRect(&hm.r_import, hm.cx, S(24) + S(34) + S(36), hm.cx + S(260), S(24) + S(34) + S(36) + S(30));
     SetRect(&hm.r_filter, hm.cx, S(24) + S(34) + S(18), hm.cx + hm.cw, S(24) + S(34) + S(18) + S(30));
     top = hm.r_filter.bottom + S(8);
@@ -309,7 +310,10 @@ static void paint(HDC target)
     fill(dc, &all, th(TC_FIELD));
     fill(dc, &hm.r_open, th(TC_PRIMARY));                                 /* the one primary button, in the accent colour (6.1) */
     text(dc, ui_w(US_OPEN_PDF), hm.r_open, th(TC_PRIMARY_TEXT), DT_CENTER, hm.bold);
-    t = hm.r_open; t.left = t.right + S(16); t.right = hm.cx + hm.cw;
+    fill(dc, &hm.r_folders, th(TC_BAR));                                  /* 1.2 */
+    frame_rect(dc, &hm.r_folders, th(TC_LINE));
+    text(dc, ui_w(CMD_FOLDER_SEARCH), hm.r_folders, th(TC_TEXT), DT_CENTER, NULL);
+    t = hm.r_folders; t.left = t.right + S(16); t.right = hm.cx + hm.cw;
     text(dc, ui_w(US_DROP), t, th(TC_TEXT2), DT_LEFT, NULL);
     if (hm.empty) {
         if (hm.nrows == 0 && hist_loaded()) {
@@ -440,7 +444,7 @@ void home_locate_done(const wchar_t *np)
 
 int home_spawn(const char *path, int page, int how)               /* another Meok with this file; 1: it was started (in the self-test: written down) */
 {
-    wchar_t exe[520], cmd[2200], *wp = app_utf8_to_w(path);
+    wchar_t exe[520], cmd[2200], *wp = path ? app_utf8_to_w(path) : NULL;
     wchar_t flags[600] = L"";
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -452,7 +456,8 @@ int home_spawn(const char *path, int page, int how)               /* another Meo
     if (hist_test_profile()) { wchar_t *pd = app_utf8_to_w(hist_profile()); _snwprintf(flags + wcslen(flags), 300, L" --test-profile-dir \"%ls\"", pd); free(pd); }
     if (how & SPAWN_PRIVATE) wcscat(flags, L" --private");
     if (how & SPAWN_RECOVER) wcscat(flags, L" --recover");
-    _snwprintf(cmd, 2200, L"\"%ls\"%ls --page %d \"%ls\"", exe, flags, page, wp);
+    if (wp) _snwprintf(cmd, 2200, L"\"%ls\"%ls --page %d \"%ls\"", exe, flags, page, wp); else _snwprintf(cmd, 2200, L"\"%ls\"%ls --folder-search", exe, flags);
+    cmd[2199] = 0;
     WideCharToMultiByte(CP_UTF8, 0, cmd, -1, shown, (int)sizeof shown, NULL, NULL);
     if (hm.nspawn < MAX_SPAWN) snprintf(hm.spawn[hm.nspawn++], sizeof hm.spawn[0], "%s", shown);
     if (!st_active()) {                                                          /* the self-test records the command line and starts nothing */
@@ -595,6 +600,7 @@ static void on_click(int x, int y)
     POINT p = {x, y};
     int i;
     if (PtInRect(&hm.r_open, p)) { cmd_run(CMD_OPEN); return; }
+    if (PtInRect(&hm.r_folders, p)) { cmd_run(CMD_FOLDER_SEARCH); return; }
     if (hm.empty) { if (hist_loaded() && PtInRect(&hm.r_import, p)) home_import_default(); return; }
     if (PtInRect(&hm.r_clear, p)) { do_clear(); return; }
     i = row_at(y);
@@ -748,9 +754,9 @@ int home_star_point_of(int row, int *x, int *y)
     return 1;
 }
 
-int home_button_point(int which, int *x, int *y)                                 /* 0 open, 1 import, 2 clear */
+int home_button_point(int which, int *x, int *y)                                 /* 0 open, 1 import, 2 clear, 3 folders */
 {
-    const RECT *r = which == 0 ? &hm.r_open : which == 1 ? &hm.r_import : &hm.r_clear;
+    const RECT *r = which == 0 ? &hm.r_open : which == 1 ? &hm.r_import : which == 3 ? &hm.r_folders : &hm.r_clear;
     *x = (r->left + r->right) / 2;
     *y = (r->top + r->bottom) / 2;
     return 1;

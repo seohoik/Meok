@@ -23,6 +23,7 @@ enum {
     CMD_COPY,
     CMD_SELECT_ALL,
     CMD_FIND,
+    CMD_FOLDER_SEARCH,            /* 1.2 */
     CMD_EDIT_TEXT,
     CMD_FIT_PAGE,
     CMD_ACTUAL,
@@ -212,6 +213,7 @@ enum {
     US_PAGE_SLOW,                 /* 1.0.3: the page that is on the screen has been in the making for some seconds */
     US_AN_TEXT_UNREAD,            /* 1.0.3: a row of the annotation list: the text under the mark could not be read */
     US_FIND_UNREAD,               /* 1.0.3: %d pages could not be read */
+    US_FIND_ELSEWHERE,            /* 1.2: opened from a hit of the folder search, and the find bar has none */
     US_END_REASON,                /* 1.0.1: why Windows is asked to wait with the shutdown */
     /* WP-2.7: what the status bar says about the document */
     US_DOC_SIGNED,

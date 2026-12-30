@@ -998,6 +998,7 @@ static struct {
     unsigned long long key;
     HWND               frame;
     char               last_path[1040];
+    wchar_t            find_out[256], find_in[256];
 } I;
 
 static const wchar_t *k_prop = L"MeokDocKey";
@@ -1052,7 +1053,7 @@ int inst_acquire(const wchar_t *path, int page)
         FindCtx c = {key, NULL};
         EnumWindows(find_proc, (LPARAM)&c);
         if (c.found) {
-            struct { unsigned magic; int page; wchar_t path[1040]; } *buf = calloc(1, sizeof *buf);
+            struct { unsigned magic; int page; wchar_t path[1040], find[256]; } *buf = calloc(1, sizeof *buf);            /* find: since 1.2; a window of an older version looks at the first three only */
             COPYDATASTRUCT cd;
             DWORD_PTR res = 0;
             DWORD owner = 0;
@@ -1060,6 +1061,7 @@ int inst_acquire(const wchar_t *path, int page)
             if (!buf) return 0;
             buf->magic = COPY_MAGIC; buf->page = page;
             GetFullPathNameW(path, 1040, buf->path, NULL);
+            _snwprintf(buf->find, 256, L"%ls", I.find_out); buf->find[255] = 0;
             cd.dwData = COPY_MAGIC; cd.cbData = (DWORD)sizeof *buf; cd.lpData = buf;
             GetWindowThreadProcessId(c.found, &owner);
             AllowSetForegroundWindow(owner);                             /* so the owner may bring itself forward */
@@ -1090,8 +1092,13 @@ int inst_on_copydata(const COPYDATASTRUCT *cd, int *page)
     I.forwards++;
     I.last_page = p->page;
     hist_path_utf8(p->path, I.last_path, sizeof I.last_path);
+    I.find_in[0] = 0;
+    if (cd->cbData >= sizeof *p + sizeof I.find_in) { memcpy(I.find_in, p + 1, sizeof I.find_in); I.find_in[255] = 0; }      /* the text to look for lies behind the path */
     return 1;
 }
+
+void inst_set_find(const wchar_t *text) { _snwprintf(I.find_out, 256, L"%ls", text ? text : L""); I.find_out[255] = 0; }
+const wchar_t *inst_found_text(void) { return I.find_in; }
 
 void inst_note_suppressed(void) { I.suppressed++; }
 

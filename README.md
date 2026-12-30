@@ -8,6 +8,7 @@ Meok is a single native program (C11 and Win32, no runtime to install). It works
 
 - **Edit and annotate:** change the original text of a page; highlight, underline, strike out, text boxes, notes, rectangles and image stamps.
 - **Find and redact personal data:** names, Korean resident registration numbers (주민등록번호) and phone numbers, in text and in scanned pages. A built-in reader turns the scans of a whole document into searchable text, on your own computer. Every match is listed for review before anything is removed. The redacted copy is then checked, and it is not saved if the check fails.
+- **Find in folders:** words, numbers and phrases in every PDF of the folders or drives you choose, in a fraction of a second. The index stays on your computer, encrypted. Scanned pages can be read for it too.
 - **Remember files:** recent documents, pinned files, and the page where you stopped.
 - **Organise pages:** add, delete, move and insert pages from other PDFs or pictures.
 - **Stamp:** watermarks, headers and footers, page numbers and Bates numbers.

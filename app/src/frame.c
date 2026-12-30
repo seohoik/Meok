@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "app.h"
+#include "search_win.h"
 #include "annot_ui.h"
 #include "red_ui.h"
 #include "textedit_ui.h"
@@ -74,6 +75,7 @@ static struct {
     int      zmode;
     float    zpct;
     int      page0;
+    wchar_t  find0[256];                    /* 1.2: what the document is searched for once it is open: it was opened from a hit of the folder search */
     int      starting;                      /* WP-3.3: the start-up is not done (the window is made, the file not yet asked for): the layout leaves the home screen alone until it is */
     unsigned early_serial;                  /* WP-3.3: the open that main() asked the doc thread for before the window existed (0: none); frame_open_file_ex adopts it */
     char     early_path[1040];
@@ -1099,6 +1101,7 @@ static void on_opened(dt_opened *o)
                 fr.restore_wait = 1;
             }
             if (explicit && !was_reload && !fr.private_doc && hist_enabled()) { fr.hv_page = -1; fr.hv_dirty = 1; frame_view_flush(); }   /* where this window opened is recorded at once */
+            if (fr.find0[0]) { find_text_from_search(fr.find0); fr.find0[0] = 0; }          /* the search begins on the page that is shown */
         } else if (o->recovered) {                                /* WP-2.8: the recovery could not be opened: say why once, then the file as it is on disk */
             snprintf(fr.rec_fail_code, sizeof fr.rec_fail_code, "%s", o->code);
             snprintf(fr.rec_fail_msg, sizeof fr.rec_fail_msg, "%s", o->msg);
@@ -1434,6 +1437,7 @@ static LRESULT CALLBACK frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         int page = 0;
         if (!inst_on_copydata((const COPYDATASTRUCT *)lp, &page)) return FALSE;
         if (page > 0 && canvas_state() == 2) canvas_goto_page(page);
+        if (inst_found_text()[0]) { if (canvas_state() == 2) find_text_from_search(inst_found_text()); else _snwprintf(fr.find0, 256, L"%ls", inst_found_text()); }
         frame_raise();
         return TRUE;
     }
@@ -1707,7 +1711,7 @@ int mk_app_main_utf8(int argc, char **argv)
 {
     const char *script = NULL, *out = NULL, *base = NULL, *file = NULL, *test_profile = NULL, *theme_opt = NULL;
     char profile[1040] = "";
-    int i, rc, selftest = 0, lang_set = 0, debounce = 5000, rec_ms = 0, rec_crash = 0, rec_skip = 0;
+    int i, rc, selftest = 0, folders = 0, lang_set = 0, debounce = 5000, rec_ms = 0, rec_crash = 0, rec_skip = 0;
     frame_init_state();                                                               /* C105: the shell's statics start zeroed; these set what is not zero */
     canvas_init_state(); org_init_state(); sel_init_state(); find_init_state(); annot_ui_init_state(); pii_panel_init_state(); redact_ui_init_state();
     for (i = 0; i < BM__COUNT; i++) fr.bm[i] = -1;
@@ -1736,6 +1740,7 @@ int mk_app_main_utf8(int argc, char **argv)
         else if (!strcmp(a, "--test-hist-debounce-ms") && i + 1 < argc) debounce = atoi(argv[++i]);
         else if (!strcmp(a, "--test-recovery-ms") && i + 1 < argc) rec_ms = atoi(argv[++i]);              /* WP-2.8: the snapshot interval (default 60 000 ms) */
         else if (!strcmp(a, "--test-recovery-crash") && i + 1 < argc) sscanf(argv[++i], "%d:%d", &rec_crash, &rec_skip);        /* WP-2.8: STAGE[:N] kill the process in the middle of a snapshot write (1 temp file part written, 2 not yet renamed), after N writes went through */
+        else if (!strcmp(a, "--folder-search")) folders = 1;                      /* 1.2: the window of the folder search, not a document window */
         else if (!strcmp(a, "--recover")) fr.recover_next = 1;                    /* 1.0.3: from its recovery file: the person had said so in the window that hands the file over */
         else if (!strcmp(a, "--private")) fr.start_private = 1;                    /* open without history (the command-line form of Ctrl+Shift+O) */
         else if (!strcmp(a, "--from-sumatra")) fr.from_sumatra = 1;               /* started by SumatraPDF's external-viewer entry (design 10.3): `--page N` is where it was */
@@ -1779,6 +1784,14 @@ int mk_app_main_utf8(int argc, char **argv)
     frame_mark("settings_theme");
     inst_init(profile[0] != 0, test_profile ? (unsigned)(fnv_str(profile) & 0xFFFFFFFFu) : 0);
     mk_global_init(profile);                 /* WP-4.8 (R22): "" disables %LOCALAPPDATA%\Meok fallback in profile-less runs */
+    if (folders && !selftest) return sw_main(fr.background);
+    {   /* 1.2: opened from a hit of the folder search: the text to look for comes in the environment, and is not handed on */
+        DWORD n = GetEnvironmentVariableW(SW_ENV, fr.find0, 256);
+        if (n >= 256) fr.find0[0] = 0;
+        if (n) SetEnvironmentVariableW(SW_ENV, NULL);
+        inst_set_find(fr.find0);
+    }
+    sw_after_saves_start();
     rec_init(profile, rec_ms, rec_crash, rec_skip);                        /* WP-2.8: the recovery folder is beside it */
     frame_mark("inst_global_rec");
     if (file && !selftest) {                                  /* the same file is open in another Meok: that window is told and this process leaves (design 4.1) */
@@ -1786,6 +1799,7 @@ int mk_app_main_utf8(int argc, char **argv)
         int fwd = w ? inst_acquire(w, fr.page0) : 0;
         free(w);
         if (fwd) return 0;
+        inst_set_find(NULL);
     }
     frame_mark("instance_check");
     if (!file) fr.recover_next = 0;
@@ -1833,6 +1847,8 @@ int mk_app_main_utf8(int argc, char **argv)
     hist_stop();                                              /* the writer finishes what is queued (at most 1.5 s) */
     settings_async_wait(1500);                                /* WP-1.20: and the settings that were queued */
     if (st_active()) rc = st_exit_code();
-    if (dt_stop(fr.handed ? 0 : 5000)) TerminateProcess(GetCurrentProcess(), (UINT)rc);      /* 1.0.3: the engine is still at work: its memory is not touched, and neither is any teardown */
+    i = dt_stop(fr.handed ? 0 : 5000);
+    sw_after_saves_flush();                                   /* 1.2: the last save is on the disk now */
+    if (i) TerminateProcess(GetCurrentProcess(), (UINT)rc);      /* 1.0.3: the engine is still at work: its memory is not touched, and neither is any teardown */
     return rc;
 }

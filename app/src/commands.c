@@ -26,6 +26,7 @@
 #include "dialogs.h"
 #include "red_ui.h"
 #include "bridge_ui.h"
+#include "search_win.h"
 
 #include <commctrl.h>
 #include <imm.h>
@@ -59,6 +60,7 @@ static cmd_info g_cmd[CMD__COUNT] = {
     C(CMD_COPY, "CmdCopy", "Ctrl+C", NULL, M_EDIT, CF_SEP, en_sel),
     C(CMD_SELECT_ALL, "CmdSelectAll", "Ctrl+A", NULL, M_EDIT, 0, en_doc),
     C(CMD_FIND, "CmdFind", "Ctrl+F", "/", M_EDIT, CF_SEP | CF_TEXTBOX, en_doc),
+    C(CMD_FOLDER_SEARCH, "CmdFolderSearch", "Ctrl+Alt+F", NULL, M_EDIT, CF_TEXTBOX, en_always),      /* 1.2: a program of its own (search_win.c) */
     C(CMD_EDIT_TEXT, "CmdEditText", "E", NULL, M_EDIT, 0, te_en),
     /* 보기 */
     C(CMD_FIT_PAGE, "CmdFitPage", "Ctrl+0", NULL, M_VIEW, 0, en_doc),
@@ -339,6 +341,7 @@ void cmd_run(int id)
     case CMD_COPY: sel_copy(); break;
     case CMD_SELECT_ALL: sel_all(); break;
     case CMD_FIND: find_open(); break;
+    case CMD_FOLDER_SEARCH: sw_start(sel_has() ? sel_text() : NULL); break;
     case CMD_FIT_PAGE: canvas_set_zoom(ZM_FIT_PAGE, 0, 0, 0, 0); break;
     case CMD_ACTUAL: canvas_set_zoom(ZM_FIXED, 100.0f, 0, 0, 0); break;
     case CMD_FIT_WIDTH: canvas_set_zoom(ZM_FIT_WIDTH, 0, 0, 0, 0); break;
@@ -570,9 +573,9 @@ void cmd_dump(mk_json_out *j)
 /* ------------------------------------------------------------------ edit boxes: IME state, Enter and Esc, the cue text */
 
 typedef struct { HWND h; int kind, comp_len, composing; double last_end; } EditCtx;
-static EditCtx g_ed[5];
+static EditCtx g_ed[ED__COUNT];
 
-static EditCtx *ctx_of(HWND h) { int i; for (i = 1; i < 5; i++) if (g_ed[i].h == h) return &g_ed[i]; return NULL; }
+static EditCtx *ctx_of(HWND h) { int i; for (i = 1; i < ED__COUNT; i++) if (g_ed[i].h == h) return &g_ed[i]; return NULL; }
 HWND goto_edit(void) { return g_ed[ED_PAGE].h; }
 int ui_edit_comp_len(HWND h) { EditCtx *c = ctx_of(h); return c ? c->comp_len : 0; }
 double ui_edit_last_ime_end(HWND h) { EditCtx *c = ctx_of(h); return c ? c->last_end : 0.0; }
@@ -581,7 +584,7 @@ void ui_edit_test_compose(HWND h, int n) { EditCtx *c = ctx_of(h); if (c) { c->c
 void ui_set_font(HFONT f)
 {
     int i;
-    for (i = 1; i < 5; i++) if (g_ed[i].h) SendMessageW(g_ed[i].h, WM_SETFONT, (WPARAM)f, TRUE);
+    for (i = 1; i < ED_SEARCH; i++) if (g_ed[i].h) SendMessageW(g_ed[i].h, WM_SETFONT, (WPARAM)f, TRUE);
 }
 
 static void draw_cue(HWND h, HDC dc, const wchar_t *text)
@@ -589,15 +592,15 @@ static void draw_cue(HWND h, HDC dc, const wchar_t *text)
     RECT rc;
     HGDIOBJ old;
     GetClientRect(h, &rc);
-    rc.left += MulDiv(5, frame_dpi(), 96);
-    old = SelectObject(dc, frame_font());
+    rc.left += MulDiv(5, frame_dpi() ? frame_dpi() : (int)GetDpiForWindow(h), 96);
+    old = SelectObject(dc, (HFONT)SendMessageW(h, WM_GETFONT, 0, 0));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(0xA0, 0xA0, 0xA0));
     DrawTextW(dc, text, -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(dc, old);
 }
 
-static const wchar_t *cue_for(int kind) { return kind == ED_FIND ? ui_w(US_FIND) : kind == ED_PALETTE ? ui_w(US_PAL_HINT) : kind == ED_HOME ? ui_w(US_HOME_FILTER) : NULL; }
+static const wchar_t *cue_for(int kind) { return kind == ED_FIND ? ui_w(US_FIND) : kind == ED_PALETTE ? ui_w(US_PAL_HINT) : kind == ED_HOME ? ui_w(US_HOME_FILTER) : kind == ED_SEARCH ? sw_cue() : NULL; }
 
 static void goto_commit(void);
 static void goto_cancel(void);
@@ -623,6 +626,7 @@ static LRESULT CALLBACK edit_sub(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR 
         LRESULT r = DefSubclassProc(h, m, wp, lp);
         c->composing = 0; c->comp_len = 0; c->last_end = app_ms();
         if (c->kind == ED_FIND) find_text_changed();                  /* the last syllable is complete now */
+        else if (c->kind == ED_SEARCH) sw_text_changed();
         return r;
     }
     case WM_CHAR:
@@ -644,21 +648,24 @@ static LRESULT CALLBACK edit_sub(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR 
             if (!c->composing && home_edit_key(vk, mods)) return 0;
             if (cmd_key(vk, mods, 2)) return 0;
             break;
+        } else if (c->kind == ED_SEARCH) {
+            if (!c->composing && sw_edit_key(vk, mods)) return 0;
+            break;
         }
         if (cmd_key(vk, mods, 1)) return 0;
         break;
     }
-    case WM_SYSKEYDOWN: if (cmd_key((unsigned)wp, app_mods(), c->kind == ED_HOME ? 2 : 1)) return 0; break;
+    case WM_SYSKEYDOWN: if (c->kind != ED_SEARCH && cmd_key((unsigned)wp, app_mods(), c->kind == ED_HOME ? 2 : 1)) return 0; break;
     case WM_PAINT: {
         LRESULT r = DefSubclassProc(h, m, wp, lp);
         const wchar_t *cue = cue_for(c->kind);
-        if (cue && GetWindowTextLengthW(h) == 0 && (c->kind == ED_HOME || app_focus_hwnd() != h)) { HDC dc = GetDC(h); if (dc) { draw_cue(h, dc, cue); ReleaseDC(h, dc); } }
+        if (cue && GetWindowTextLengthW(h) == 0 && (c->kind == ED_HOME || c->kind == ED_SEARCH || app_focus_hwnd() != h)) { HDC dc = GetDC(h); if (dc) { draw_cue(h, dc, cue); ReleaseDC(h, dc); } }
         return r;
     }
     case WM_PRINTCLIENT: case WM_PRINT: {
         LRESULT r = DefSubclassProc(h, m, wp, lp);
         const wchar_t *cue = cue_for(c->kind);
-        if (cue && GetWindowTextLengthW(h) == 0 && (c->kind == ED_HOME || app_focus_hwnd() != h)) draw_cue(h, (HDC)wp, cue);
+        if (cue && GetWindowTextLengthW(h) == 0 && (c->kind == ED_HOME || c->kind == ED_SEARCH || app_focus_hwnd() != h)) draw_cue(h, (HDC)wp, cue);
         return r;
     }
     case WM_NCDESTROY: RemoveWindowSubclass(h, edit_sub, id); break;

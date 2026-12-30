@@ -25,7 +25,7 @@ static struct {
     HWND     edit;
     wchar_t  text[256];             /* what the running or last search was started for */
     char     needle[1100];
-    unsigned id;
+    unsigned id, from_search;
     int      active, scanning, done, scanned, pages, capped, font_fail, jump_pending, anchor;
     FHit    *h;
     int      nh, cap;
@@ -152,6 +152,8 @@ void find_text(const wchar_t *text)
     find_text_changed();
 }
 
+void find_text_from_search(const wchar_t *text) { find_text(text); fb.from_search = fb.active ? fb.id : 0; }
+
 void find_open(void)
 {
     if (!fb.edit) return;
@@ -246,6 +248,7 @@ void find_on_result(dt_find *f)
         _snwprintf(t, 200, ui_w(US_FIND_UNREAD), f->unread);
         frame_notice(t);
     }
+    if (f->done && fb.nh == 0 && fb.from_search && fb.from_search == fb.id) frame_notice(ui_w(US_FIND_ELSEWHERE));      /* the index knows it from a scan, a comment, a bookmark or the title */
     if (f->done) {
         fb.scanning = 0; fb.done = 1; fb.capped = f->capped; fb.ms_doc = f->ms; fb.ms_ui = app_ms() - fb.t_start;
         if (fb.nrun < MAX_RUNS) {

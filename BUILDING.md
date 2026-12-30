@@ -1,4 +1,4 @@
-# Building Meok 1.1.0 from this source
+# Building Meok 1.2.0 from this source
 
 This repository is the Corresponding Source of `Meok.exe` and `meok-cli.exe` (GNU AGPL 3 or later; the texts are in the `LICENSES` folder of the release). It holds Meok's own
 source, the build scripts, and the patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
@@ -70,6 +70,8 @@ GitHub runs all of them on Windows for every push (`.github/workflows/test.yml`)
 | `tests/regress/t_privacy.py --exe build/out/release/Meok.exe` | What stays behind: a file that was opened without history leaves nothing in the profile folder, copies from before a redaction are named and deleted only on request, and a cleared author is gone from the whole file |
 | `tests/regress/t_hostile.py --exe build/out/release/Meok.exe` | Damaged and hostile files: a page, a list of bookmarks or a form that would take hours does not hold up the window, leaving a slow page and OK while a preview is drawn do not wait, unsaved work is not lost, and the command line answers |
 | `tests/regress/t_limits.py --exe build/out/release/Meok.exe` | Long lists, a page of 3 m by 3 m, thumbnails far from the current page and many files at once are done whole or refused, never cut short without a word. Pages of different sizes, thousands of comments, the bitmaps of a large zoom, long labels, a hidden toolbar and a change of the screen scaling |
+| `tests/regress/t_index.py --exe build/out/release/meok-cli.exe` | The index of the folder search: it finds what Ctrl+F finds, knows a resident number without holding it, follows files that change, move or go, names every file that it could not read, and survives a program that is killed while it writes |
+| `tests/regress/t_folder_search.py --exe build/out/release/Meok.exe` | The window "Find in folders": words, folders, scans and keys, files that change while it is open, a hit that is opened, a damaged index, and a saved document that is read again |
 | `tests/regress/t_scans.py --exe build/out/release/Meok.exe` | Scanned pages (made-up ones, in `tests/regress/data`) are read, what is found in them is redacted, and the result is read once more; the window reads the whole document at one press, is stopped, and is used meanwhile. With `--only windows_reader`: what Windows' own Korean recognition reads, where it is installed (`.github/workflows/windows-ocr.yml` installs it) |
 
 On Linux, add `--runner wine`. The tests of fonts need the Windows fonts, Gulim and Batang included (on a Windows that is not Korean: the optional feature "Korean Supplemental Fonts").

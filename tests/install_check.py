@@ -124,14 +124,18 @@ def main():
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(b"install check: " + n.encode())
         want[n] = p.read_bytes()
+    index = data / "index" / "text"                                                  # the folder search (1.2): kept by an update, gone with the program
+    index.parent.mkdir()
+    index.write_bytes(b"install check")
 
     def kept():
         return [n for n in USER_FILES if not (data / n).is_file() or (data / n).read_bytes() != want[n]]
 
     install("install over itself")
-    check("  the user's files are unchanged", not kept(), kept())
+    check("  the user's files are unchanged", not kept() and index.is_file(), kept())
     uninstall("uninstall")
     check("  the user's files are unchanged", not kept(), kept())
+    check("  the index of the folder search is gone", not index.parent.exists())
     install("install again")
     uninstall("uninstall with the user's files", "/DELBACKUPS", "/DELSETTINGS")
     left = [str(p.relative_to(data)) for p in data.rglob("*")] if data.exists() else []

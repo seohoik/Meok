@@ -338,7 +338,7 @@ void        goto_sync(void);                             /* the current page cha
 void        goto_blur(void);                             /* the page box lost the keyboard: show the real page again */
 HWND        goto_edit(void);
 void        notyet(int id);
-enum { ED_FIND = 1, ED_PAGE, ED_PALETTE, ED_HOME };      /* ED_HOME: the home screen's filter box (WP-1.15) */
+enum { ED_FIND = 1, ED_PAGE, ED_PALETTE, ED_HOME, ED_SEARCH, ED__COUNT };      /* ED_HOME: the home screen's filter box (WP-1.15); ED_SEARCH: the box of the folder search (1.2, search_win.c), which runs without a frame and without the command table */
 HWND        ui_edit_create(HWND parent, int kind, int dpi);   /* an edit box with the IME kept on and the keys of its kind (commands.c) */
 int         ui_edit_comp_len(HWND edit);                  /* characters of the syllable still being composed (Korean IME), 0 when none */
 void        ui_edit_test_compose(HWND edit, int comp_len);   /* self-test: pretend the last comp_len characters are an uncommitted syllable */
@@ -370,6 +370,7 @@ void        find_step(int dir);                          /* F3 (1) and Shift+F3 
 void        find_enter(int shift);                       /* Enter in the box: a changed text searches, the same text goes on */
 void        find_text_changed(void);                     /* EN_CHANGE of the box */
 void        find_text(const wchar_t *text);              /* put this in the box and search */
+void        find_text_from_search(const wchar_t *text);  /* 1.2: the same for a document that was opened from a hit of the folder search: when nothing is found, it says why */
 void        find_close(void);                            /* Esc: the highlights go, the keyboard returns to the page */
 void        find_on_result(dt_find *f);
 void        find_doc_changed(void);

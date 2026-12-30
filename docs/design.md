@@ -66,6 +66,18 @@ A page is removed by taking it out of the page tree; the save then leaves out ev
 the file. `core/src/mk_pages_gone.c` repairs the places that the format defines, takes the entries out of shared lists that only removed pages used, and at last walks over everything that can still be reached and cuts what leads
 to a removed page, wherever it is. If that walk cannot be finished, the change is refused. An extract and a split go the same way.
 
+## The folder search
+
+"Find in folders" (`app/src/search_win.c`, `core/src/mk_index*.c`) looks for words in every PDF file below the folders that were chosen.
+
+- **Why an index of our own.** A full-text database keeps its word lists as plain text, so everything in every document would lie readable in one file. Meok's index is encrypted with a key that Windows keeps for the user account (DPAPI), and is opened piece by piece. It holds the text as Ctrl+F sees it, compressed, and for each file a small signature that says which files cannot hold a word; only the others are looked into. 3,000 documents are searched in 0.03 to 0.2 seconds.
+- **What it does not hold.** The last six digits of a resident registration number are never stored. In their place stands a fingerprint made with the key, so a whole number that is typed is still found. Nothing beyond the seventh digit can be looked for in part.
+- **Reading.** PDF files are read in processes of their own (`index worker`), several at a time, with limits on time and memory, so a file that breaks the engine costs one worker and is listed as not read. A file is read again when its size or time has changed. A file that moved is recognised and not read again.
+- **What could not be searched is part of the answer.** Scans without text, files with a password, files that are only in the cloud, damaged files and pages, and folders that could not be opened are counted beside the results and listed with the reason. Files in the cloud are not downloaded.
+- **Several programs.** One program writes at a time (`index\lock`); any number may look meanwhile. The catalogue is only ever added to, so a program that is killed loses the file it was writing and nothing else.
+- **No service.** While the window is open Windows reports changes in the folders, and an update follows after some quiet. Nothing runs when it is closed, with one exception: after Meok itself has saved a PDF, a second Meok without a window reads that one file again (`mk_set_saved_hook`), so that what was just redacted cannot be found any more.
+- **What a person looks for stays off the command line**, because Windows can log command lines. The words travel to the document window in its environment, or in the message to a window that is open already.
+
 ## Nothing is cut short without a word
 
 A limit is allowed. Reaching it is an error or a notice, and never a shorter result that looks complete. When memory runs out for one mark of a redaction, the whole redaction stops before it changes anything.
