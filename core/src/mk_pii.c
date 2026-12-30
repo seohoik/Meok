@@ -562,12 +562,20 @@ int mk_pii_allow_key(const char *entry, char *key, size_t cap)
 
 /* ====================================================================== the page layer */
 
-/* the left x of the glyph behind stream entry i (the name layer lines a cell up with the label above it) */
+/* the left x of the glyph behind stream entry i (the name layer lines a cell up with the label above it). 1.1: a glyph whose baseline is not level (a table that is set sideways on an upright page) has its
+ * place along that baseline instead, moved past everything that an upright glyph can have, so that it is never negative and the two are never taken for one column. */
 static float page_xpos(const void *user, int i)
 {
     const mk_textpage *t = (const mk_textpage *)user;
     int s = i >= 0 && i < t->n_norm ? t->norm_src[i] : -1;
-    return s >= 0 && s < t->n ? t->ch[s].origin_x : -1.0f;
+    const mk_char *c;
+    float ux, uy, len;
+    if (s < 0 || s >= t->n) return -1.0f;
+    c = &t->ch[s];
+    ux = c->quad.urx - c->quad.ulx; uy = c->quad.ury - c->quad.uly;
+    if (ux >= 0 && fabsf(uy) <= 0.2f * ux) return c->origin_x;
+    len = sqrtf(ux * ux + uy * uy);
+    return len > 0 ? 2.0f * (t->width + t->height) + (c->origin_x * ux + c->origin_y * uy) / len : c->origin_x;
 }
 
 /* a word space that the page implies by position (WP-2.3b, C38): read by the name matcher only */
@@ -1051,6 +1059,10 @@ static void make_inside(mk_pii_item *it, int from_uid)
 /* Any unchecked Low-confidence name hit (whether layer (b) weak context or layer (c) sweep) is upgraded when confirmed elsewhere (WP-4.7, R11). */
 static int upgradable(const mk_pii_item *it) { return it->h.type == MK_PII_NAME && !it->h.checked && it->h.conf == MK_CONF_LOW; }
 
+/* 1.1: is the item a name that may stand for the match with these tags? The letters of one name inside other words do not stand for another name that begins there ("정하나 은행" where 정하나 and 하나은 are confirmed: the
+ * hit "하나 은" was ticked, and 정 stayed). */
+static int same_place(const mk_pii_item *it, unsigned tags) { return it->h.type == MK_PII_NAME && ((tags & MK_TAG_INSIDE_WORD) || !(it->x.tags & MK_TAG_INSIDE_WORD)); }
+
 /* base: where the hits that this pass adds for the page begin (a page has two texts when it was recognised: 1.0.1). */
 static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list *L, const proms *pr, int pf, int pt, int base)
 {
@@ -1059,10 +1071,6 @@ static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list
         const mk_textpage *p = pass == 0 ? t : t->alt;
         mk_pii_stream st;
         mk_pii_ml ml;
-/* 1.1: is the item a name that may stand for the match with these tags? The letters of one name inside other words do not stand for another name that begins there ("정하나 은행" where 정하나 and 하나은 are confirmed: the
- * hit "하나 은" was ticked, and 정 stayed). */
-static int same_place(const mk_pii_item *it, unsigned tags) { return it->h.type == MK_PII_NAME && ((tags & MK_TAG_INSIDE_WORD) || !(it->x.tags & MK_TAG_INSIDE_WORD)); }
-
         if (!p) continue;
         memset(&ml, 0, sizeof ml);
         st.cp = p->norm; st.lc = p->norm_lc; st.n = p->n_norm; st.xpos = page_xpos; st.user = p; st.brk = page_brk; st.anc = NULL; st.nanc = 0; st.read = 0;

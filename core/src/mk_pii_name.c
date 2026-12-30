@@ -1005,13 +1005,73 @@ static int row_has_long_name(const mk_pii_stream *st, int ws)
     return 0;
 }
 
-/* A name under a label or a role: the cell above the candidate [ws, we) in the same column (x overlap), looking up to five rows up. A row with no cell in the column (the "결재" at the left of a grid, a date row) is
- * passed over; a cell with bare names, a stamp or a date (a column of names; the name above) is passed over; a cell that is a label or a role is the answer; any other text stops the search. */
-static int label_above(const mk_pii_stream *st, int ws, int we, int strict, const char **text, int *nrole)
+/* 1.1: the labels of the columns, one entry for each cell of a column of names that was looked at. A name takes over what the cell above it has, so that a long list costs one row for each name, and the label at the top
+ * of the page holds for all of them: five rows were read before, and from the sixth person on a list had only what the sweep knows. */
+typedef struct { const char *text; int cs, ce, rs, nrole, set, run, thru; float x0, x1; } nm_col;      /* the cell [cs, ce) in the row at rs; x0, x1: where its label stands; set: 1 a label (text may be NULL), 0 none; run: the cells that are no names, this one and those directly above it; thru: any of them on the way */
+typedef struct { nm_col *a; int n, cap, *at; } nm_cols;                             /* at: per stream position, the entry of the cell that begins there, plus 1 */
+
+static void cols_free(nm_cols *m) { free(m->a); free(m->at); memset(m, 0, sizeof *m); }
+
+/* The labels that say nothing but "name": a word below one is a name in a form ("성명: ..."), whatever its syllables are, and below them a cell with something else does not end the column. */
+static int is_name_label(const char *text)
 {
-    int p = ws - 1, rs, hop, cur;
+    static const char *const k[] = { "성명", "이름", "성함", "고객명", "사원명", "Name" };
+    size_t i;
+    for (i = 0; text && i < sizeof k / sizeof *k; i++) if (strcmp(text, k[i]) == 0) return 1;
+    return 0;
+}
+
+/* A cell that is no name in a row of a list: a name that the tables do not have (이빛나라, John Smith), "공석", a dash. A digit in another cell of the row tells such a row from the header of the next table. */
+static int is_list_row(const mk_pii_stream *st, int ps, int pe, int a, int b)
+{
+    int i, own = 0, other = 0;
+    if (b - a > 20) return 0;
+    for (i = ps; i < pe; i++) if (st->cp[i] >= '0' && st->cp[i] <= '9') { if (i >= a && i < b) own = 1; else other = 1; }
+    return other && !own;
+}
+
+/* The next cell above the cell [a, b) of the row at rs that overlaps it, up to five rows up: a row with nothing in the column (the "결재" at the left of a grid, a date row, the second line of an address) is passed over. A label, a
+ * role: 1, with *text and *nrole. Another cell that may belong to the column: 2, with *c (its run is 1 when it holds something else than a name). 0: none, or a cell that ends the search. */
+static int cell_above(const mk_pii_stream *st, int rs, float x0, float x1, nm_col *c)
+{
+    int hop, cur;
+    memset(c, 0, sizeof *c);
+    for (hop = 0, cur = rs; hop < 5 && cur > 0; hop++) {
+        int pe = cur - 1, ps = row_start(st, pe), cs, found = 0;
+        for (cs = ps; cs <= pe; ) {
+            int ce = cs, a, b;
+            float y0, y1;
+            while (ce < pe && st->cp[ce] != MK_TOK_GAP) ce++;
+            a = cs; b = ce;
+            trim_span(st, &a, &b);
+            if (a < b && span_x(st, ps, a, b, &y0, &y1) && x_overlap(x0, x1, y0, y1)) {
+                const char *t2 = NULL;
+                int k = cell_kind(st, a, b, &t2, NULL);
+                if (k == GK_ROLE) { c->text = t2; c->nrole = count_roles(st, ps, pe); c->set = 1; c->x0 = y0; c->x1 = y1; return 1; }
+                if (k == GK_OTHER || (k == GK_STAMP && b - a == 1 && st->cp[a] == '-')) {
+                    if (!is_list_row(st, ps, pe, a, b)) return 0;
+                    if (!found) c->run = 1;
+                } else if (k == GK_STAMP) return 0;
+                else c->run = 0;
+                if (!found || !c->run) { c->cs = a; c->ce = b; c->rs = ps; }
+                found = 1;
+            }
+            cs = ce + 1;
+        }
+        if (found) return 2;
+        cur = ps;
+    }
+    return 0;
+}
+
+/* A name under a label or a role: the cell above the candidate [ws, we) in the same column (x overlap), and above that the cells of the column up to its label. A cell with bare names (a column of names; the name above) is
+ * passed over, and under a label that says "name" also up to two cells in a row that hold something else in a list; a cell that is a label or a role is the answer; any other text, a stamp or a date stops the search. */
+static int label_above(const mk_pii_stream *st, nm_cols *m, int ws, int we, int strict, const char **text, int *nrole)
+{
+    int p = ws - 1, rs, r0, k, n0, res;
+    nm_col c;
+    float x0, x1, w0, w1;
     if (nrole) *nrole = 0;
-    float x0, x1;
     if (!strict) {
         while (p >= 0 && AT(p) == ' ') p--;
         if (p >= 0 && AT(p) != MK_TOK_LB && AT(p) != MK_TOK_GAP) return 0;
@@ -1019,7 +1079,7 @@ static int label_above(const mk_pii_stream *st, int ws, int we, int strict, cons
     rs = row_start(st, ws);
     if (strict) {                                                              /* the cell holds names, stamps and dates only, after labels and pieces of a label that it may begin with ("결재 류다솜 남빈": narrow cells that run into one);
                                                                                 * a paragraph that begins with a noun under a role row is no name */
-        int ca = ws, cb = we, k, q;
+        int ca = ws, cb = we, q;
         while (ca > rs && st->cp[ca - 1] != MK_TOK_GAP) ca--;
         while (cb < st->n && st->cp[cb] != MK_TOK_GAP && st->cp[cb] != MK_TOK_LB && st->cp[cb] != MK_TOK_PAGE_END) cb++;
         for (q = ca; q < ws; ) {                                               /* what stands before the candidate in its cell: labels, one-syllable pieces, names, stamps, dates */
@@ -1035,26 +1095,39 @@ static int label_above(const mk_pii_stream *st, int ws, int we, int strict, cons
         if (cell_kind(st, ws, cb, NULL, &k) != GK_NAMEISH) return 0;
     }
     if (!span_x(st, rs, ws, we, &x0, &x1)) return 0;
-    for (hop = 0, cur = rs; hop < 5 && cur > 0; hop++) {
-        int pe = cur - 1, ps = row_start(st, pe), cs, other = 0;
-        for (cs = ps; cs <= pe; ) {
-            int ce = cs, a, b;
-            float y0, y1;
-            while (ce < pe && st->cp[ce] != MK_TOK_GAP) ce++;
-            a = cs; b = ce;
-            trim_span(st, &a, &b);
-            if (a < b && span_x(st, ps, a, b, &y0, &y1) && x_overlap(x0, x1, y0, y1)) {
-                const char *t2 = NULL;
-                int k = cell_kind(st, a, b, &t2, NULL);
-                if (k == GK_ROLE) { *text = t2; if (nrole) *nrole = count_roles(st, ps, pe); return 1; }
-                if (k == GK_OTHER || k == GK_STAMP) other = 1;
-            }
-            cs = ce + 1;
+    if (!m->at) { m->at = (int *)calloc((size_t)st->n + 1, sizeof *m->at); if (!m->at) return 0; }
+    n0 = m->n; r0 = rs; w0 = x0; w1 = x1;
+    for (;;) {                                                                 /* up the column, as far as it is not known yet; each new cell is an entry */
+        res = cell_above(st, rs, x0, x1, &c);
+        if (res != 2) break;
+        if ((k = m->at[c.cs]) != 0) { c = m->a[k - 1]; break; }
+        if (m->n == m->cap) {
+            int nc = m->cap ? m->cap * 2 : 64;
+            nm_col *na = (nm_col *)realloc(m->a, (size_t)nc * sizeof *na);
+            if (!na) break;
+            m->a = na; m->cap = nc;
         }
-        if (other) return 0;
-        cur = ps;
+        m->a[m->n++] = c;
+        m->at[c.cs] = m->n;
+        rs = c.rs;
+        if (!span_x(st, rs, c.cs, c.ce, &x0, &x1)) { res = 0; memset(&c, 0, sizeof c); break; }
     }
-    return 0;
+    if (res == 2 && !m->at[c.cs]) memset(&c, 0, sizeof c);                     /* out of memory: no label */
+    for (k = m->n - 1; k >= n0; k--) {                                         /* and down again: every cell takes over what the one above it has */
+        nm_col *e = &m->a[k];
+        int run = e->run ? c.run + 1 : 0;
+        e->text = c.text; e->nrole = c.nrole; e->x0 = c.x0; e->x1 = c.x1; e->run = run; e->thru = c.thru || run > 0;
+        e->set = c.set && run <= 2 && (!e->thru || is_name_label(c.text));
+        c = *e;
+    }
+    if (!c.set) return 0;
+    if (!x_overlap(w0, w1, c.x0, c.x1)) {                                      /* the cells in between are wider than the word, and their label is not above it ("복사기 성장률" under "발신"): the word looks up for itself, as far as before */
+        for (k = 0; k < 5 && (res = cell_above(st, r0, w0, w1, &c)) == 2 && !c.run; k++) r0 = c.rs;
+        if (res != 1) return 0;
+    }
+    *text = c.text;
+    if (nrole) *nrole = c.nrole;
+    return 1;
 }
 
 /* WP-2.3c, class 1, the second form: a name in a row of names that stands directly under a row of roles, whatever the x positions say (names right-aligned under left-aligned roles; a role row with a label
@@ -1337,7 +1410,7 @@ static int address_word(const mk_pii_stream *st, int ws, int we, const uint32_t 
 
 /* One Hangul word, or a compound surname and the word after it written with a space ("황보 승현"): wp holds its n syllables, map (NULL for a plain word) the stream position of each,
  * ws and we its stream range. Returns 1 when a name was reported. allow_sweep is 0 for the spaced form, which is only read where a form, an honorific, a title, a list or a bracket says it is a name. */
-static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *out, int a0, int a1, const uint32_t *wp, int n, const int *map, int ws, int we, int allow_sweep)
+static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, nm_cols *cols, mk_pii_ml *out, int a0, int a1, const uint32_t *wp, int n, const int *map, int ws, int we, int allow_sweep)
 {
     int given_ok, all_giv, any_giv = 0, gi, last_giv, modifier, namelike, gridlike, nev, nkind, ncolon, gn = 0, lab = 0, strong = 0, role = 0, var = -1, sb, se, sk;
     mk_conf conf = 0;
@@ -1368,7 +1441,7 @@ static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *o
         if (lab && role && !namelike) lab = strong = role = 0;                              /* a role word between the label and the word: the word must look like a name (WP-2.3b) */
         if (lab && role && !strong && (w.tcls & MK_NM_PART)) lab = role = 0;               /* a weak label that is a word for a person by its ending, and a case particle on the word: a sentence, not a form ("관리인 조정안을 제출한다") */
         if (lab && (strong || (w.nsyl >= 3 && all_giv && !modifier))) { conf = given_ok && !role ? MK_CONF_HIGH : MK_CONF_MEDIUM; var = VB_LABEL; }
-        else if (gridlike && (label_above(st, ws, we, 1, &label, &gn) || grid_row(st, ws, &label, &gn))) { conf = (w.nsyl >= 3 || gn < 2 || row_has_long_name(st, ws)) ? MK_CONF_MEDIUM : MK_CONF_LOW; var = VB_ABOVE; }      /* a word of two syllables in a row of roles with no name of three beside it: shown, Low, unchecked */
+        else if (gridlike && (label_above(st, cols, ws, we, 1, &label, &gn) || grid_row(st, ws, &label, &gn))) { conf = (w.nsyl >= 3 || gn < 2 || row_has_long_name(st, ws)) ? MK_CONF_MEDIUM : MK_CONF_LOW; var = VB_ABOVE; }      /* a word of two syllables in a row of roles with no name of three beside it: shown, Low, unchecked */
         else if (w.nsyl >= 2) {                                                       /* an honorific or a closing mark names a person whatever the length of the name (WP-2.3: 강영님); the rest needs three syllables */
             unsigned cls = after_classes(st, &w, se, we);
             if (cls & MK_NM_HON) {
@@ -1389,6 +1462,7 @@ static int eval_word(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *o
         }
     }
     if (!conf && c->context && lab && w.nsyl >= 3 && last_giv && !modifier) { conf = MK_CONF_LOW; var = VB_LABEL; }
+    if (!conf && c->context && !map && !gridlike && !nonperson(wp, 0, n) && label_above(st, cols, ws, we, 1, &label, NULL) && is_name_label(label)) { conf = given_ok ? MK_CONF_MEDIUM : MK_CONF_LOW; var = VB_ABOVE; }      /* 1.1: 최뿔 and 김두한 in a column of names: no common syllable, or the ending of a verb */
     if (!conf && allow_sweep && c->sweep && !modifier && (given_ok || (w.comp && w.nsyl == 4)) && !address_word(st, ws, we, wp, n) && !stopped_across_break(st, c, ws, we)) { conf = MK_CONF_LOW; var = VC_SWEEP; }      /* 1.1: not the second half of a stop word that the line break cut */
     if (!conf) return 0;
     if (sk == 2 && !(given_ok && ((var == VB_LABEL && strong && conf >= MK_CONF_MEDIUM) || var == VB_HONOR || var == VB_ABOVE || var == VB_LIST || var == VB_BRACKET || var == VB_NUMBER))) return 0;
@@ -1423,7 +1497,7 @@ static int enum_syl(uint32_t c)
     return 0;
 }
 
-static void scan_spaced(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *out, int a0, int a1)
+static void scan_spaced(const mk_pii_stream *st, const mk_name_ctx *c, nm_cols *cols, mk_pii_ml *out, int a0, int a1)
 {
     int i = 0;
     if (!c->context) return;
@@ -1461,7 +1535,7 @@ static void scan_spaced(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml
                 modifier = is_modifier_end(wp[len - 1]);
                 lab = label_before(st, ws, &strong, &label, &role);
                 if (lab && (strong || (len >= 3 && !modifier))) { conf = strong && given_ok && !role ? MK_CONF_HIGH : MK_CONF_MEDIUM; var = VB_SPACED; }
-                else if (label_above(st, ws, we2, 0, &label, NULL)) { conf = MK_CONF_MEDIUM; var = VB_SPACED; }
+                else if (label_above(st, cols, ws, we2, 0, &label, NULL)) { conf = MK_CONF_MEDIUM; var = VB_SPACED; }
                 else {
                     unsigned cls;
                     memset(&w0, 0, sizeof w0);
@@ -1485,7 +1559,7 @@ static void scan_spaced(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml
     }
 }
 
-static void scan_words(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *out, int a0, int a1)
+static void scan_words(const mk_pii_stream *st, const mk_name_ctx *c, nm_cols *cols, mk_pii_ml *out, int a0, int a1)
 {
     int i = 0;
     while (i < st->n) {
@@ -1504,10 +1578,10 @@ static void scan_words(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml 
                 /* the second word is not an honorific, a title or a particle; and when the surname is also a common word (서문 = preface, 동방 = east: stop words) it is not a stop word either, whereas 황보 지원 is a name */
                 for (k = ws; k < we; k++) { buf[nb] = st->cp[k]; map[nb++] = k; }
                 for (k = we + 1; k < we2; k++) { buf[nb] = st->cp[k]; map[nb++] = k; }
-                if (eval_word(st, c, out, a0, a1, buf, nb, map, ws, we2, 0)) { i = we2; continue; }
+                if (eval_word(st, c, cols, out, a0, a1, buf, nb, map, ws, we2, 0)) { i = we2; continue; }
             }
         }
-        eval_word(st, c, out, a0, a1, st->cp + ws, we - ws, NULL, ws, we, 1);
+        eval_word(st, c, cols, out, a0, a1, st->cp + ws, we - ws, NULL, ws, we, 1);
     }
 }
 
@@ -1515,12 +1589,15 @@ static void name_scan(const mk_pii_stream *st, const mk_name_ctx *c, mk_pii_ml *
 {
     int base = out->n, a1, k, use;
     lit_ix ix;
+    nm_cols cols;
     use = c->nq > 16 && lit_ix_make(&ix, st) == 0;
     for (k = 0; k < c->nq; k++) scan_query(st, use ? &ix : NULL, c, &c->q[k], out, base);
     if (use) free(ix.next);
     a1 = out->n;
-    if (c->context) scan_spaced(st, c, out, base, a1);
-    if (c->context || c->sweep) scan_words(st, c, out, base, a1);
+    memset(&cols, 0, sizeof cols);
+    if (c->context) scan_spaced(st, c, &cols, out, base, a1);
+    if (c->context || c->sweep) scan_words(st, c, &cols, out, base, a1);
+    cols_free(&cols);
 }
 
 /* WP-2.3b (C38): on a page that spaces its Korean words by position only, the stream has no space between words and the tokeniser would see "작성자홍길동" as one word. The stream is not changed (decision 0010: find, the

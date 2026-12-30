@@ -1272,6 +1272,72 @@ static void t_pdf_broken(mk_test *t)
     mk_close(s);
 }
 
+/* 1.1: a list that is set sideways on an upright page: the column under a label runs across the page. The same list at 0, 90, 180 and 270 degrees has the same names. */
+static void t_pdf_sideways(mk_test *t)
+{
+    static const char *const cm[] = { "1 0 0 1 0 0", "0 1 -1 0 300 0", "-1 0 0 -1 300 300", "0 -1 1 0 0 300" };
+    static const struct { int x, y; const char *s; } cell[] = { { 40, 250, "성명" }, { 160, 250, "부서" }, { 40, 230, "김민수" }, { 160, 230, "영업" }, { 40, 210, "박쿠민" }, { 160, 210, "총무" }, { 40, 190, "윤슬" }, { 160, 190, "기획" } };
+    static const char *const want[] = { "김민수", "박쿠민", "윤슬" };
+    static char buf[16384], body[6000], map[4000], content[4000];
+    int r, i, k;
+    for (r = 0; r < 4; r++) {
+        uint32_t ch[64];
+        int nch = 0, cnt = 0;
+        size_t w, xref;
+        pdfb b;
+        mk_session *s = NULL;
+        mk_pii_opts o;
+        mk_hit *h = NULL;
+        mk_pii_info *x = NULL;
+        w = (size_t)sprintf(content, "q %s cm BT /F1 12 Tf ", cm[r]);
+        for (i = 0; i < (int)(sizeof cell / sizeof *cell); i++) {
+            const char *p = cell[i].s;
+            uint32_t c;
+            w += (size_t)sprintf(content + w, "1 0 0 1 %d %d Tm <", cell[i].x, cell[i].y);
+            while ((c = mk_utf8_next(&p)) != 0) {
+                for (k = 0; k < nch && ch[k] != c; k++) { }
+                if (k == nch) ch[nch++] = c;
+                w += (size_t)sprintf(content + w, "%02X", k + 1);
+            }
+            w += (size_t)sprintf(content + w, "> Tj ");
+        }
+        strcpy(content + w, "ET Q");
+        w = (size_t)sprintf(map, "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange %d beginbfchar ", nch);
+        for (k = 0; k < nch; k++) w += (size_t)sprintf(map + w, "<%02X> <%04X> ", k + 1, (unsigned)ch[k]);
+        strcpy(map + w, "endbfchar endcmap end end");
+        memset(&b, 0, sizeof b);
+        b.p = buf; b.cap = sizeof buf;
+        pb_add(&b, "%%PDF-1.5\n");
+        pb_obj(&b, "<< /Type /Catalog /Pages 2 0 R >>");
+        pb_obj(&b, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+        pb_obj(&b, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        pb_stream(&b, "", content);
+        w = (size_t)sprintf(body, "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /g 6 0 R >> /ToUnicode 7 0 R /FirstChar 1 /LastChar %d /Encoding << /Type /Encoding /Differences [1", nch);
+        for (k = 0; k < nch; k++) w += (size_t)sprintf(body + w, " /g");
+        w += (size_t)sprintf(body + w, "] >> /Widths [");
+        for (k = 0; k < nch; k++) w += (size_t)sprintf(body + w, "1000 ");
+        strcpy(body + w, "] >>");
+        pb_obj(&b, body);
+        pb_stream(&b, "", "1000 0 0 0 900 800 d1 50 0 700 700 re f");
+        pb_stream(&b, "", map);
+        xref = b.n;
+        pb_add(&b, "xref\n0 %d\n0000000000 65535 f \n", b.nobj + 1);
+        for (i = 1; i <= b.nobj; i++) pb_add(&b, "%010lu 00000 n \n", (unsigned long)b.off[i]);
+        pb_add(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n", b.nobj + 1, (unsigned long)xref);
+        MK_CHECK_INT(t, mk_open_memory(buf, b.n, NULL, NULL, &s), MK_OK);
+        if (!s) return;
+        mk_pii_opts_init(&o);
+        MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, NULL, &h, &x, &cnt, NULL, NULL), MK_OK);
+        ckf(t, cnt == 3, "%d degrees: %d names", r * 90, cnt);
+        for (k = 0; k < 3; k++) {                                                /* (the items stand in the order of the page) */
+            for (i = 0; i < cnt && strcmp(h[i].text, want[k]) != 0; i++) { }
+            ckf(t, i < cnt && h[i].type == MK_PII_NAME && h[i].checked && strcmp(h[i].rule, "name.b.label_above") == 0, "%d degrees: '%s' is not read by its label", r * 90, want[k]);
+        }
+        mk_pii_free(h, cnt); free(x);
+        mk_close(s);
+    }
+}
+
 /* 1.0.1: a page that holds something and hardly any text is said to be so, whatever part of it the picture covers: a scan with margins, the copy of an identity card on an empty page,
  * letters drawn as shapes. A page with some text that is half a picture or more says that too. */
 static void t_pdf_pictures(mk_test *t)
@@ -1471,6 +1537,7 @@ const mk_test_case mk_tests_pii[] = {
     { "pii.pdf", t_pdf },
     { "pii.pdf.rows", t_pdf_rows },
     { "pii.pdf.broken", t_pdf_broken },
+    { "pii.pdf.sideways", t_pdf_sideways },
     { "pii.pdf.pictures", t_pdf_pictures },
     { "pii.pdf.alt", t_pdf_alt },
     { "pii.rrn.old", t_old },

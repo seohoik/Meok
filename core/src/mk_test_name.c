@@ -622,6 +622,26 @@ static void t_column(mk_test *t)
     want(t, c, "구분\t금액\n유동성\t이상수", "");                                       /* the cell above is not a label */
     want(t, c, "성명\t소속\n투자팀\t유성민", "");                                       /* the name is in the other column */
     want(t, c, "성명\n한지민\n금융투자팀 소속", "한지민|M|b|label_above");
+    /* 1.1: a list of any length. The sixth name and those after it were only the sweep's (Low), or nobody's when a syllable is not a common one */
+    want(t, c, "번호\t성명\n1\t김민수\n2\t이서연\n3\t박쿠민\n4\t최은영\n5\t정우성\n6\t강하늘\n7\t임꺽정\n8\t윤슬\n9\t한뫼",
+         "김민수|M|b|label_above;이서연|M|b|label_above;박쿠민|M|b|label_above;최은영|M|b|label_above;정우성|M|b|label_above;강하늘|M|b|label_above;임꺽정|M|b|label_above;윤슬|M|b|label_above;한뫼|L|b|label_above");
+    want(t, c, "번호\t성명\n1\t김민수\n2\t이빛나라\n3\t박지훈\n4\t미정\n5\t-\n6\t최은영", "김민수|M|b|label_above;박지훈|M|b|label_above;최은영|M|b|label_above");      /* a cell or two of the list that hold no name */
+    want(t, c, "번호\t성명\n1\t김민수\n2\t-\n3\t-\n4\t-\n5\t최은영", "김민수|M|b|label_above");                                                                   /* three, and the column is over */
+    want(t, c, "번호\t담당\n1\t김민수\n2\t이빛나라\n3\t박지훈", "김민수|M|b|label_above");                                                                         /* a role: the first cell that holds something else ends it, as before */
+    want(t, c, "성명\t소속\n김민수\t투자팀\n구분\t금액\n조정안\t백만원", "김민수|M|b|label_above");                                                                 /* the next table: no digit beside its header */
+    want(t, c, "번호\t성명\n1\t최뿔\n2\t김두한\n3\t합계", "최뿔|L|b|label_above;김두한|M|b|label_above");                                                             /* what the tables of syllables do not know, under a label that says "name" */
+    {
+        static char in[40000], out[60];
+        nr x;
+        size_t w = (size_t)sprintf(in, "성명\t번호");
+        int k, all = 1;
+        for (k = 0; k < 1500; k++) w += (size_t)sprintf(in + w, "\n박쿠민\t%d", k + 1);
+        nr_run(&x, in, c);
+        for (k = 0; k < x.ml.n; k++) if (x.ml.a[k].conf != MK_CONF_MEDIUM) all = 0;
+        snprintf(out, sizeof out, "%d %d", x.ml.n, all);
+        MK_CHECK_STR(t, out, "1500 1");
+        nr_free(&x);
+    }
     mk_name_ctx_free(c);
 }
 
