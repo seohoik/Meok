@@ -358,6 +358,8 @@ struct vctx {
     mk_session *s;
     const unsigned char *img; size_t n;
     vfind *f; int nf, capf, dropped;
+    int fails[NV], warns[NV];              /* 1.1: per check, all of them: what is not listed was not counted either */
+    unsigned char *fail_page; int nfp;     /* 1.1: by page: 1 a failure is on it, 2 one that text recognition found */
     int ran[NV], cannot[NV];
     char note[NV][200];
     double ms[NV];
@@ -398,7 +400,24 @@ void vk_add(vctx *v, int chk, int sev, int page, int object, int target, int kep
 {
     vfind *f;
     if (sev == SEV_INFO && !kept) return;
-    if (v->nf >= MAX_FIND) { v->dropped++; return; }
+    if (sev == SEV_FAIL) v->fails[chk]++; else if (sev == SEV_WARN) v->warns[chk]++;
+    if (sev == SEV_FAIL && page >= 0) {
+        if (page >= v->nfp) {
+            int np = page + 64;
+            unsigned char *p = (unsigned char *)realloc(v->fail_page, (size_t)np);
+            if (p) { memset(p + v->nfp, 0, (size_t)(np - v->nfp)); v->fail_page = p; v->nfp = np; }
+        }
+        if (page < v->nfp) v->fail_page[page] |= (unsigned char)(chk == V10 ? 3 : 1);
+    }
+    if (v->nf >= MAX_FIND) {                                                    /* 1.1: a failure takes the place of a note; four hundred notes hid it */
+        int i = v->nf;
+        v->dropped++;
+        if (sev != SEV_FAIL) return;
+        while (i > 0 && v->f[i - 1].sev == SEV_FAIL) i--;
+        if (i == 0) return;
+        memmove(&v->f[i - 1], &v->f[i], (size_t)(v->nf - i) * sizeof *v->f);
+        v->nf--;
+    }
     if (v->nf == v->capf) {
         int nc = v->capf ? v->capf * 2 : 32;
         vfind *nf = (vfind *)realloc(v->f, (size_t)nc * sizeof *nf);
@@ -856,11 +875,9 @@ const mk_vopts *vk_opts(const vctx *v) { return v->vo; }
 
 static int status_of(const vctx *v, int chk)
 {
-    int i, warn = 0, fail = 0;
     if (v->cannot[chk]) return VS_CANNOT;
     if (!v->ran[chk]) return VS_NOTRUN;
-    for (i = 0; i < v->nf; i++) if (v->f[i].check == chk) { if (v->f[i].sev == SEV_FAIL) fail++; else if (v->f[i].sev == SEV_WARN) warn++; }
-    return fail ? VS_FAIL : warn ? VS_WARN : VS_PASS;
+    return v->fails[chk] ? VS_FAIL : v->warns[chk] ? VS_WARN : VS_PASS;
 }
 
 static const char *status_name(int s)
@@ -893,7 +910,7 @@ static void write_report(vctx *v, mk_json_out *j, int passed, double total_ms)
     int possible = v->loose ? v->loose->found : 0;
     int i, fails = 0, warns = 0, c;
     char ko[720];
-    for (i = 0; i < v->nf; i++) { if (v->f[i].sev == SEV_FAIL) fails++; else if (v->f[i].sev == SEV_WARN) warns++; }
+    for (i = 0; i < NV; i++) { fails += v->fails[i]; warns += v->warns[i]; }
     mk_json_begin_object(j);
     mk_json_kstr(j, "result", passed ? "pass" : "fail");
     mk_json_kbool(j, "passed", passed);
@@ -971,14 +988,13 @@ static void write_report(vctx *v, mk_json_out *j, int passed, double total_ms)
     mk_json_key(j, "checks");
     mk_json_begin_array(j);
     for (c = 0; c < NV; c++) {
-        int st = status_of(v, c), nf = 0, nw = 0;
-        for (i = 0; i < v->nf; i++) if (v->f[i].check == c) { if (v->f[i].sev == SEV_FAIL) nf++; else if (v->f[i].sev == SEV_WARN) nw++; }
+        int st = status_of(v, c);
         mk_json_begin_object(j);
         mk_json_kstr(j, "id", ids[c]);
         mk_json_kstr(j, "name", k_names[c]);
         mk_json_kstr(j, "status", status_name(st));
-        mk_json_kint(j, "failures", nf);
-        mk_json_kint(j, "warnings", nw);
+        mk_json_kint(j, "failures", v->fails[c]);
+        mk_json_kint(j, "warnings", v->warns[c]);
         if (v->note[c][0]) mk_json_kstr(j, "note", v->note[c]);
         mk_json_knum(j, "ms", floor(v->ms[c] * 100.0 + 0.5) / 100.0);
         mk_json_end_object(j);
@@ -989,6 +1005,12 @@ static void write_report(vctx *v, mk_json_out *j, int passed, double total_ms)
     for (i = 0; i < v->nf; i++) write_finding(j, &v->f[i]);
     mk_json_end_array(j);
     if (v->dropped > 0) mk_json_kint(j, "findings_not_listed", v->dropped);
+    for (c = 1; c <= 2; c++) {                                                          /* 1.1: every page with a failure, listed or not (1-based), for "mark all remaining" */
+        mk_json_key(j, c == 1 ? "fail_pages" : "fail_pages_ocr");
+        mk_json_begin_array(j);
+        for (i = 0; i < v->nfp; i++) if (v->fail_page[i] & c) mk_json_int(j, i + 1);
+        mk_json_end_array(j);
+    }
     mk_json_knum(j, "ms", floor(total_ms * 100.0 + 0.5) / 100.0);
     mk_json_kstr(j, "tool", mk_version());
     mk_json_end_object(j);
@@ -998,7 +1020,7 @@ static void free_ctx(vctx *v)
 {
     int i;
     for (i = 0; i < v->npat; i++) vpat_free(&v->pat[i]);
-    free(v->pat); free(v->f); free(v->next); free(v->kept_counted); vpage_free(v->pg);
+    free(v->pat); free(v->f); free(v->fail_page); free(v->next); free(v->kept_counted); vpage_free(v->pg);
     vk_roles_free(v->cache);
     vk_loose_free(v->loose);
 }

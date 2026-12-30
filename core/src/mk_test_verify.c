@@ -14,7 +14,7 @@ static size_t build_doc(char *buf, size_t cap, const char *content, int extra_re
     const char *objs[5] = { "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
                             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>", NULL,
                             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>" };
-    char c4[2048];
+    char c4[8192];
     size_t len = 0, xref, off[6];
     int i;
     snprintf(c4, sizeof c4, "<< /Length %d >>\nstream\n%s\nendstream", (int)strlen(content) + 1, content);
@@ -38,7 +38,7 @@ typedef struct { mk_jv *doc; int passed; } vres;
 
 static int run(const char *content, int rev, mk_verify_plan *pl, vres *r)
 {
-    char pdf[8192];
+    char pdf[16384];
     size_t n = build_doc(pdf, sizeof pdf, content, rev);
     mk_json_out j;
     mk_status st;
@@ -178,6 +178,38 @@ static void t_many(mk_test *t)
     MK_CHECK_INT(t, tg[0], 1042); MK_CHECK_INT(t, tg[1], 5000); MK_CHECK_INT(t, tg[2], 5001);
     mk_pfind_free(f);
     mk_verify_plan_free(c); mk_verify_plan_free(p);
+}
+
+/* 1.1: four hundred notes about what was left on purpose filled the list of the findings; the failure after them was neither listed nor counted, and the result was a pass. */
+static void t_full_list(mk_test *t)
+{
+    mk_verify_plan *p = mk_verify_plan_new();
+    mk_quad top = { 0, 0, 300, 0, 0, 100, 300, 100 };
+    char body[6000];
+    const mk_jv *f, *last;
+    size_t w = 0, n;
+    vres r;
+    int i;
+    w += (size_t)snprintf(body + w, sizeof body - w, "BT /F1 1 Tf 5 190 Td 1 TL");
+    for (i = 0; i < 60; i++) w += (size_t)snprintf(body + w, sizeof body - w, " (7777 7777 7777 7777 7777 7777 7777 7777) '");
+    for (i = 0; i < 2; i++) w += (size_t)snprintf(body + w, sizeof body - w, " 0 %d Td (a 7777 b) Tj", i ? -10 : -80);
+    snprintf(body + w, sizeof body - w, " ET");
+    mk_vp_add_expect(p, "7777", "");
+    mk_vp_add_kept(p, 0, &top, 1, "page", "7777");
+    MK_CHECK(t, run(body, 0, p, &r));
+    MK_CHECK(t, !r.passed);
+    MK_CHECK_STR(t, chk(&r, "V2"), "fail");
+    f = mk_jv_get(r.doc, "findings"); n = mk_jv_size(f);
+    MK_CHECK_INT(t, (int)n, 400);
+    last = mk_jv_at(f, n - 1);
+    MK_CHECK_STR(t, mk_jv_str(mk_jv_get(last, "severity")), "fail");
+    MK_CHECK(t, mk_jv_num(mk_jv_get(r.doc, "remaining")) >= 2);
+    MK_CHECK(t, mk_jv_num(mk_jv_get(r.doc, "findings_not_listed")) > 0);
+    MK_CHECK_INT(t, (int)mk_jv_size(mk_jv_get(r.doc, "fail_pages")), 1);
+    MK_CHECK_INT(t, (int)mk_jv_num(mk_jv_at(mk_jv_get(r.doc, "fail_pages"), 0)), 1);
+    MK_CHECK_INT(t, (int)mk_jv_size(mk_jv_get(r.doc, "fail_pages_ocr")), 0);
+    mk_jv_free(r.doc);
+    mk_verify_plan_free(p);
 }
 
 typedef struct { int n, nq; float x0, x1; } left_t;
@@ -348,6 +380,7 @@ const mk_test_case mk_tests_verify[] = {
     { "verify.half", t_half },
     { "verify.kept", t_kept },
     { "verify.many", t_many },
+    { "verify.full_list", t_full_list },
     { "verify.remaining", t_remaining },
     { "verify.areas", t_areas },
     { "verify.revisions_raw", t_revisions_and_raw },
