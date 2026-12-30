@@ -15,15 +15,17 @@ import t_hostile
 from t_hostile import FONT, TEXT, page, pdf
 
 
-def many_pages(n, box=b"0 0 595 842"):
-    objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Count %d /Kids [%s] >>" % (n, b" ".join(b"%d 0 R" % (10 + i) for i in range(n))), 4: (b"", TEXT), 5: FONT}
+def many_pages(n, box=b"0 0 595 842", first=b"0 0 595 842", cat=b""):
+    objs = {1: b"<< /Type /Catalog /Pages 2 0 R %s >>" % cat, 2: b"<< /Type /Pages /Count %d /Kids [%s] >>" % (n, b" ".join(b"%d 0 R" % (10 + i) for i in range(n))), 4: (b"", TEXT), 5: FONT}
     for i in range(n):
-        objs[10 + i] = b"<< /Type /Page /Parent 2 0 R /MediaBox [%s] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>" % box
+        objs[10 + i] = b"<< /Type /Page /Parent 2 0 R /MediaBox [%s] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>" % (box if i else first)
     return pdf(objs)
 
 
 FILES = {
     "hundred": lambda: many_pages(100), "many": lambda: many_pages(200), "one": lambda: page(TEXT),
+    "mixed": lambda: many_pages(40, b"0 0 842 595"),                                                                         # a cover, then pages that lie on their side
+    "labels": lambda: many_pages(30, cat=b"/PageLabels << /Nums [0 << /P (%s) /S /D >>] >>" % LABEL.encode()),
     "words": lambda: page(b"BT /F1 8 Tf 9 TL 40 800 Td " + b"".join(b"(again and again) ' " for _ in range(85)) + b"ET"),       # the word 85 times twice: 170 places
     "plan_page": lambda: page(b"BT /F1 12 Tf 500 5000 Td (corner) Tj ET 0 0 1 rg 0 0 9000 9000 re f").replace(b"/MediaBox [0 0 595 842]", b"/MediaBox [0 0 9000 9000]"),
 }
@@ -97,7 +99,34 @@ def chk_files(d, st):
     return bad + ([] if b["pages"] == 17 else ["16 files: %s pages, %r" % (b["pages"], b["message"])])
 
 
+def chk_mixed(d, st):
+    """The page that was gone to stays, on the screen and in the side pane, when the sizes of the pages before it turn out to be other ones."""
+    bad = []
+    for k in ("mid", "end"):
+        c, s = st[k]["canvas"], st[k]["sidebar"]
+        if c["page"] != 30 or c["cur_page_top_px"] != 8 or not s["first_row"] <= 30 <= s["last_row"]:
+            bad.append("%s: page %s, %s pixels below the top, rows %s to %s" % (k, c["page"], c["cur_page_top_px"], s["first_row"], s["last_row"]))
+    return bad
+
+
+def chk_labels(d, st):
+    e = st["end"]["frame"]
+    boxes = [i.get("edit_text") for i in e["toolbar"] if i.get("edit_text")]
+    return [] if LABEL + "30 (30 / 30" in e["status_right"] and boxes == [LABEL + "30"] else ["the status bar says %r, the page box %r" % (e["status_right"], boxes)]
+
+
+def chk_toolbar(d, st):
+    m, e = st["mid"], st["end"]
+    return [] if not m["frame"]["toolbar_shown"] and e["frame"]["toolbar_shown"] else ["the keys go to a search box that is not on the screen"]
+
+
+LABEL = "Supplementary-Material-"
 CASES = {
+    "mixed_sizes": (["mixed"], "cmd CmdSidebar\nopen mixed.pdf\nwait-idle 9000\nzoom fit-width\nwait-idle 9000\ngoto 30\nwait-idle 9000\nsleep 200\ncmd CmdReload\nwait-idle 9000\nsleep 300\ndump-state mid\n"
+                    "zoom fit-page\nwait-idle 9000\ncmd CmdReload\nwait-idle 9000\nsleep 300\n" + t_hostile.END, chk_mixed),
+    "long_labels": (["labels"], "open labels.pdf\nwait-idle 9000\ngoto 30\nwait-idle 9000\nsleep 200\n" + t_hostile.END, chk_labels),
+    "find_without_toolbar": (["one"], "open one.pdf\nwait-idle 9000\ncmd CmdToolbar\nsleep 100\ndump-state mid\ncmd CmdFind\nsleep 100\n" + t_hostile.END, chk_toolbar),
+    "goto_without_toolbar": (["one"], "open one.pdf\nwait-idle 9000\ncmd CmdToolbar\nsleep 100\ndump-state mid\ncmd CmdGoToPage\nsleep 100\n" + t_hostile.END, chk_toolbar),
     "large_page": (["plan_page"], "open plan_page.pdf\nwait-idle 8000\nzoom 150\nwait-idle 15000\n" + t_hostile.END, chk_large),
     "thumbs_far_away": (["many"], "open many.pdf\nwait-idle 8000\ncmd CmdSidebar\ndpi 192\nwait-idle 8000\n" + "sidebar-wheel -900\nwait-idle 5000\n" * 60 + t_hostile.END, chk_thumbs),
     "too_many_files": (["one"], "open one.pdf\nwait-idle 8000\norg-open\nwait-idle 8000\norg-drop 2" + " one.pdf" * 17 + "\nsleep 300\nwait-idle 8000\ndump-state mid\n"

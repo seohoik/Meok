@@ -155,6 +155,7 @@ void find_text(const wchar_t *text)
 void find_open(void)
 {
     if (!fb.edit) return;
+    if (!frame_toolbar_shown()) frame_toggle_toolbar();   /* 1.1: the search box is part of the toolbar: with the toolbar hidden the keys went into a box that nobody saw */
     app_set_focus(fb.edit);
     SendMessageW(fb.edit, EM_SETSEL, 0, -1);
 }

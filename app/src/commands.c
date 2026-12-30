@@ -701,6 +701,7 @@ void goto_open(void)
 {
     HWND e = g_ed[ED_PAGE].h;
     if (!e) return;
+    if (!frame_toolbar_shown()) frame_toggle_toolbar();              /* 1.1: as find_open: a hidden page box must not take the keyboard */
     app_set_focus(e);
     SendMessageW(e, EM_SETSEL, 0, -1);
 }
