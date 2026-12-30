@@ -155,6 +155,35 @@ static void t_kept(mk_test *t)
     mk_verify_plan_free(p); mk_verify_plan_free(p2);
 }
 
+/* 1.1: what a second redaction marks is no longer left on purpose; other places, other pages and other values are. */
+static void t_unkeep(mk_test *t)
+{
+    mk_verify_plan *p = mk_verify_plan_new();
+    mk_quad line = { 15, 38, 150, 38, 15, 56, 150, 56 }, part = { 20, 40, 60, 40, 20, 54, 60, 54 }, below = { 15, 60, 150, 60, 15, 78, 150, 78 };
+    vres r;
+    mk_vp_add_expect(p, "01012345678", "phone");
+    mk_vp_add_kept(p, 0, &line, 1, "page", "01012345678");
+    mk_vp_add_kept(p, -1, NULL, 0, "outline:a", "01012345678");
+    mk_vp_add_kept(p, -1, NULL, 0, "outline:b", "01012345678");
+    mk_verify_plan_unkeep(p, 0, &below, 1, NULL, NULL);
+    mk_verify_plan_unkeep(p, 1, &line, 1, NULL, NULL);
+    mk_verify_plan_unkeep(p, -1, NULL, 0, "outline:a", "01099999999");
+    MK_CHECK_INT(t, p->n_kept, 3);
+    mk_verify_plan_unkeep(p, -1, NULL, 0, "outline:a", "01012345678");
+    MK_CHECK_INT(t, p->n_kept, 2);
+    MK_CHECK(t, run(TEXT, 0, p, &r));
+    MK_CHECK_STR(t, chk(&r, "V2"), "pass");
+    mk_jv_free(r.doc);
+    mk_verify_plan_unkeep(p, 0, &part, 1, NULL, NULL);                           /* a mark over a part of it is enough */
+    MK_CHECK_INT(t, p->n_kept, 1);
+    MK_CHECK_STR(t, p->kept[0].where, "outline:b");
+    MK_CHECK(t, run(TEXT, 0, p, &r));
+    MK_CHECK_STR(t, chk(&r, "V2"), "fail");
+    mk_jv_free(r.doc);
+    mk_verify_plan_unkeep(NULL, 0, &line, 1, NULL, NULL);
+    mk_verify_plan_free(p);
+}
+
 /* 1.1: a plan with thousands of strings: the same string is the same target, every one is found where it stands, and the later of two that begin at one place is the one that is named. */
 static void t_many(mk_test *t)
 {
@@ -436,6 +465,7 @@ const mk_test_case mk_tests_verify[] = {
     { "verify.search", t_search },
     { "verify.half", t_half },
     { "verify.kept", t_kept },
+    { "verify.unkeep", t_unkeep },
     { "verify.many", t_many },
     { "verify.full_list", t_full_list },
     { "verify.remaining", t_remaining },

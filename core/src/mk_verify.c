@@ -640,13 +640,14 @@ static int centre_in_areas(const vctx *v, int page, float x, float y)
     return 0;
 }
 
-static int in_kept(const mk_vp_kept *e, int page, float x, float y)
+int mk_vp_in_quads(const mk_quad *q, int n, float x, float y)
 {
     int k;
-    if (e->page != page) return 0;
-    for (k = 0; k < e->n; k++) if (in_quad(&e->q[k], x, y, 0.0f)) return 1;
+    for (k = 0; k < n; k++) if (in_quad(&q[k], x, y, 0.0f)) return 1;
     return 0;
 }
+
+static int in_kept(const mk_vp_kept *e, int page, float x, float y) { return e->page == page && mk_vp_in_quads(e->q, e->n, x, y); }
 
 static int centre_in_kept(const vctx *v, int page, float x, float y)                      /* the number of the kept entry (from 1), or 0 */
 {

@@ -780,6 +780,8 @@ static int apply_job(mk_session *s, void *arg)
         ro.raster_dpi = a->dpi; ro.san = &san; ro.san_report = &rep;
         int k;
         if (!kp && !before && (a->nk > 0 || a->second)) kp = mk_verify_plan_new();      /* the kept entries must be in a plan before the sweep runs, which leaves what the person unchecked (WP-2.2) */
+        for (k = 0; k < a->n; k++) if (!a->m[k].rasterise) mk_verify_plan_unkeep(kp, a->m[k].page, a->m[k].quads, a->m[k].n_quads, NULL, NULL);      /* 1.1: what the redaction before this one left and this one marks */
+        for (k = 0; k < a->nt; k++) mk_verify_plan_unkeep(kp, -1, NULL, 0, a->t[k].where, a->t[k].normalized);
         for (k = 0; kp && k < a->nk; k++) mk_verify_plan_add_kept(kp, a->kept[k].page, a->kept[k].q, a->kept[k].n, a->kept[k].where, a->kept[k].norm);
         mk_verify_plan_add_second(kp, a->second);
         for (k = 0; a->numbering != mk_reload_count(s) && k < a->nt; k++) a->t[k].object = 0;       /* the file was saved since the search: the place and the words decide, as before */

@@ -787,6 +787,8 @@ mk_status   mk_get_metadata(mk_session *s, const char *key, char *out, size_t ca
  * and quads (what the scan reported), a hit outside the pages by page -1, no quads and the place (mk_pii_info.where, "info:Author", "outline:title" ...). text is the hit's normalised string.
  * Call it on the plan that mk_redact_apply_ex returned (mk_redact_opts.plan_out), before mk_save. */
 mk_status   mk_verify_plan_add_kept(mk_verify_plan *p, int page0, const mk_quad *q, int n, const char *where, const char *text_utf8);
+/* 1.1: the opposite, for a redaction on top of one that is not saved yet: what it marks (a place on a page, or the place and text of a hit outside the pages) is no longer left on purpose. Before mk_redact_apply_ex. */
+void        mk_verify_plan_unkeep(mk_verify_plan *p, int page0, const mk_quad *q, int n, const char *where, const char *text_utf8);
 /* mk_verify_report_file writes that record (the report file of 5.6, setting WriteRedactionReport) to report_path from the report that mk_save returned with a verify plan; in_path and out_path name the files whose
  * SHA-256 it prints (either may be NULL), sanitize_json is the sanitise report of the redaction or NULL. Call it after mk_save succeeded. */
 mk_status   mk_verify_report_file(const char *report_path, const char *save_report_json, const char *in_path, const char *out_path, const char *sanitize_json);

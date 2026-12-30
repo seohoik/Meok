@@ -35,6 +35,7 @@ typedef struct { int font_subset_skipped; char font_subset_reason[24]; } mk_vopt
 int  mk_vp_add_area(struct mk_verify_plan *p, int page, const mk_quad *q, int n, int raster);
 int  mk_vp_add_expect(struct mk_verify_plan *p, const char *text_utf8, const char *type);
 void mk_vp_mark_global(struct mk_verify_plan *p, const char *text_utf8);         /* WP-4.6 (C145): mark an expect_gone target global (overrides any kept entry) */
+int  mk_vp_in_quads(const mk_quad *q, int n, float x, float y);
 void mk_vp_prune_kept(struct mk_verify_plan *p);                                 /* WP-4.6 (C145): drop kept entries whose text matches a global target */
 int  mk_vp_kept_matches_place(const mk_vp_kept *k, int page, const char *place_en); /* WP-4.6 (C145): 1 only when kept entry `k` authorises `place_en` (and `page` for page entries) */
 int  mk_vp_add_kept(struct mk_verify_plan *p, int page, const mk_quad *q, int n, const char *where, const char *text);

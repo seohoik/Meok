@@ -1671,6 +1671,7 @@ static LRESULT CALLBACK org_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         MINMAXINFO *mm = (MINMAXINFO *)lp;
         mm->ptMinTrackSize.x = S(900);
         mm->ptMinTrackSize.y = S(380);
+        if (st_active()) { mm->ptMaxTrackSize.x = S(4000); mm->ptMaxTrackSize.y = S(3000); }          /* a test of a large window does not depend on the screen */
         return 0;
     }
     case WM_ERASEBKGND: return 1;

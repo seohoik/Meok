@@ -13,6 +13,27 @@ mk_status mk_verify_plan_add_kept(struct mk_verify_plan *p, int page0, const mk_
     return mk_vp_add_kept(p, page0, q, n, where ? where : (page0 >= 0 ? "page" : ""), text_utf8) == 0 ? MK_OK : MK_E_INTERNAL;
 }
 
+static int covers(const mk_quad *q, int n, const mk_quad *of, int nof)                    /* the middle of one of these lies in one of those */
+{
+    int i;
+    for (i = 0; i < nof; i++) if (mk_vp_in_quads(q, n, (of[i].ulx + of[i].urx + of[i].llx + of[i].lrx) / 4, (of[i].uly + of[i].ury + of[i].lly + of[i].lry) / 4)) return 1;
+    return 0;
+}
+
+/* 1.1: what one redaction left on purpose and the next one marks has to go. The plan of both went on excusing it, so a copy that was still there counted as left on purpose. */
+void mk_verify_plan_unkeep(struct mk_verify_plan *p, int page0, const mk_quad *q, int n, const char *where, const char *text_utf8)
+{
+    int i, w = 0;
+    for (i = 0; p && i < p->n_kept; i++) {
+        mk_vp_kept *k = &p->kept[i];
+        int drop = page0 >= 0 ? k->page == page0 && k->q && q && (covers(q, n, k->q, k->n) || covers(k->q, k->n, q, n))
+                              : k->page < 0 && k->where && where && k->text && text_utf8 && !strcmp(k->where, where) && !strcmp(k->text, text_utf8);
+        if (drop) { free(k->q); free(k->where); free(k->text); mk_under_free(k->under); }
+        else p->kept[w++] = *k;
+    }
+    if (p) p->n_kept = w;
+}
+
 /* The plain-text record of design 5.6 beside a saved redaction: `save_report_json` is the report that mk_save wrote (its "verify" object is what the record is made of); the record names the
  * input and the output with their SHA-256 and never holds a removed value (T-VER-08). */
 mk_status mk_verify_report_file(const char *report_path, const char *save_report_json, const char *in_path, const char *out_path, const char *sanitize_json)

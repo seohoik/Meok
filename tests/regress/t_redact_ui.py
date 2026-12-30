@@ -393,6 +393,19 @@ def fine_wheel(d, state):
            ([] if state["organiser"]["size"] == 2 else ["a whole notch with Ctrl up gave size %d" % state["organiser"]["size"]])
 
 
+def left_then_taken(d, state):
+    """The number in a bookmark was unticked for the first redaction and ticked for the second one, both before the save: it is gone, and nothing counts as left on purpose."""
+    out = d / "in_가림.pdf"
+    if not out.exists():
+        return ["not saved: %r" % state["redact"]["dialog"].get("banner_text")]
+    return (["the number of the bookmark is in the file"] if b"345674" in content(out) else []) + (["something counts as left on purpose"] if state["redact"]["dialog"]["kept"] else []) + passed(d, state)
+
+
+def number_in_bookmark(path):
+    """One number on the page, another one in the title of a bookmark."""
+    make_pdf(path, [TWO[0], TWO[2]], extra=["<< /Type /Outlines /Count 1 /First 7 0 R /Last 7 0 R >>", "<< /Title (Resident %s) /Parent 6 0 R /Dest [3 0 R /Fit] >>" % B], root="/Outlines 6 0 R")
+
+
 def form_goes(d, state):
     return reads("Name:", gone=("1234568",))(d, state) + (["the number is in the file"] if b"1234568" in content(d / "out.pdf") else [])
 
@@ -459,6 +472,7 @@ CASES = {
     "select_all_table": (TABLE, OPEN + "cmd CmdSelectAll\nsleep 500\ncmd CmdMarkSelection\nsleep 300\n" + APPLY + END, cells_gone),
     "status_after_save": (TWO, OPEN + SCAN + APPLY + END, status_is(True)),
     "undo_then_save": (TWO, OPEN + SCAN + HOLD + UNDO + "drag-pt 1 41 168 200 168\nwait-idle 5000\ncmd CmdHighlight\nsleep 300\nwait-idle 5000\n" + SAVE + END, undone_then_saved),
+    "left_then_taken": (number_in_bookmark, OPEN + SCAN + "assert-pii hits 2\npii-row 2\nsleep 100\nassert-pii selected 1\n" + HOLD + SCAN + "dump-state second\nassert-pii selected 1\n" + HOLD + SAVE + END, left_then_taken),
     "undo_one_of_two": (TWO, OPEN + SCAN + "pii-row 2\nsleep 100\n" + HOLD + SCAN + HOLD + UNDO + SAVE + END, last_undone_then_saved),
     "repair_second_of_two": (TWO, OPEN + SCAN + "pii-row 2\nsleep 100\n" + HOLD + SCAN + HOLD + "red-test-leak 1 \"Resident %s end\"\nsleep 500\nwait-idle 5000\n" % B + SAVE + "dump-state failed\nvd-click fix\n"
                              "sleep 2000\nwait-idle 10000\nsleep 500\n" + END, second_repaired),
