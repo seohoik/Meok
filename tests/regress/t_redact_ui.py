@@ -153,11 +153,38 @@ def new_text_copied(d, state):
     return [] if "Busan" in s["text"] and "Busan" in s["clipboard"] else ["the page says Busan, the selection %r and the clipboard %r" % (s["text"], s["clipboard"])]
 
 
+def undone_then_saved(d, state):
+    """Apply, Ctrl+Z, another change, Ctrl+S: the document goes to its own file, which still says everything."""
+    c = content(d / "in.pdf")
+    bad = [] if A.encode() in c and B.encode() in c else ["the undone redaction is in the file"]
+    if b"/Highlight" not in c or state["annot"]["dirty"]:
+        bad.append("the highlight was not saved: %r" % state["redact"]["dialog"].get("banner_text"))
+    return bad
+
+
+def last_undone_then_saved(d, state):
+    """Two redactions, the second undone: the first is saved under the new name and proved, the second number stays."""
+    out = d / "in_가림.pdf"
+    if not out.exists():
+        return ["not saved: %r" % state["redact"]["dialog"].get("banner_text")]
+    c = content(out)
+    return (["the first redaction is not in the file"] if b"1234568" in c else []) + ([] if B.encode() in c else ["the undone redaction is in the file"]) + passed(d, state)
+
+
+def passed(d, state):
+    v = state["redact"]["dialog"]
+    return [] if v["banner"] == "pass" and v["passed"] else ["the result is %r: %r" % (v["banner"], v.get("banner_text"))]
+
+
 TWO = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Resident %s end" % B), (40, 620, 12, "Signed by Alice Example today")]
 TABLE = [(30 + 70 * (i % COLS), 760 - 18 * (i // COLS), 8, "C%03d" % i) for i in range(ROWS * COLS)]
 ODD_MARK = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Other 900101 # 1234567 end")]                # a number sign is no mark of the search
 # what an edit of the line at y = 700 looks like: into the mode, a click on the line, the new text, Enter, out of the mode
 EDIT = "cmd CmdEditText\nclick-pt 1 60 88\nsleep 200\nwait-idle 5000\nclear\ntype \"%s\"\nsleep 200\nkey Enter\nsleep 300\nwait-idle 5000\nkey Esc\nsleep 100\nwait-idle 5000\n"
+# a redaction that is applied and not saved yet; the save after it
+HOLD = "red-hold-save 1\ncmd CmdRedactApply\nsleep 300\nred-confirm ok\nsleep 500\nwait-idle 10000\nsleep 300\nred-hold-save 0\n"
+UNDO, REDO = ("cmd %s\nsleep 300\nwait-idle 5000\n" % c for c in ("CmdUndo", "CmdRedo"))
+SAVE = "cmd CmdSave\nsleep 1200\nwait-idle 10000\nsleep 500\n"
 # name: (page, script, check); page: the lines of one page, a list of such pages, or a function that writes the file
 CASES = {
     "click_is_for_the_tool": (TWO, OPEN + "zoom fit-page\n" + SCAN + "pii-button close\nsleep 200\ncmd CmdEditText\nclick-pt 1 150 88\nsleep 300\nwait-idle 5000\ndump-state edit\nkey Esc\nsleep 100\nkey Esc\n"
@@ -171,8 +198,12 @@ CASES = {
     "name_during_search": (TWO, OPEN + "pii-delay 1200\ncmd CmdPiiScan\nsleep 200\npii-focus name\ntype \"Alice Example\"\npii-button plus\npii-delay 0\nsleep 1800\nwait-idle 10000\n" + END, name_found),
     "form_not_read": (deep_form, OPEN + SCAN + END, said_incomplete),
     "possible_number": (ODD_MARK, OPEN + SCAN + APPLY.replace("vd-click close\nsleep 200\n", "") + END, possible_number),
+    "redo_then_save": (TWO, OPEN + SCAN + HOLD + UNDO + REDO + SAVE + END, passed),
+    "clean_after_apply": (TWO, OPEN + SCAN + HOLD + "red-open-confirm san\nsleep 300\nred-confirm ok\nsleep 800\nwait-idle 10000\nsleep 300\n" + SAVE + END, passed),
     "select_all_table": (TABLE, OPEN + "cmd CmdSelectAll\nsleep 500\ncmd CmdMarkSelection\nsleep 300\n" + APPLY + END, cells_gone),
     "status_after_save": (TWO, OPEN + SCAN + APPLY + END, status_is(True)),
+    "undo_then_save": (TWO, OPEN + SCAN + HOLD + UNDO + "drag-pt 1 41 168 200 168\nwait-idle 5000\ncmd CmdHighlight\nsleep 300\nwait-idle 5000\n" + SAVE + END, undone_then_saved),
+    "undo_one_of_two": (TWO, OPEN + SCAN + "pii-row 2\nsleep 100\n" + HOLD + SCAN + HOLD + UNDO + SAVE + END, last_undone_then_saved),
     "status_other_file": (TWO, OPEN + SCAN + APPLY + "open other.pdf\nwait-idle 20000\nsleep 300\n" + END, status_is(False)),
 }
 

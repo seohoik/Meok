@@ -33,6 +33,7 @@ typedef struct {
     unsigned doc;
     int      op, page, id, kind, nq, fmt, overwrite, backup, has_rgb;      /* page: 0-based */
     int      view;                        /* 1.1: the page on the screen when the job was sent (0-based): its comments are read at once, those of the others in slices */
+    int      redacted;                    /* 1.1, a save: what the window believed when it chose the name: is a redaction waiting in the document? */
     mk_quad *q;
     mk_rect  r;
     float    x, y, size, rgb[3];
@@ -50,6 +51,7 @@ typedef struct {
     AItem   *items;
     int      known;                       /* 1.0.3: the job had a session: the next four and the list say what is in the document */
     int      dirty, can_undo, can_redo, expect;
+    int      redacted;                    /* 1.1: a redaction is in the document and not in a file yet */
     char     undo_title[48], done_title[48];
     int      sel_page, sel_id, sel_kind;  /* an annotation just made: select it (page 1-based) */
     char     path[1040];
@@ -254,12 +256,18 @@ static int job_run(mk_session *s, void *arg)
     case AJ_IMAGE: st = mk_annot_add_image(s, j->page, j->r, j->path, &id); break;
     case AJ_SET: st = mk_annot_set(s, j->page, j->id, "contents", j->text); break;
     case AJ_DELETE: st = mk_annot_delete(s, j->page, j->id); break;
-    case AJ_UNDO: st = mk_undo(s); scan = 1; break;
-    case AJ_REDO: st = mk_redo(s); scan = 1; break;
+    case AJ_UNDO: st = mk_undo(s); scan = 1; if (st == MK_OK) red_plan_moved(r->done_title, 0); break;
+    case AJ_REDO: st = mk_redo(s); scan = 1; if (st == MK_OK && (title = mk_undo_title(s))) red_plan_moved(title, 1); break;
     case AJ_SAVE: {
         mk_save_opts o;
         mk_json_out vrep;
         int wipe;
+        if (j->redacted != red_plan_pending()) {                    /* 1.1: an undo or a redo was still on its way when the person pressed the key: the name, the copy in the backup folder and the check were chosen for the other state */
+            snprintf(r->code, sizeof r->code, "STALE");
+            snprintf(r->msg, sizeof r->msg, "the document changed while the save was asked for");
+            whole = 1;
+            break;
+        }
         mk_save_opts_init(&o);
         o.keep_locked_copy = 0;                                  /* WP-2.4 (C27): a refused save leaves no .~mk<pid>.tmp behind */
         o.allow_overwrite = j->overwrite;
@@ -282,7 +290,8 @@ static int job_run(mk_session *s, void *arg)
     case AJ_SYNC: scan = 1; break;                                 /* WP-1.20: a job of dialogs.c changed the document: read the state and the list again */
     default: break;
     }
-    if (st != MK_OK) {
+    if (r->code[0]) { }                                              /* said above: nothing was done */
+    else if (st != MK_OK) {
         const char *e = mk_last_error(s), *colon = e ? strchr(e, ':') : NULL;
         snprintf(r->code, sizeof r->code, "%.*s", colon ? (int)(colon - e) : 0, e ? e : "");
         snprintf(r->msg, sizeof r->msg, "%s", colon ? colon + 2 : (e ? e : ""));
@@ -298,6 +307,7 @@ static int job_run(mk_session *s, void *arg)
     if (j->op == AJ_EXPORT || j->op == AJ_SAVE) snprintf(r->path, sizeof r->path, "%s", j->path ? j->path : "");
     if (j->op != AJ_EXPORT) {
         r->known = 1;
+        r->redacted = red_plan_pending();
         r->dirty = mk_is_dirty(s); r->can_undo = mk_can_undo(s); r->can_redo = mk_can_redo(s);
         title = mk_undo_title(s);
         snprintf(r->undo_title, sizeof r->undo_title, "%s", title && r->can_undo ? title : "");
@@ -338,7 +348,7 @@ static void submit(AJob *j)
     if (j->op != AJ_LIST && j->op != AJ_SYNC && j->op != AJ_EXPORT && frame_doc_busy()) { job_free(j); return; }     /* 1.0.1: it would run between a redaction and its save */
     j->doc = frame_doc();
     j->view = canvas_page() - 1;
-    if (j->op == AJ_SAVE) ua.saving++;
+    if (j->op == AJ_SAVE) { ua.saving++; j->redacted = red_redacted_unsaved(); }
     if (changes(j->op, j->nq)) ua.changing++;
     if (!settings_get("AnnotAuthor", j->author, sizeof j->author)) j->author[0] = 0;
     ua.busy++;
@@ -470,6 +480,7 @@ void annot_on_result(void *p)
         return;
     }
     ua.dirty = r->dirty; ua.can_undo = r->can_undo; ua.can_redo = r->can_redo;
+    red_pending_is(r->redacted);
     /* WP-1.20: a dialog changed the document and the journal says nothing is unsaved: the journal of a session stops counting after an operation that was abandoned (finding in the
      * build note), so the change would not be saved and closing would not ask. The window then goes by what it did itself until the next save or open. */
     if (r->op == AJ_SYNC && r->expect && !r->dirty) ua.forced = 1;

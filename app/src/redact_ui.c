@@ -489,6 +489,15 @@ const wchar_t *red_status_text(void)
     return t;
 }
 
+/* 1.1: every answer about the document says whether a redaction waits in it: after Ctrl+Z there is none, a save goes back to the document's own name and is not checked against marks that are gone,
+ * and Ctrl+Y brings both back. */
+void red_pending_is(int on)
+{
+    if (rd.applying || on == rd.redacted_unsaved) return;
+    rd.redacted_unsaved = on;
+    if (!on && !vd_open()) vd_reset_result();
+}
+
 int red_redacted_unsaved(void) { return rd.redacted_unsaved && canvas_state() == 2; }
 
 /* ------------------------------------------------------------------ apply */
@@ -516,7 +525,8 @@ static int apply_job(mk_session *s, void *arg)
         mk_redact_opts ro;
         mk_json_out red, rep, all;
         mk_status st;
-        struct mk_verify_plan *plan = a->n > 0 ? red_plan_take() : NULL;      /* the plan of an earlier apply that is still unsaved is extended, so that its strings are still proved */
+        const struct mk_verify_plan *before = red_save_plan();                /* the plan of an earlier apply that is still unsaved: a copy of it is extended, so that its strings are still proved */
+        struct mk_verify_plan *kp = mk_verify_plan_copy(before);              /* 1.1: a copy, because Ctrl+Z goes back to the state that the earlier plan speaks of; also for a cleaning, which left the earlier redaction unchecked */
         double t0 = app_ms();
         while (a->delay > 0 && !a->prog->abort) { Sleep(10); a->delay -= 10; }          /* a test makes an apply long enough to cancel */
         mk_json_init(&red); mk_json_init(&rep); mk_json_init(&all);
@@ -524,28 +534,25 @@ static int apply_job(mk_session *s, void *arg)
         san.targets = a->t; san.n_targets = a->nt;
         memset(&ro, 0, sizeof ro);
         ro.raster_dpi = a->dpi; ro.san = &san; ro.san_report = &rep;
-        struct mk_verify_plan *kp = plan;                                  /* the kept entries must be in a plan before the sweep runs, which leaves what the person unchecked (WP-2.2) */
-        int k, fresh;
-        if (!kp && (a->nk > 0 || a->second)) kp = mk_verify_plan_new();
-        fresh = kp != plan;
+        int k;
+        if (!kp && !before && (a->nk > 0 || a->second)) kp = mk_verify_plan_new();      /* the kept entries must be in a plan before the sweep runs, which leaves what the person unchecked (WP-2.2) */
         for (k = 0; kp && k < a->nk; k++) mk_verify_plan_add_kept(kp, a->kept[k].page, a->kept[k].q, a->kept[k].n, a->kept[k].where, a->kept[k].norm);
         mk_verify_plan_add_second(kp, a->second);
         for (k = 0; a->numbering != mk_reload_count(s) && k < a->nt; k++) a->t[k].object = 0;       /* the file was saved since the search: the place and the words decide, as before */
         if (a->n > 0) { ro.plan_out = &kp; san.plan = kp; }
         else san.plan = kp;
         if (a->prog->abort) st = MK_E_CANCELLED;
+        else if ((before && !kp) || !red_plan_room()) st = MK_E_INTERNAL;
         else if (a->n > 0) st = mk_redact_apply_ex(s, a->m, a->n, &ro, &red, a->prog);
         else st = mk_sanitize(s, &san, &rep);
-        if (a->n > 0 && !(st != MK_OK && fresh)) plan = kp;
-        else if (kp && (a->n == 0 || fresh)) mk_verify_plan_free(kp);        /* a sanitise without marks has no plan to prove (reported as not verified); a failed apply keeps no plan of its own */
         if (st != MK_OK) {
-            if (plan) red_plan_hold(plan);
-            err_split(a->prog->abort ? "APPLY_CANCELLED: cancelled" : mk_last_error(s), m->code, sizeof m->code, m->msg, sizeof m->msg);
+            mk_verify_plan_free(kp);
+            err_split(a->prog->abort ? "APPLY_CANCELLED: cancelled" : (before && !kp) ? "INTERNAL: out of memory" : mk_last_error(s), m->code, sizeof m->code, m->msg, sizeof m->msg);
             if (!strcmp(m->code, "CANCELLED")) snprintf(m->code, sizeof m->code, "APPLY_CANCELLED");
         } else {
             m->ok = 1;
-            red_report_sanitise(mk_json_complete(&rep) ? mk_json_cstr(&rep) : NULL);
-            red_plan_hold(plan);                                       /* NULL for a sanitise without marks: that save is reported as not verified */
+            if (a->n == 0 && !before) { mk_verify_plan_free(kp); kp = NULL; }      /* a cleaning without marks has nothing to prove: that save is reported as not verified */
+            red_plan_push(kp, mk_json_complete(&rep) ? mk_json_cstr(&rep) : NULL);
             mk_json_begin_object(&all);
             mk_json_key(&all, "red");
             if (a->n > 0 && mk_json_complete(&red)) mk_json_raw(&all, mk_json_cstr(&red)); else mk_json_null(&all);

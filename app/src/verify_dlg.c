@@ -5,7 +5,7 @@
  * item with its place and its fix, one primary button). Like the other dialogs of the shell they are popup windows that a test shows off-screen and
  * never activates; a person gets them modal over the frame.
  *
- * The doc thread's half (red_plan_hold, red_save_plan, red_save_done) is called by the save job of annot_ui.c: the plan of the last redaction is
+ * The doc thread's half (red_plan_push, red_save_plan, red_save_done) is called by the save job of annot_ui.c: the plan of the last redaction is
  * attached to mk_save_opts.verify there, and the answer of the save (status, the verifier's report) is posted to the panel window as RM_SAVE.
  * WP-1.8: until the verifier is merged the plan is NULL, mk_save verifies nothing and the result dialog says so in amber; it never says "검증 완료"
  * without a report that says the verifier passed. The report's shape is read in vd_parse() only (one place to adapt). */
@@ -50,15 +50,17 @@ static struct {
     HFONT    bold;
 } vd;
 
-/* the doc thread's side: the plan of the redaction that waits to be saved. Only the doc thread touches these three (the apply job, the save job, red_plan_take). */
-static struct mk_verify_plan *g_plan, *g_lent;
-static int g_pending;
-static unsigned g_pending_doc;
+/* The doc thread's side: the redactions (and the cleaning for sharing) that wait to be saved, one step for each operation of the journal, the last one on top, and the ones that were undone.
+ * 1.1: it was one plan, and Ctrl+Z left it in place: every save after that was checked against marks that were gone again, failed, and wrote nothing. A step holds what the file must satisfy in the
+ * state after it: the plan of the step before it is copied and extended. NULL: nothing was marked, the file was only cleaned. Only the doc thread touches them. */
+typedef struct { struct mk_verify_plan *plan; char *san; } PlanStep;
+static PlanStep *g_done, *g_undone;
+static int g_ndone, g_nundone, g_cdone, g_cundone;
+static unsigned g_step_doc;
 
 /* The record of 5.6 beside the output (setting WriteRedactionReport, the box of the confirmation): asked for by the UI thread before the jobs, written by the save job's doc thread after the save. */
 static volatile LONG g_report_on;
 static char g_report_in[1040];
-static char *g_san_json;
 
 void red_report_request(int on, const char *in_path_utf8)
 {
@@ -66,38 +68,73 @@ void red_report_request(int on, const char *in_path_utf8)
     InterlockedExchange(&g_report_on, on != 0);
 }
 
-void red_report_sanitise(const char *json) { free(g_san_json); g_san_json = json ? rd_dup(json) : NULL; }
-
-void red_plan_hold(struct mk_verify_plan *plan)
+static void steps_clear(PlanStep *st, int *n)
 {
-    if (g_plan && g_plan != plan) mk_verify_plan_free(g_plan);
-    g_plan = plan; g_pending = 1; g_pending_doc = dt_job_doc();
-    g_lent = NULL;
+    int i;
+    for (i = 0; i < *n; i++) { if (st[i].plan) mk_verify_plan_free(st[i].plan); free(st[i].san); }
+    *n = 0;
 }
 
-struct mk_verify_plan *red_plan_take(void)                                   /* a second apply on the same unsaved redaction extends the plan: the first marks' strings must still be proved */
+static int step_add(PlanStep **st, int *n, int *cap, PlanStep one)
 {
-    struct mk_verify_plan *p = g_pending && g_pending_doc == dt_job_doc() ? g_plan : NULL;
-    if (p) g_plan = NULL;
-    g_lent = p;
-    return p;
+    if (*n == *cap) {
+        int nc = *cap ? *cap * 2 : 8;
+        PlanStep *ns = (PlanStep *)realloc(*st, (size_t)nc * sizeof *ns);
+        if (!ns) return 0;
+        *st = ns; *cap = nc;
+    }
+    (*st)[(*n)++] = one;
+    return 1;
 }
 
-void red_plan_back(void) { if (g_lent && !g_plan) g_plan = g_lent; g_lent = NULL; }
+static void steps_of_this_doc(void)
+{
+    if (g_step_doc == dt_job_doc()) return;
+    steps_clear(g_done, &g_ndone); steps_clear(g_undone, &g_nundone);
+    g_step_doc = dt_job_doc();
+}
 
-const struct mk_verify_plan *red_save_plan(void) { return g_pending && g_pending_doc == dt_job_doc() ? g_plan : NULL; }
+int red_plan_pending(void) { steps_of_this_doc(); return g_ndone > 0; }
+const struct mk_verify_plan *red_save_plan(void) { return red_plan_pending() ? g_done[g_ndone - 1].plan : NULL; }
+
+/* Room for one more step, asked for before the document is touched: a redaction whose plan could not be kept would be saved unchecked. */
+int red_plan_room(void)
+{
+    PlanStep none = {NULL, NULL};
+    steps_of_this_doc();
+    if (!step_add(&g_done, &g_ndone, &g_cdone, none)) return 0;
+    g_ndone--;
+    return 1;
+}
+
+void red_plan_push(struct mk_verify_plan *plan, const char *san_json)          /* a redaction or a cleaning was applied: what had been undone can no longer be redone */
+{
+    PlanStep one = {plan, san_json ? rd_dup(san_json) : NULL};
+    steps_of_this_doc();
+    steps_clear(g_undone, &g_nundone);
+    step_add(&g_done, &g_ndone, &g_cdone, one);
+}
+
+void red_plan_moved(const char *title, int redo)                                /* the journal went back over a step, or forward again */
+{
+    if (strcmp(title, "redact") && strcmp(title, "sanitize")) return;
+    steps_of_this_doc();
+    if (redo ? g_nundone > 0 : g_ndone > 0) {
+        PlanStep one = redo ? g_undone[g_nundone - 1] : g_done[g_ndone - 1];
+        if (redo ? step_add(&g_done, &g_ndone, &g_cdone, one) : step_add(&g_undone, &g_nundone, &g_cundone, one)) { if (redo) g_nundone--; else g_ndone--; }
+    }
+}
 
 void red_save_done(unsigned doc, int status, const char *report_json, const char *path, const char *last_error)
 {
     RMsg *m;
-    if (!g_pending) return;
-    if (g_pending_doc != doc) { if (g_plan) mk_verify_plan_free(g_plan); g_plan = NULL; g_pending = 0; return; }
+    if (doc != dt_job_doc() || !red_plan_pending()) return;
     m = (RMsg *)calloc(1, sizeof *m);
     if (!m) return;
     m->kind = RM_SAVE; m->doc = doc;
     m->ok = status == MK_OK;
     m->b = status == MK_E_VERIFY_FAILED;
-    m->c = g_plan == NULL;                                                         /* no plan (a sanitise without marks): nothing was verified */
+    m->c = red_save_plan() == NULL;                                                         /* no plan (a sanitise without marks): nothing was verified */
     snprintf(m->path, sizeof m->path, "%s", path ? path : "");
     if (!m->ok) err_split(last_error, m->code, sizeof m->code, m->msg, sizeof m->msg);
     m->json = rd_dup(report_json ? report_json : "");
@@ -105,10 +142,10 @@ void red_save_done(unsigned doc, int status, const char *report_json, const char
         char rp[1100], *sfx = app_w_to_utf8(rs(R_SFX_REPORT));                               /* WP-2.9c (C83): .가림보고서.txt or .redaction-report.txt */
         snprintf(rp, sizeof rp, "%s%s", path ? path : "", sfx ? sfx : ".txt");
         free(sfx);
-        if (mk_verify_report_file(rp, report_json, g_report_in[0] ? g_report_in : NULL, path, g_san_json) == MK_OK) { snprintf(m->msg, sizeof m->msg, "%s", rp); m->a = 1; }
+        if (mk_verify_report_file(rp, report_json, g_report_in[0] ? g_report_in : NULL, path, g_done[g_ndone - 1].san) == MK_OK) { snprintf(m->msg, sizeof m->msg, "%s", rp); m->a = 1; }
     }
     if (m->ok) { PurgeStat s; m->backups = settings_backups_of(g_report_in, 0, &s); }                  /* 1.0.3: an earlier save of the original left copies that still hold everything */
-    if (m->ok) { if (g_plan) mk_verify_plan_free(g_plan); g_plan = NULL; g_pending = 0; }
+    if (m->ok) { steps_clear(g_done, &g_ndone); steps_clear(g_undone, &g_nundone); }                    /* the journal begins anew with the saved file */
     if (!dt_post_to(pii_hwnd(), WM_MK_RED, m)) { free(m->json); free(m); }
 }
 

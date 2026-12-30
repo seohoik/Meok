@@ -480,6 +480,7 @@ void mk_close(mk_session *s) { free_session(s); }
 /* ---------------------------------------------------------------- simple accessors */
 
 int mk_reload_count(mk_session *s) { return s ? s->reloads : 0; }
+int mk_change_count(mk_session *s) { return s ? s->generation : -1; }
 
 int mk_page_count(mk_session *s)
 {

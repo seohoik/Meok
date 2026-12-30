@@ -148,6 +148,7 @@ void        red_apply_open(int sanitise_only);              // the confirmation 
 int         red_busy(void);                                 // 1.0.1: a redaction is being applied, or the file it goes to is being written
 int         red_confirm_stop(void);                         // 1.0.1: before the document goes: 1 nothing is under way, 2 the person said go on and lose it, 0 no
 void        red_stop(void);                                 // 1.0.1: ends a redaction that is being applied
+void        red_pending_is(int on);                         // 1.1: what the doc thread says about that after an undo, a redo or any other change
 int         red_redacted_unsaved(void);                     // a redaction was applied and not yet saved: Ctrl+S must not overwrite the original
 int         red_same_file(const wchar_t *a, const wchar_t *b);   // WP-4.8: one file under two names (same path, or same volume and file index)
 int         red_confirm_overwrite(HWND owner);               // WP-4.8 (C152): the one question before a redacted document goes over its original (Save As, the organiser); 1 = yes
@@ -180,11 +181,11 @@ void        vd_note_warning(int code_id, const wchar_t *text);  // the apply's w
 /* the doc thread's side of the save (annot_ui.c calls these inside its AJ_SAVE job) */
 const struct mk_verify_plan *red_save_plan(void);           // the plan of the last redaction, or NULL
 void        red_save_done(unsigned doc, int status, const char *report_json, const char *path, const char *last_error);
-void        red_plan_hold(struct mk_verify_plan *plan);     // the apply job keeps the plan until the save
+int         red_plan_pending(void);                         // 1.1: a redaction or a cleaning is in the document and not in a file yet
+int         red_plan_room(void);                            // 1.1: 0 when there is no memory to keep the plan of one more redaction
+void        red_plan_push(struct mk_verify_plan *plan, const char *san_json);   // the apply job hands over what the file must satisfy now (NULL: only cleaned) and the sanitise report that the record lists
+void        red_plan_moved(const char *title, int redo);    // 1.1: undo and redo of the operation with this title take the plan with them
 void        red_report_request(int on, const char *in_path_utf8);   // the record of 5.6 beside the next save of this redaction (the confirmation's box)
-void        red_report_sanitise(const char *json);          // the apply job: the sanitise report that the record lists
-void red_plan_back(void);                                  // 1.0.3: the job that took it was cut off by an error: it is held as before
-struct mk_verify_plan *red_plan_take(void);                 // the held plan, for a second apply to extend; the caller holds it again
 
 /* helpers */
 char       *rd_dup(const char *s);

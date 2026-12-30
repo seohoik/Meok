@@ -900,7 +900,7 @@ static void do_org_save(const OJob *j)
             st = mk_save(dt.s, j->path, &o, o.verify ? &vrep : NULL, NULL);
             dt.org_applied = 0;
             rec_dt_after_save(wipe, st == MK_OK, j->path);
-            if (o.verify) red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(dt.s) : "");
+            if (red_plan_pending()) red_save_done(j->doc, (int)st, mk_json_complete(&vrep) ? mk_json_cstr(&vrep) : "", j->path, st != MK_OK ? mk_last_error(dt.s) : "");
             mk_json_free(&vrep);
             r->save_ms = app_ms() - t1;
             if (st != MK_OK && applied) { if (mk_undo(dt.s) == MK_OK) r->undone = 1; }
@@ -1054,7 +1054,7 @@ static void cut_off(Run *r, unsigned posted)
     int told = dt.n_posted != posted;                        /* the job had answered before the error */
     dt.n_cut++;
     dt.cut = 1;
-    if (r->kind == J_USER || r->kind == J_ORG) { red_plan_back(); if (dt.s) { mk_after_cutoff(dt.s); if (dt.org_applied) mk_guarded(undo_plan, NULL); dt.npages = mk_page_count(dt.s); } dt.org_applied = 0; dl_clear(); }      /* the page plan is still on the screen: it must not be applied twice */
+    if (r->kind == J_USER || r->kind == J_ORG) { if (dt.s) { mk_after_cutoff(dt.s); if (dt.org_applied) mk_guarded(undo_plan, NULL); dt.npages = mk_page_count(dt.s); } dt.org_applied = 0; dl_clear(); }      /* the page plan is still on the screen: it must not be applied twice */
     if (r->kind == J_OPEN || r->kind == J_CLOSE) {           /* nothing of the session can be trusted, not even to be freed */
         dt.s = NULL; dt.clone = NULL;
         memset(dt.dl, 0, sizeof dt.dl);

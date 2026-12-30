@@ -797,6 +797,12 @@ mk_status   mk_verify_report_file(const char *report_path, const char *save_repo
 mk_status   mk_verify_plan_add_expect(mk_verify_plan *p, const char *text_utf8);
 void        mk_verify_plan_set_cleanup(mk_verify_plan *p, int on);
 
+/* ===== 1.1 additions: what the window needs so that a mark is never applied to a page that has changed under it =====
+ * mk_change_count: a number that goes up with every change of the document, undo, redo and save that replaced it: what was read from the pages is good as long as it is the same (mk_session.c).
+ * mk_verify_plan_copy: a plan of its own with the same contents, NULL without memory (mk_verify_pub.c). */
+int             mk_change_count(mk_session *s);
+mk_verify_plan *mk_verify_plan_copy(const mk_verify_plan *p);
+
 /* ===== WP-2.2 addition (mk_sweep.c): the sweep =====
  * After the marks, the clean-up and the sanitise step (inside the same "redact" journal operation; also at the end of mk_sanitize), one sweep reads every object of the file that is not a
  * content stream: the trailer and each indirect object, dictionaries and arrays at any depth, objects that nothing points to. A string that holds a confirmed string (the strings of the marks
