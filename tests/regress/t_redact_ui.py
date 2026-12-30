@@ -108,7 +108,7 @@ def possible_number(d, state):
 
 TWO = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Resident %s end" % B), (40, 620, 12, "Signed by Alice Example today")]
 TABLE = [(30 + 70 * (i % COLS), 760 - 18 * (i // COLS), 8, "C%03d" % i) for i in range(ROWS * COLS)]
-ODD_MARK = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Other 900101 : 1234567 end")]                # a colon is no mark of the search
+ODD_MARK = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Other 900101 # 1234567 end")]                # a number sign is no mark of the search
 # name: (page, script, check)
 CASES = {
     "mask_after_search": (TWO, OPEN + SCAN + "pii-button rrn7\nsleep 300\nwait-idle 10000\n" + APPLY + END, digits_gone),

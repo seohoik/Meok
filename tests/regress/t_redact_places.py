@@ -182,7 +182,8 @@ def main():
         make_pdf(work / "names_300.pdf", marks=[", ".join(n + " 이력서" for n in many)], notes=[roster(many)])
         make_pdf(work / "same_name.pdf", marks=[label(NAMES[0]), label(NAMES[0])])
         make_pdf(work / "cells.pdf", cells(120))
-        make_pdf(work / "cells_strict.pdf", cells(120))
+        for name in ("odd_mark", "odd_mark_strict"):                                           # a number sign between the halves is no mark of the search
+            make_pdf(work / (name + ".pdf"), "BT /F1 12 Tf 40 700 Td (Other 900101 # 1234567 end) Tj ET")
         for name in ("low_strict", "low_chosen"):                                              # the slash makes the second number a low-confidence find
             make_pdf(work / (name + ".pdf"), "BT /F1 12 Tf 40 700 Td (Resident no. 900101-1234568, other 900101 / 1234567 end) Tj ET")
         make_pdf(work / "clean.pdf", "BT /F1 12 Tf 40 700 Td (Resident no. 900101-1234568 tel 010-1111-2222, invoice 2026-0412-1234567, sum 1,234,567) Tj ET")
@@ -196,8 +197,9 @@ def main():
             lambda: case("rich_text", ["--pii", "phone", "--sanitize", "hits", *box], 0, ["010-77", "77-8888"], ["See the file"]),
             lambda: case("names_300", ["--pii", "name", "--sanitize", "hits", *box], 0, many),
             lambda: unticked("same_name"),
-            lambda: case("cells", ["--pii", "rrn,phone", *box], 0, second=1, page=1),
-            lambda: case("cells_strict", ["--pii", "rrn,phone", "--strict", *box], 5, second=1),
+            lambda: case("cells", ["--pii", "rrn,phone", *box], 0, ["234568"], ["900101"], second=0),
+            lambda: case("odd_mark", ["--pii", "rrn,phone", *box], 0, second=1, page=1),
+            lambda: case("odd_mark_strict", ["--pii", "rrn,phone", "--strict", *box], 5, second=1),
             lambda: case("low_strict", ["--pii", "rrn", "--strict"], 5, ["234568"], ["1234567"], second=0),
             lambda: case("low_chosen", ["--pii", "rrn", "--strict", "--accept", "high,medium"], 0, ["234568"], ["1234567"], second=0),
             lambda: case("clean", ["--pii", "rrn,phone", "--strict"], 0, ["234568", "1111-2222"], second=0),
