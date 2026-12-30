@@ -2601,16 +2601,24 @@ static BOOL CALLBACK scale_child(HWND c, LPARAM lp)
 {
     int *a = (int *)lp;                                              /* a[0]: from this dpi, a[1]: to this one */
     RECT r;
-    wchar_t cls[24] = L"";
+    wchar_t cls[24] = L"", *typed = NULL;
+    DWORD sel = 0;
     if (GetParent(c) != dg.win) return TRUE;                         /* the box inside a combo box goes with it */
     GetWindowRect(c, &r);
     MapWindowPoints(NULL, dg.win, (POINT *)&r, 2);
     r.left = MulDiv(r.left, a[1], a[0]); r.top = MulDiv(r.top, a[1], a[0]); r.right = MulDiv(r.right, a[1], a[0]); r.bottom = MulDiv(r.bottom, a[1], a[0]);
     GetClassNameW(c, cls, 24);
-    if (!_wcsicmp(cls, L"ComboBox")) r.bottom = r.top + S(220);     /* the height of a combo box is that of its list */
+    if (!_wcsicmp(cls, L"ComboBox")) {
+        r.bottom = r.top + S(220);                                   /* the height of a combo box is that of its list */
+        if ((GetWindowLongPtrW(c, GWL_STYLE) & 3) == CBS_DROPDOWN) {  /* Windows puts a similar entry of the list in the place of what was typed when the box changes its size: "Draft" became "DRAFT" */
+            int n = GetWindowTextLengthW(c);
+            if ((typed = (wchar_t *)calloc((size_t)n + 1, sizeof *typed)) != NULL) { GetWindowTextW(c, typed, n + 1); sel = (DWORD)SendMessageW(c, CB_GETEDITSEL, 0, 0); }
+        }
+    }
     SendMessageW(c, WM_SETFONT, (WPARAM)frame_font(), FALSE);
     if (!_wcsicmp(cls, L"Edit") && (GetWindowLongPtrW(c, GWL_STYLE) & ES_MULTILINE)) SendMessageW(c, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(S(6), S(6)));
     SetWindowPos(c, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (typed) { SetWindowTextW(c, typed); SendMessageW(c, CB_SETEDITSEL, 0, (LPARAM)sel); free(typed); }
     return TRUE;
 }
 
