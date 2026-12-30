@@ -16,12 +16,12 @@
  *   - with PDF_CLEAN_STRUCTURE_KEEP it rebuilds the parent tree in page order (an unsorted number tree) and mishandles pages
  *     without /StructParents; a pure reorder does not change the structure tree at all    -> always DROP, and the original tree is
  *     put back when every page stays exactly once.
- * pdf_graft_page copies no annotations (B5): links and bookmarks of added pages are recreated, layers brought along by mk_pages_graft.c, annotations and fields
+ * pdf_graft_page copies no annotations (B5): links and bookmarks of added pages are recreated, comments and layers brought along by mk_pages_graft.c, form fields and other annotations
  * flattened first. What a removed page leaves behind in the rest of the file is the business of mk_pages_gone.c (1.1).
  *
  * Order of work inside the operation (apply_body): 1 labels of every source are read, 2 the final labels, 3 the form, and every action
  * that names a page which goes, are pruned, 4 the catalog is taken aside, 5 pages that are not in the page tree yet (copies of repeated
- * pages, blank pages, grafted pages with their layers) are appended at its end, 6 pdf_rearrange_pages, 7 the catalog is put
+ * pages, blank pages, grafted pages with their comments and layers) are appended at its end, 6 pdf_rearrange_pages, 7 the catalog is put
  * back (bookmarks pruned, structure tree kept or dropped), 8 bookmarks and links of grafted pages, 9 page labels and rotations, 10 what
  * still leads to a removed page is cut.  B1 holds (everything runs in mk_run_op); B2 does not arise (mk_save subsets fonts). */
 #include <stdio.h>
@@ -280,8 +280,7 @@ static mk_status attach_bytes(mk_session *s, unsigned char *bytes, size_t len, c
             if (!needs_pw && !wrong_pw) {
                 src->pages = fz_count_pages(ctx, doc);
                 if (src->pages < 1) fz_throw(ctx, FZ_ERROR_FORMAT, "the document has no pages");
-                mk_before_bake(ctx, pdf, 1, 1);
-                pdf_bake_document(ctx, pdf, 1, 1);         /* 5.10 step 2: annotations and fields become part of their pages */
+                mk_bake_source(ctx, pdf);                  /* 5.10 step 2: fields, and annotations that are no comments (1.1), become part of their pages */
             }
             src->bytes = bytes;                            /* the stream reads from it until the document is dropped */
             bytes = NULL;
@@ -1079,6 +1078,7 @@ static void apply_body(fz_context *ctx, mk_session *s, void *vp)
                     } else {
                         if (!w.map[e->src]) w.map[e->src] = pdf_new_graft_map(ctx, pdf);
                         w.opage[w.nopage] = mk_graft_page(ctx, w.map[e->src], pdf, s->sources[e->src]->pdf, e->page);
+                        mk_graft_comments(ctx, w.map[e->src], pdf, w.opage[w.nopage], s->sources[e->src]->pdf, e->page, w.first_dst[e->src][e->page] != i);
                         foreign = 1;
                     }
                 } else {

@@ -1,9 +1,14 @@
-/* mk_pages_graft.c: what a page of another file brings along besides its content (1.1): its place in the page tree, and the layers that its content belongs to.
+/* mk_pages_graft.c: what a page of another file brings along besides its content (1.1): its place in the page tree, its comments, and the layers that its content belongs to.
  *
  * Layers. The content of a page names the layers (optional content groups) that it belongs to, and the copy of the page brings copies of those objects along, but which of them are
  * switched off is said in the catalog of the file. Without it every layer was visible in the result: a draft watermark, a second language or an answer key that nobody saw in the file
  * was suddenly on the page. So the groups that the copied pages use are entered in the catalog of the result, on or off as the file shows them when it is opened, with their place in the list of
- * layers, their locks and their rules for screen and print. */
+ * layers, their locks and their rules for screen and print.
+ *
+ * Comments. They were painted into the page with the form fields. That was safe and lost everything but the picture: the words of a note, who wrote it, the answers. Now they come along as
+ * comments. What is copied is a fixed list of entries: how the comment looks, what it says, who wrote it and when, and the links between a comment, its window and its answers. Actions,
+ * scripts, structure elements and anything unknown stay behind, as they do for a link. Form fields, and annotations that are no comments (attached files, film, sound), are painted into the
+ * page as before. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -47,7 +52,17 @@ pdf_obj *mk_graft_page(fz_context *ctx, pdf_graft_map *map, pdf_document *dst, p
     return ref;
 }
 
-/* ------------------------------------------------------------------ before annotations are painted into their pages */
+/* ------------------------------------------------------------------ comments */
+
+/* What a person puts on a page to say something about it: the markup annotations of ISO 32000 without those that carry a file, a sound or a pending redaction. */
+static int is_comment(fz_context *ctx, pdf_obj *a)
+{
+    static const char *const kinds[] = { "Text", "FreeText", "Highlight", "Underline", "StrikeOut", "Squiggly", "Square", "Circle", "Line", "Polygon", "PolyLine", "Ink", "Stamp", "Caret" };
+    const char *st = pdf_dict_get_name(ctx, a, PDF_NAME(Subtype));
+    size_t i;
+    for (i = 0; i < sizeof kinds / sizeof *kinds; i++) if (!strcmp(st, kinds[i])) return 1;
+    return 0;
+}
 
 /* An annotation that is painted into the page loses its own /OC, and with it the layer that it is on. The layer goes to its appearance; without one there is nothing to paint while the
  * layer is off, so it is not painted. */
@@ -97,6 +112,148 @@ void mk_before_bake(fz_context *ctx, pdf_document *pdf, int annots, int widgets)
             own_number(ctx, pdf, page, an, j);
         }
     }
+}
+
+/* Paints the form fields and the annotations that are no comments into the pages of a file that is a source of pages. The comments are taken aside while the engine does it, since it
+ * knows only all or nothing. */
+void mk_bake_source(fz_context *ctx, pdf_document *pdf)
+{
+    int i, j, np = pdf_count_pages(ctx, pdf);
+    pdf_obj **aside = (pdf_obj **)fz_calloc(ctx, (size_t)np + 1, sizeof *aside), *rest = NULL;
+    fz_var(rest);
+    fz_try(ctx) {
+        for (i = 0; i < np; i++) {
+            pdf_obj *page = pdf_lookup_page_obj(ctx, pdf, i), *an = pdf_dict_get(ctx, page, PDF_NAME(Annots));
+            int n = pdf_array_len(ctx, an), k = 0;
+            for (j = 0; j < n; j++) k += is_comment(ctx, pdf_array_get(ctx, an, j));
+            if (!k) continue;
+            aside[i] = pdf_new_array(ctx, pdf, k);
+            rest = pdf_new_array(ctx, pdf, n - k);
+            for (j = 0; j < n; j++) pdf_array_push(ctx, is_comment(ctx, pdf_array_get(ctx, an, j)) ? aside[i] : rest, pdf_array_get(ctx, an, j));
+            pdf_dict_put(ctx, page, PDF_NAME(Annots), rest);
+            pdf_drop_obj(ctx, rest);
+            rest = NULL;
+        }
+        mk_before_bake(ctx, pdf, 1, 1);
+        pdf_bake_document(ctx, pdf, 1, 1);
+        for (i = 0; i < np; i++) {
+            pdf_obj *page, *an;
+            if (!aside[i]) continue;
+            page = pdf_lookup_page_obj(ctx, pdf, i);
+            an = pdf_dict_get(ctx, page, PDF_NAME(Annots));
+            for (j = 0; j < pdf_array_len(ctx, aside[i]); j++) pdf_array_push(ctx, an, pdf_array_get(ctx, aside[i], j));
+        }
+    }
+    fz_always(ctx) {
+        for (i = 0; i < np; i++) pdf_drop_obj(ctx, aside[i]);
+        fz_free(ctx, aside);
+        pdf_drop_obj(ctx, rest);
+    }
+    fz_catch(ctx) fz_rethrow(ctx);
+}
+
+/* A second copy of the same page shares the streams that show the comments with the first one, and a change to one comment is written into its stream: the second copy gets streams of its own. */
+static pdf_obj *own_appearance(fz_context *ctx, pdf_document *dst, pdf_obj *ap)
+{
+    pdf_obj *copy = pdf_copy_dict(ctx, ap), *d = NULL, *ref = NULL;
+    fz_buffer *raw = NULL;
+    int i;
+    fz_var(d); fz_var(ref); fz_var(raw);
+    fz_try(ctx) {
+        for (i = pdf_dict_len(ctx, copy) - 1; i >= 0; i--) {
+            pdf_obj *v = pdf_dict_get_val(ctx, copy, i);
+            if (!pdf_is_stream(ctx, v)) continue;
+            raw = pdf_load_raw_stream(ctx, v);
+            d = pdf_copy_dict(ctx, v);
+            ref = pdf_add_object(ctx, dst, d);
+            pdf_update_stream(ctx, dst, ref, raw, 1);
+            pdf_dict_put(ctx, copy, pdf_dict_get_key(ctx, copy, i), ref);
+            fz_drop_buffer(ctx, raw); raw = NULL;
+            pdf_drop_obj(ctx, d); d = NULL;
+            pdf_drop_obj(ctx, ref); ref = NULL;
+        }
+    }
+    fz_always(ctx) { fz_drop_buffer(ctx, raw); pdf_drop_obj(ctx, d); pdf_drop_obj(ctx, ref); }
+    fz_catch(ctx) { pdf_drop_obj(ctx, copy); fz_rethrow(ctx); }
+    return copy;
+}
+
+typedef struct { int num, i; } numbered;
+static int numbered_cmp(const void *a, const void *b) { return ((const numbered *)a)->num - ((const numbered *)b)->num; }
+
+/* An answer names the comment that it answers: the copy names the copy of that one, made[i] for entry i of the page's list. */
+static void join_answers(fz_context *ctx, pdf_obj *an, pdf_obj **made, int n)
+{
+    numbered *by = NULL;
+    int i, k = 0, any = 0;
+    for (i = 0; i < n && !any; i++) any = made[i] && pdf_dict_get(ctx, pdf_array_get(ctx, an, i), PDF_NAME(IRT));
+    if (!any) return;
+    by = fz_malloc_array(ctx, (size_t)n, numbered);
+    fz_try(ctx) {
+        for (i = 0; i < n; i++) if (made[i] && pdf_to_num(ctx, pdf_array_get(ctx, an, i)) > 0) { by[k].num = pdf_to_num(ctx, pdf_array_get(ctx, an, i)); by[k++].i = i; }
+        qsort(by, (size_t)k, sizeof *by, numbered_cmp);
+        for (i = 0; i < n; i++) {
+            numbered key, *to;
+            key.num = made[i] ? pdf_to_num(ctx, pdf_dict_get(ctx, pdf_array_get(ctx, an, i), PDF_NAME(IRT))) : 0;
+            to = key.num > 0 ? (numbered *)bsearch(&key, by, (size_t)k, sizeof key, numbered_cmp) : NULL;
+            if (to) pdf_dict_put(ctx, made[i], PDF_NAME(IRT), made[to->i]);
+        }
+    }
+    fz_always(ctx) fz_free(ctx, by);
+    fz_catch(ctx) fz_rethrow(ctx);
+}
+
+/* The comments of source page sp on the copy of that page. again: the page is in the result more than once. */
+void mk_graft_comments(fz_context *ctx, pdf_graft_map *map, pdf_document *dst, pdf_obj *newpage, pdf_document *src, int sp, int again)
+{
+    static const char *const carry[] = {                                           /* the look, the words, the writer and the dates; no /A, /AA, /Parent, /StructParent, /AF, /ExData */
+        "Type", "Subtype", "Rect", "Contents", "NM", "M", "F", "AP", "AS", "Border", "BS", "BE", "C", "CA", "ca", "BM", "OC", "Lang", "T", "CreationDate", "RC", "Subj", "IT", "DA", "DS", "Q",
+        "CL", "LE", "L", "LL", "LLE", "LLO", "Cap", "CP", "CO", "Measure", "IC", "RD", "Vertices", "Path", "InkList", "QuadPoints", "Name", "Open", "State", "StateModel", "RT", "Sy", "Rotate",
+        "MkFont" };
+    static const char *const pop_carry[] = { "Type", "Subtype", "Rect", "F", "Open", "C" };
+    pdf_obj *an = pdf_dict_get(ctx, pdf_lookup_page_obj(ctx, src, sp), PDF_NAME(Annots)), *out, *d = NULL, *pop = NULL, **made;
+    int i, n = pdf_array_len(ctx, an), k = 0;
+    size_t c;
+    for (i = 0; i < n; i++) k += is_comment(ctx, pdf_array_get(ctx, an, i));
+    if (!k) return;
+    made = (pdf_obj **)fz_calloc(ctx, (size_t)n, sizeof *made);
+    fz_var(d); fz_var(pop);
+    fz_try(ctx) {
+        out = pdf_dict_get(ctx, newpage, PDF_NAME(Annots));
+        if (!pdf_is_array(ctx, out)) out = pdf_dict_put_array(ctx, newpage, PDF_NAME(Annots), k);
+        for (i = 0; i < n; i++) {
+            pdf_obj *a = pdf_array_get(ctx, an, i), *v, *p;
+            if (!is_comment(ctx, a)) continue;
+            d = pdf_new_dict(ctx, dst, 16);
+            for (c = 0; c < sizeof carry / sizeof *carry; c++)
+                if ((v = pdf_dict_gets(ctx, a, carry[c])) != NULL) pdf_dict_puts_drop(ctx, d, carry[c], pdf_graft_mapped_object(ctx, map, v));
+            if (again && pdf_is_dict(ctx, pdf_dict_get(ctx, d, PDF_NAME(AP)))) pdf_dict_put_drop(ctx, d, PDF_NAME(AP), own_appearance(ctx, dst, pdf_dict_get(ctx, d, PDF_NAME(AP))));
+            pdf_dict_put(ctx, d, PDF_NAME(P), newpage);
+            made[i] = pdf_add_object(ctx, dst, d);
+            pdf_drop_obj(ctx, d);
+            d = NULL;
+            pdf_array_push(ctx, out, made[i]);
+            p = pdf_dict_get(ctx, a, PDF_NAME(Popup));
+            if (!pdf_is_dict(ctx, p)) continue;
+            d = pdf_new_dict(ctx, dst, 8);
+            for (c = 0; c < sizeof pop_carry / sizeof *pop_carry; c++)
+                if ((v = pdf_dict_gets(ctx, p, pop_carry[c])) != NULL) pdf_dict_puts_drop(ctx, d, pop_carry[c], pdf_graft_mapped_object(ctx, map, v));
+            pdf_dict_put(ctx, d, PDF_NAME(P), newpage);
+            pdf_dict_put(ctx, d, PDF_NAME(Parent), made[i]);
+            pop = pdf_add_object(ctx, dst, d);
+            pdf_dict_put(ctx, made[i], PDF_NAME(Popup), pop);
+            pdf_array_push(ctx, out, pop);
+            pdf_drop_obj(ctx, pop); pop = NULL;
+            pdf_drop_obj(ctx, d); d = NULL;
+        }
+        join_answers(ctx, an, made, n);
+    }
+    fz_always(ctx) {
+        for (i = 0; i < n; i++) pdf_drop_obj(ctx, made[i]);
+        fz_free(ctx, made);
+        pdf_drop_obj(ctx, d); pdf_drop_obj(ctx, pop);
+    }
+    fz_catch(ctx) fz_rethrow(ctx);
 }
 
 /* ------------------------------------------------------------------ layers */
