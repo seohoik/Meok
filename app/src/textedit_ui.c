@@ -379,6 +379,8 @@ static void request_end(int commit);
 static LRESULT CALLBACK edit_sub(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
 {
     (void)ref;
+    if ((m == WM_CHAR || m == WM_PASTE || m == EM_REPLACESEL || m == WM_IME_STARTCOMPOSITION) && te.box && !IsWindowVisible(te.box))          /* 1.1: scrolled away: what is typed is seen */
+        canvas_reveal(te.run.page, te.run.box.x0, te.run.box.y0, te.run.box.x1, te.run.box.y1);
     switch (m) {
     case WM_IME_STARTCOMPOSITION: te.composing = 1; te.comp_len = 0; break;
     case WM_IME_COMPOSITION: {
@@ -471,12 +473,13 @@ static void box_kill(void)
     memset(&te.ind_placed, 0, sizeof te.ind_placed);
 }
 
-/* the box over the run, in the frame's coordinates; it follows scroll and zoom, and hides while it is not fully inside the canvas */
+/* The box over the run, in the frame's coordinates; it follows scroll and zoom. 1.1: it is as much of the line as the canvas shows (the text scrolls in it, the caret stays in sight), and hides
+ * only while the line is out of it. It used to hide as soon as one edge was cut off, at 150 % already for a line that runs to the margin, and the keys still went into it: the person typed blind. */
 static void box_place(void)
 {
     int ox, oy, cw, ch, x, y, w, hb, ih = S(22), iw, iy;
     float sc = canvas_scale();
-    RECT want, cr, iwant;
+    RECT want, cr, iwant, vis;
     POINT p;
     if (!te.box || !canvas_page_origin(te.run.page, &ox, &oy) || sc <= 0.01f) return;
     if (!te.font || te.font_sc != sc) {
@@ -517,13 +520,20 @@ static void box_place(void)
     if (!te.ind_above && p.y + hb + 2 > cr.bottom - ih - 2) te.ind_above = 1;           /* the line is too near the bottom edge for the strip to fit under it */
     if (te.ind_above && p.y - 2 < cr.top + ih + 2) te.ind_above = 0;                    /* ... and too near the top edge for the strip to fit over it: the bottom, which then covers a little of the line's own surroundings */
     iy = te.ind_above ? cr.top + 2 : cr.bottom - ih - 2;
-    if (p.x + iw > cr.right) iw = cr.right - p.x > w ? cr.right - p.x : w;
-    iwant.left = p.x; iwant.top = iy; iwant.right = p.x + iw; iwant.bottom = iy + ih;
-    if (want.left < cr.left || want.top < cr.top || want.right > cr.right || want.bottom > cr.bottom) { ShowWindow(te.box, SW_HIDE); ShowWindow(te.ind, SW_HIDE); return; }
-    if (!EqualRect(&want, &te.placed)) {
-        MoveWindow(te.box, want.left, want.top, w, hb, TRUE);
-        MoveWindow(te.edit, 0, (hb - te.tm_h) / 2, w, te.tm_h, TRUE);
-        te.placed = want;
+    if (iw > cr.right - cr.left) iw = cr.right - cr.left;
+    iwant.left = p.x + iw > cr.right ? cr.right - iw : p.x < cr.left ? cr.left : p.x;
+    iwant.top = iy; iwant.right = iwant.left + iw; iwant.bottom = iy + ih;
+    if (!IntersectRect(&vis, &want, &cr) || vis.bottom - vis.top < hb / 2) { ShowWindow(te.box, SW_HIDE); ShowWindow(te.ind, SW_HIDE); return; }
+    if (vis.right - vis.left < w && vis.right - vis.left < S(160)) {                    /* only the end of the line is in sight: still room for a few words */
+        if (vis.left > cr.left) vis.left = vis.right - S(160) > cr.left ? vis.right - S(160) : cr.left;
+        else vis.right = vis.left + S(160) < cr.right ? vis.left + S(160) : cr.right;
+    }
+    if (!EqualRect(&vis, &te.placed)) {
+        int narrow = vis.right - vis.left != te.placed.right - te.placed.left;
+        MoveWindow(te.box, vis.left, vis.top, vis.right - vis.left, vis.bottom - vis.top, TRUE);
+        MoveWindow(te.edit, 0, (hb - te.tm_h) / 2 - (vis.top - want.top), vis.right - vis.left, te.tm_h, TRUE);
+        te.placed = vis;
+        if (narrow) SendMessageW(te.edit, EM_SCROLLCARET, 0, 0);
     }
     if (!IsWindowVisible(te.box)) ShowWindow(te.box, SW_SHOWNA);
     SetWindowPos(te.box, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -550,7 +560,15 @@ static void select_word(int xpx)
     if (!w) return;
     n = (int)wcslen(w);
     if (n == 0) { free(w); return; }
-    i = (int)LOWORD(SendMessageW(te.edit, EM_CHARFROMPOS, 0, MAKELPARAM(xpx < 0 ? 0 : xpx, 2)));
+    {                                                                   /* 1.1: measured, not asked of the box, which may show another part of the line than the page did */
+        HDC dc = GetDC(te.edit);
+        HGDIOBJ old = SelectObject(dc, te.font);
+        SIZE sz;
+        i = 0;
+        GetTextExtentExPointW(dc, w, n, xpx < 0 ? 0 : xpx, &i, NULL, &sz);
+        SelectObject(dc, old);
+        ReleaseDC(te.edit, dc);
+    }
     if (i >= n) i = n - 1;
     if (!wordch(w, n, i)) { int k = i; while (k > 0 && !wordch(w, n, k)) k--; if (wordch(w, n, k)) i = k; else { k = i; while (k < n && !wordch(w, n, k)) k++; if (k < n) i = k; } }
     if (!wordch(w, n, i)) { SendMessageW(te.edit, EM_SETSEL, (WPARAM)i, (LPARAM)i); free(w); return; }
@@ -582,6 +600,7 @@ static void box_open(const wchar_t *text, int click_xpx)
     box_place();
     app_set_focus(te.edit);
     if (click_xpx >= 0) select_word(click_xpx); else SendMessageW(te.edit, EM_SETSEL, 0, (LPARAM)-1);
+    SendMessageW(te.edit, EM_SCROLLCARET, 0, 0);
     canvas_invalidate();
 }
 

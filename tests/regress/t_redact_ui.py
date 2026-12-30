@@ -296,6 +296,20 @@ def many_marks(d, state):
     return [] if n == 405 else ["%d marks of 405" % n]
 
 
+def box_in_sight(d, state):
+    """The box over a line that runs out of the window, and the one of a note at the edge: they were hidden, and the keys still went into them."""
+    bad = []
+    for name in ("cut", "typed"):
+        b = dump(d, name)["annot"]["textedit"]["box"]
+        if not b or not b["visible"] or not b["indicator_visible"]:
+            bad.append("%s: the box is not in sight: %r" % (name, b))
+    b = dump(d, "typed")["annot"]["textedit"]["box"]
+    if not b.get("text", "").startswith("The Second line"):
+        bad.append("the click took another word: %r" % b.get("text"))
+    e = dump(d, "note")["annot"]["editor"]
+    return bad + ([] if e["open"] and e["visible"] and e["text"] == "At the edge" else ["the note's box: %r" % e])
+
+
 def form_goes(d, state):
     return reads("Name:", gone=("1234568",))(d, state) + (["the number is in the file"] if b"1234568" in content(d / "out.pdf") else [])
 
@@ -331,6 +345,7 @@ OFFICE = [[(40, 780 - 14 * n, 10, "Office 02-555-0199 line %d of %d" % (n, p)) f
 PEOPLE = ["Alice Example", "Bob Sample", "Carol Specimen", "Dave Template", "Erin Muster", "Frank Beispiel", "Grace Exemplar", "Heidi Modello", "Ivan Voorbeeld", "Judy Exempel"]
 NAMES = [(40, 700 - 20 * n, 12, "Signed by %s today" % p) for n, p in enumerate(PEOPLE)]
 ADD_NAMES = "".join("pii-focus name\ntype \"%s\"\npii-button plus\nsleep 100\nwait-idle 10000\n" % p for p in PEOPLE)
+WIDE = [[(60, 700, 11, "The first line of an ordinary letter that runs over the page to its margin, as they do")], [(60, 700, 11, "Page two")], [(60, 700, 11, "Page three")]]
 # name: (page, script, check); page: the lines of one page, a list of such pages, or what writes the file
 CASES = {
     "click_is_for_the_tool": (TWO, OPEN + "zoom fit-page\n" + SCAN + "pii-button close\nsleep 200\ncmd CmdEditText\nclick-pt 1 150 88\nsleep 300\nwait-idle 5000\ndump-state edit\nkey Esc\nsleep 100\nkey Esc\n"
@@ -371,6 +386,8 @@ CASES = {
     "allow_list_full": (with_allow_list(TWO, ["02-555-%04d-%02d" % (n, n) for n in range(66)]), OPEN + SCAN + "pii-row 2 body\nsleep 100\npii-focus list\nkey Alt+Enter\nsleep 200\n"
                         "assert-notice \"자리가 없어\"\n" + END, no_room),
     "many_marks": (AGENT, OPEN + FIT + "cmd CmdMarkArea\n" + "".join("drag-pt 1 %d %d %d %d\n" % (40 + n % 27 * 20, 150 + n // 27 * 35, 55 + n % 27 * 20, 170 + n // 27 * 35) for n in range(405)) + "key Esc\nwait-idle 5000\n" + END, many_marks),
+    "box_in_sight": (WIDE, OPEN + "zoom 150\ncmd CmdFirstPage\nwait-idle 5000\ncmd CmdEditText\nclick-pt 1 88 88\nsleep 200\nwait-idle 5000\ndump-state cut\ngoto 2\nwait-idle 5000\ntype \"Second\"\nsleep 200\nwait-idle 5000\n"
+                     "dump-state typed\nkey Esc\nsleep 100\nkey Esc\nsleep 100\ncmd CmdFirstPage\nwait-idle 5000\ncmd CmdNote\nclick-pt 1 600 300\nsleep 300\ntype \"At the edge\"\nsleep 100\ndump-state note\nkey Esc\n" + END, box_in_sight),
     "status_other_file": (TWO, OPEN + SCAN + APPLY + "open other.pdf\nwait-idle 20000\nsleep 300\n" + END, status_is(False)),
 }
 

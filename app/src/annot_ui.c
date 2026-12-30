@@ -567,6 +567,7 @@ int annot_confirm_discard(void)
 static LRESULT CALLBACK ed_sub(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref)
 {
     (void)ref;
+    if ((m == WM_CHAR || m == WM_PASTE || m == EM_REPLACESEL || m == WM_IME_STARTCOMPOSITION) && ed.h == h && !IsWindowVisible(h)) canvas_reveal(ed.page, ed.x0, ed.y0, ed.x1, ed.y1);       /* 1.1: scrolled away: what is typed is seen */
     switch (m) {
     case WM_IME_STARTCOMPOSITION: ed.composing = 1; break;
     case WM_IME_ENDCOMPOSITION: { LRESULT r = DefSubclassProc(h, m, wp, lp); ed.composing = 0; ed.last_end = app_ms(); return r; }
@@ -624,7 +625,17 @@ static void editor_place(void)
     canvas_client_size(&cw, &ch);
     cr.left = cr.top = 0; cr.right = cw; cr.bottom = ch;
     MapWindowPoints(canvas_hwnd(), ua.frame, (POINT *)&cr, 2);
-    if (want.left < cr.left || want.top < cr.top || want.right > cr.right || want.bottom > cr.bottom) { if (IsWindowVisible(ed.h)) ShowWindow(ed.h, SW_HIDE); return; }
+    {                                                                   /* 1.1: it moves along the edge, and is no larger than the canvas; it used to hide when one edge was cut off, and the keys still went into it */
+        RECT vis;
+        if (!IntersectRect(&vis, &want, &cr)) { if (IsWindowVisible(ed.h)) ShowWindow(ed.h, SW_HIDE); return; }
+        if (w > cr.right - cr.left) w = cr.right - cr.left;
+        if (h > cr.bottom - cr.top) h = cr.bottom - cr.top;
+        if (want.left > cr.right - w) want.left = cr.right - w;
+        if (want.top > cr.bottom - h) want.top = cr.bottom - h;
+        if (want.left < cr.left) want.left = cr.left;
+        if (want.top < cr.top) want.top = cr.top;
+        want.right = want.left + w; want.bottom = want.top + h;
+    }
     if (!EqualRect(&want, &ed.placed)) { MoveWindow(ed.h, want.left, want.top, w, h, TRUE); ed.placed = want; }
     if (!IsWindowVisible(ed.h)) ShowWindow(ed.h, SW_SHOWNA);
     SetWindowPos(ed.h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
