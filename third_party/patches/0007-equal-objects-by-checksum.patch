@@ -1,0 +1,115 @@
+Meok addition for MuPDF 1.28.7: equal objects are found by their checksum.
+
+A save that drops equal objects (garbage level 3 and above) compared every object with every object before it. The checksums made each of these
+comparisons cheap, but there were n * n / 2 of them: a tagged file with 100,000 objects took 3.5 seconds to save, one with 250,000 took 22, and
+each further round over the file took as long again.
+
+Now the objects that stay are chained by their checksum, in rising order of their numbers, and an object is compared with those of its own chain.
+The first equal object that is found is the same one as before, so the file that is written is the same, byte for byte. Streams are left out of the
+chains below level 4, where two streams never count as equal: a file can have thousands of them with the same dictionary.
+
+This is a Meok change, not a backport: there is no upstream reference.
+Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+ File changed: source/pdf/pdf-write.c (removeduplicateobjs; removeduplicateobjs_imp is new).
+
+--- a/source/pdf/pdf-write.c	2026-12-30 01:45:45.140544577 +0000
++++ b/source/pdf/pdf-write.c	2026-12-30 01:48:13.609862771 +0000
+@@ -234,20 +234,22 @@
+ }
+ 
+ /*
+- * Scan for and remove duplicate objects (slow)
++ * Scan for and remove duplicate objects
+  */
+ 
+-static int removeduplicateobjs(fz_context *ctx, pdf_document *doc, pdf_write_state *opts)
++/* Meok: the objects that are kept are chained by their checksum, in rising
++ * order of their numbers (head and tail of each chain, and the next object),
++ * and an object is compared with those of its own chain only, not with every
++ * object before it. */
++static int removeduplicateobjs_imp(fz_context *ctx, pdf_document *doc, pdf_write_state *opts, int xref_len, int *head, int *tail, int mask, int *next)
+ {
+ 	int num, other;
+-	int xref_len = pdf_xref_len(ctx, doc);
+ 	int changed = 0;
+ 
+-	expand_lists(ctx, opts, xref_len);
+-	opts->obj_crc = fz_realloc_array(ctx, opts->obj_crc, xref_len, uint32_t);
+ 	for (num = 1; num < xref_len; num++)
+ 	{
+ 		pdf_obj *a;
++		int chain;
+ 
+ 		if (num >= opts->list_len || !opts->use_list[num])
+ 			continue;
+@@ -258,8 +260,15 @@
+ 		if (pdf_name_eq(ctx, pdf_dict_get(ctx, a, PDF_NAME(Type)), PDF_NAME(Page)))
+ 			continue;
+ 
++		/* Meok: below level 4 two streams never count as equal (see
++		 * pdf_objcmp), so they need not be compared at all. Thousands
++		 * of them can have the same dictionary. */
++		if (opts->do_garbage < 4 && pdf_obj_num_is_stream(ctx, doc, num))
++			continue;
++
+ 		/* Only compare an object to objects preceding it */
+-		for (other = 1; other < num; other++)
++		chain = (int)((opts->obj_crc[num] * 2654435761u) >> 7) & mask;
++		for (other = head[chain]; other != 0; other = next[other])
+ 		{
+ 			pdf_obj *b;
+ 			int newnum;
+@@ -293,7 +302,53 @@
+ 			changed = 1;
+ 			break;
+ 		}
++
++		if (other == 0)
++		{
++			if (head[chain] == 0)
++				head[chain] = num;
++			else
++				next[tail[chain]] = num;
++			tail[chain] = num;
++		}
++	}
++
++	return changed;
++}
++
++static int removeduplicateobjs(fz_context *ctx, pdf_document *doc, pdf_write_state *opts)
++{
++	int xref_len = pdf_xref_len(ctx, doc);
++	int chains = 256;
++	int changed = 0;
++	int *head = NULL;
++	int *tail = NULL;
++	int *next = NULL;
++
++	expand_lists(ctx, opts, xref_len);
++	opts->obj_crc = fz_realloc_array(ctx, opts->obj_crc, xref_len, uint32_t);
++	while (chains < xref_len && chains < (1 << 24))
++		chains *= 2;
++
++	fz_var(head);
++	fz_var(tail);
++	fz_var(next);
++
++	fz_try(ctx)
++	{
++		head = fz_calloc(ctx, chains, sizeof(int));
++		tail = fz_calloc(ctx, chains, sizeof(int));
++		next = fz_calloc(ctx, xref_len, sizeof(int));
++		changed = removeduplicateobjs_imp(ctx, doc, opts, xref_len, head, tail, chains - 1, next);
++	}
++	fz_always(ctx)
++	{
++		fz_free(ctx, head);
++		fz_free(ctx, tail);
++		fz_free(ctx, next);
+ 	}
++	fz_catch(ctx)
++		fz_rethrow(ctx);
+ 
+ 	return changed;
+ }
