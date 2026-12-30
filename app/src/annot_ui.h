@@ -46,6 +46,7 @@ int         annot_typing(void);                         /* 1.1: a note, a text b
 int         annot_unfinished(void);                     /* 1.1: something was typed or asked for, and the document does not have it yet */
 void        annot_finish(void);                         /* 1.1: the texts that are being typed go in */
 int         annot_refused(void);                        /* 1.1: how many changes the engine refused so far */
+int         annot_tool_busy(void);                      /* 1.1: a tool is armed or a note is being typed: a click on the page is meant for it */
 int         annot_en_doc(void);
 int         annot_en_save(void);
 int         annot_en_undo(void);

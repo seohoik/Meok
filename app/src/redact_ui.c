@@ -21,6 +21,7 @@
 #include "annot_ui.h"
 #include "dialogs.h"
 #include "history.h"
+#include "textedit_ui.h"
 
 #define MAX_MARKS 400
 
@@ -355,8 +356,10 @@ int red_mouse(UINT msg, WPARAM wp, LPARAM lp)
             if (!st_active()) SetCapture(canvas_hwnd());
             return 1;
         }
-        if (inside && (pii_visible() || pii_selected() > 0)) {
-            int h = pii_hit_at(pg, xp, yp), nh, mk;
+        /* 1.1: a click that is meant for a tool (editing text, a note, a box) goes to the tool; it cleared the tick of the item under it, which was then not redacted. Without the panel nothing
+         * shows what a click does to a tick, so the items take none; a mark can still be selected. */
+        if (inside && !te_active() && !annot_tool_busy()) {
+            int h = pii_visible() ? pii_hit_at(pg, xp, yp) : -1, nh, mk;
             if (h >= 0) { const RHit *hh = pii_hits(&nh); pii_set_checked(h, !hh[h].checked); pii_select_hit(h, 0); pii_changed(); rd.taken = 1; return 1; }
             mk = mark_hit(pg, xp, yp);
             if (mk >= 0) { red_mark_select(mk, 0); rd.taken = 1; return 1; }

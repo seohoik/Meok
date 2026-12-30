@@ -368,6 +368,7 @@ int annot_selected(void) { return ua.sel_id ? find_item(ua.sel_page, ua.sel_id) 
 int annot_dirty(void) { return ua.dirty || ua.forced; }
 int annot_saving(void) { return ua.saving > 0; }
 int annot_pending(void) { return ua.busy > 0; }
+int annot_tool_busy(void) { return ua.tool != TL_NONE || ed.h != NULL; }
 int annot_en_doc(void) { return canvas_state() == 2; }
 int annot_typing(void) { return ed.h || te_box_open(); }
 int annot_unfinished(void) { return annot_typing() || ua.changing > 0 || te_pending() || dlg_pending(); }

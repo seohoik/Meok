@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """t_redact_ui.py: the review panel, the selection and the "verified" line of the window (1.0.1).
 
-    python3 tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe [--runner CMD] [--work DIR] [--keep]
+    python3 tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe [--runner CMD] [--jobs N] [--only NAME,...] [--work DIR] [--keep]
 
 Each case drives the real window with a script (--selftest-ui), then looks at the file it saved or at the state it was left in. --runner: a command in front of the program (`wine` on
 Linux). Standard library only. Exit status 0: every case passed."""
@@ -26,6 +26,23 @@ def make_pdf(path: Path, lines, box=(612, 792), extra=(), root=""):
     objs = ["<< /Type /Catalog /Pages 2 0 R %s >>" % root, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>" % box,
             "<< /Length %d >>\nstream\n%s\nendstream" % (len(body), body), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", *extra]
+    write_objects(path, objs)
+
+
+def make_pages(path: Path, pages, box=(612, 792)):
+    """Several pages, each as the lines of make_pdf."""
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for lines in pages:
+        body = "BT " + " ".join("/F1 %g Tf 1 0 0 1 %g %g Tm (%s) Tj" % (s, x, y, t) for x, y, s, t in lines) + " ET"
+        kids.append("%d 0 R" % (len(objs) + 1))
+        objs.append("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>" % (*box, len(objs) + 2))
+        objs.append("<< /Length %d >>\nstream\n%s\nendstream" % (len(body), body))
+    objs[1] = "<< /Type /Pages /Count %d /Kids [%s] >>" % (len(kids), " ".join(kids))
+    write_objects(path, objs)
+
+
+def write_objects(path: Path, objs):
     out, off = b"%PDF-1.7\n", []
     for n, o in enumerate(objs, 1):
         off.append(len(out))
@@ -115,13 +132,38 @@ def said_incomplete(d, state):
     """The search could not read the whole form: the list says so."""
     codes = [w["code"] for w in state["redact"]["panel"]["warnings"]]
     return [] if codes == ["NONPAGE_SCAN_INCOMPLETE"] else ["the notices of the list are %s" % codes]
+def dump(d, name):
+    return json.loads((d / "out" / (name + ".json")).read_text("utf-8"))
+
+
+def tool_takes_the_click(d, state):
+    """A click that opens the edit box or places a note leaves the tick of the item under it alone, and the tool gets it."""
+    bad = []
+    for name, at in (("edit", lambda j: j["annot"]["textedit"]["box_open"]), ("note", lambda j: j["annot"]["editor"]["open"])):
+        j = dump(d, name)
+        if j["redact"]["panel"]["selected"] != 2:
+            bad.append("%s: %d of 2 items are still ticked" % (name, j["redact"]["panel"]["selected"]))
+        if not at(j):
+            bad.append("%s: the click did not reach the tool" % name)
+    return bad
+
+
+def new_text_copied(d, state):
+    s = state["selection"]
+    return [] if "Busan" in s["text"] and "Busan" in s["clipboard"] else ["the page says Busan, the selection %r and the clipboard %r" % (s["text"], s["clipboard"])]
 
 
 TWO = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Resident %s end" % B), (40, 620, 12, "Signed by Alice Example today")]
 TABLE = [(30 + 70 * (i % COLS), 760 - 18 * (i // COLS), 8, "C%03d" % i) for i in range(ROWS * COLS)]
 ODD_MARK = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Other 900101 # 1234567 end")]                # a number sign is no mark of the search
-# name: (page, script, check)
+# what an edit of the line at y = 700 looks like: into the mode, a click on the line, the new text, Enter, out of the mode
+EDIT = "cmd CmdEditText\nclick-pt 1 60 88\nsleep 200\nwait-idle 5000\nclear\ntype \"%s\"\nsleep 200\nkey Enter\nsleep 300\nwait-idle 5000\nkey Esc\nsleep 100\nwait-idle 5000\n"
+# name: (page, script, check); page: the lines of one page, a list of such pages, or a function that writes the file
 CASES = {
+    "click_is_for_the_tool": (TWO, OPEN + "zoom fit-page\n" + SCAN + "pii-button close\nsleep 200\ncmd CmdEditText\nclick-pt 1 150 88\nsleep 300\nwait-idle 5000\ndump-state edit\nkey Esc\nsleep 100\nkey Esc\n"
+                              "sleep 100\ncmd CmdNote\nclick-pt 1 150 128\nsleep 300\ndump-state note\n" + END, tool_takes_the_click),
+    "copy_after_edit": ([(40, 700, 12, "Seoul Phone 010-1234-5678 end")], OPEN + "zoom 100\nwait-idle 5000\ndrag-pt 1 41 88 300 88\nwait-idle 5000\n" + EDIT % "Busan Phone 010-9999-0000 end" +
+                        "drag-pt 1 41 88 300 88\nsleep 200\nwait-idle 5000\ncmd CmdCopy\nsleep 100\n" + END, new_text_copied),
     "mask_after_search": (TWO, OPEN + SCAN + "pii-button rrn7\nsleep 300\nwait-idle 10000\n" + APPLY + END, digits_gone),
     "mask_during_search": (TWO, OPEN + "pii-delay 1200\ncmd CmdPiiScan\nsleep 200\npii-button rrn7\npii-delay 0\nsleep 1800\nwait-idle 10000\n" + APPLY + END, digits_gone),
     "mask_keeps_ticks": (TWO, OPEN + SCAN + "pii-row 1\nsleep 100\npii-button rrn7\nsleep 300\nwait-idle 10000\n" + APPLY + END, one_left),
@@ -139,7 +181,7 @@ def run_case(name, exe, runner, work: Path):
     page, script, check = CASES[name]
     d = work / name
     d.mkdir(parents=True)
-    page(d / "in.pdf") if callable(page) else make_pdf(d / "in.pdf", page)
+    page(d / "in.pdf") if callable(page) else make_pages(d / "in.pdf", page if isinstance(page[0], list) else [page])
     make_pdf(d / "other.pdf", [(40, 700, 12, "Resident %s end" % C)])
     (d / "script.txt").write_text(script, encoding="utf-8")
     cmd = runner + [str(exe), "--selftest-ui", "script.txt", "--out", "out", "--base", ".", "--test-profile-dir", "prof"]
@@ -161,14 +203,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", required=True)
     ap.add_argument("--runner", default="")
+    ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--only", default="", help="only these cases, separated by commas")
     ap.add_argument("--work")
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     work = Path(a.work) if a.work else Path(tempfile.mkdtemp(prefix="meok-redact-ui-"))
-    failed = 0
+    failed, names = 0, [n for n in CASES if not a.only or n in a.only.split(",")]
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-            for name, bad in ex.map(lambda n: run_case(n, Path(a.exe).resolve(), shlex.split(a.runner), work), CASES):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
+            for name, bad in ex.map(lambda n: run_case(n, Path(a.exe).resolve(), shlex.split(a.runner), work), names):
                 failed += bool(bad)
                 print("%-24s %s" % (name, "ok" if not bad else "FAILED: " + "; ".join(bad)))
     finally:
