@@ -20,5 +20,25 @@ Each patch carries the same notice in its own header. The patches themselves are
       Tesseract, as MuPDF 1.28.7 carries it: one missing header, and an internal
       files changed: thirdparty/tesseract/src/arch/simddetect.cpp, thirdparty/tesseract/src/ccutil/errcode.cpp
       Modification notice (GNU AGPL 3, section 5(a); Apache License 2.0, section 4(b)): this patch changes MuPDF 1.28.7's copy of Tesseract. Changed for Meok on 2026-12-23.
+  0005-undo-record-of-nested-operations.patch  (SHA-256 7e62afb9faf4ff79bb834f5ac43e653ca9bc28461d65c3baedb443fff84d3535)
+      MuPDF 1.28.7: the undo record of an operation with many nested operations
+      files changed: source/pdf/pdf-object.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+  0006-redact-by-the-middle-of-a-character.patch  (SHA-256 d08a99fa4172f8b745843d49b43a927503507cc6d393f0fef4b58e9a8331a064)
+      Meok addition for MuPDF 1.28.7: a redaction removes the characters whose middle it covers.
+      files changed: source/pdf/pdf-clean.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+  0007-equal-objects-by-checksum.patch  (SHA-256 8f8b64499cec78ae83ccfe1ff41e6a616d0b47b4c2f3270d0afa090d58d8cf78)
+      Meok addition for MuPDF 1.28.7: equal objects are found by their checksum.
+      files changed: source/pdf/pdf-write.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+  0008-page-table-and-page-order.patch  (SHA-256 877391a1692472c09d5a5c04470d697af2c0dd0446ee0a3e7625f51d61445b77)
+      Meok addition for MuPDF 1.28.7: the table of the pages stays while the pages do, and pdf_rearrange_pages takes time in proportion to the document.
+      files changed: source/pdf/pdf-clean-file.c, source/pdf/pdf-object.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+  0009-mark-without-recursion.patch  (SHA-256 b60ac36710e04b48816f08f81bae64b202fc0c888bb5c1067a0a2cac96d2b1dd)
+      Meok addition for MuPDF 1.28.7: a save follows a chain of objects without using the stack for it.
+      files changed: source/pdf/pdf-write.c
+      Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
 
 No other change is made to MuPDF. The Producer field of a document is not altered by Meok.

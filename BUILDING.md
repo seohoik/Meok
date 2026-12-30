@@ -1,7 +1,7 @@
 # Building Meok 1.1.0 from this source
 
 This repository is the Corresponding Source of `Meok.exe` and `meok-cli.exe` (GNU AGPL 3 or later; the texts are in the `LICENSES` folder of the release). It holds Meok's own
-source, the build scripts, and the nine patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
+source, the build scripts, and the patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
 for 64-bit Windows with llvm-mingw. Nothing is installed with administrator rights.
 
 ## What is where
@@ -62,7 +62,7 @@ GitHub runs all of them on Windows for every push (`.github/workflows/test.yml`)
 | `tests/regress/t_redact_neighbours.py --exe build/out/release/meok-cli.exe` | What a redaction leaves alone (the lines above and below, the next letter, longer words) and that the check after it does not refuse a sound result; the time for 7,200 numbers |
 | `tests/regress/t_pages.py --exe build/out/release/meok-cli.exe` | What page work leaves behind and takes along: nothing of a removed page stays in the file, whatever led to it; comments and layers of added pages; the old text of a comment; words of the PDF format as text to be removed; a long list of bookmarks, and the time for long files |
 | `tests/regress/t_text_edit.py --exe build/out/release/meok-cli.exe` | Text replaced in lines with labels on their spaces, with two fonts, with fonts that have codes of their own and with outlined letters; a redaction beside them takes out the labels of removed text only |
-| `tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe` | The review panel, a large selection and the "verified" line of the window |
+| `tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe` | The review panel and the "verified" line of the window: marks that follow the text through edits, page work, undo and redo, names and marks without a limit, results that name failures first, the page organiser, and the time for 30,000 marks |
 | `tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` | A save under another name leaves the original file as it was |
 | `tests/regress/t_data_safety.py --exe build/out/release/Meok.exe` | Opening, closing, marking and saving while a redaction, a dialog or the page organiser is still at work, a recovery copy that is put off, the end of the Windows session, text that is still being typed, changes that are still under way and a list of recent files that cannot be read: no unsaved work is lost and no original is overwritten |
 | `tests/regress/t_privacy.py --exe build/out/release/Meok.exe` | What stays behind: a file that was opened without history leaves nothing in the profile folder, copies from before a redaction are named and deleted only on request, and a cleared author is gone from the whole file |

@@ -51,8 +51,20 @@ Work on many files at once, such as a search in folders, is different: one bad f
 - The check of the saved file looks for every string that was removed. Of a resident registration number whose front stays, that is the back half: the digit after the dash and the six that are gone. It counts where it stands
   by itself or ends the whole number, because in a long list the same digits are somebody else's date of birth.
 - The letters of a name inside a longer word (a company that has it in its own name) are listed, but not ticked. They are then left by choice, and the check knows it.
+- A mark is a place on the page and the text that is under it (`core/src/mk_under.c`). After every change of a page the marks on it are looked for again by their text; one that is not found loses its tick, and the window says
+  so. Nothing is ever removed at a place that was found before the last change.
+- What the check has to look for belongs to a step of the undo history: undo takes it back, redo brings it again, and work on pages or lines before the save is followed. What a later redaction marks is no longer left by
+  choice (`mk_verify_plan_unkeep()`).
+- A word can be a word of the PDF format as well (`Page`, `Font`). The check passes over it only where it stands wholly as a name that the format defines, and never where a document puts names of its own
+  (`core/src/mk_verify_names.c`).
 - The name of a person can also be the name of the designer in an embedded font. It is taken out of the font's own table.
 - A list may hold thousands of numbers. No step of a redaction or of its check compares each with each; `tests/regress/t_redact_neighbours.py` watches the time.
+
+## What a removed page leaves behind
+
+A page is removed by taking it out of the page tree; the save then leaves out every object that nothing refers to. One reference that stays, behind a button or in a list of pictures that all pages share, keeps the whole page in
+the file. `core/src/mk_pages_gone.c` repairs the places that the format defines, takes the entries out of shared lists that only removed pages used, and at last walks over everything that can still be reached and cuts what leads
+to a removed page, wherever it is. If that walk cannot be finished, the change is refused. An extract and a split go the same way.
 
 ## Nothing is cut short without a word
 

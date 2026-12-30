@@ -8,7 +8,7 @@ Foundation, either version 3 of the License, or (at your option) any later versi
 WARRANTY. The full text is in AGPL-3.0.txt.
 
 Source code: the source code of Meok.exe and meok-cli.exe is the file Meok-source-1.1.0.zip, which is distributed beside the installer and the portable zip, in the same place,
-under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the four patches to MuPDF, the MuPDF 1.28.7 source archive as it was
+under the GNU Affero General Public License version 3 or later. It holds Meok's own source, the build scripts, the patches to MuPDF, the MuPDF 1.28.7 source archive as it was
 downloaded, the licence texts and BUILDING.md, which says how to build the same program again.
 
 This software is based in part on the work of the Independent JPEG Group.
@@ -20,7 +20,7 @@ Meok contains the parts below. Each has its licence text in this folder.
   Meok
       licence: AGPL-3.0-or-later
       files:   AGPL-3.0.txt, NOTICE.txt
-  MuPDF 1.28.7 (Artifex Software), with Meok's four patches
+  MuPDF 1.28.7 (Artifex Software), with Meok's patches
       licence: AGPL-3.0-or-later
       files:   AGPL-3.0.txt, MuPDF-README.txt, MuPDF-modifications.txt
   Adobe CMap resources (the character-code tables for Japanese, Chinese and Korean fonts), compiled into MuPDF

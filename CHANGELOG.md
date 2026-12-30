@@ -10,6 +10,12 @@ This version also corrects four faults that left private data behind on the comp
 
 **Compare the redacted files with their originals.** Where the lines of a text stand close together, a redaction could also delete letters of the line above and the line below, and the next letter where letters are set closely. It said nothing about it and reported a pass. With Helvetica and Times this happens up to a line spacing of about 1.2 times the size of the letters, which is usual for English text; other fonts differ. What was marked was removed; the fault took too much, not too little. Redact such a file again from the original.
 
+**Do the same with a file in which you edited text, stamped pages or pressed Ctrl+Z after the search and before you applied the redaction.** The marks stayed where the text had been. A part of a number or a name could stay in the file, other words could go in its place, and the result could still say that nothing was left.
+
+### If you deleted pages or split files with a version before 1.1.0
+
+**What was on a removed page could stay in the file.** This happened when something in the rest of the document still led to that page: a button or a field of a form, a comment, a print setting, or a list of pictures and fonts that all pages share. The page was no longer shown, but a program that reads the raw file could still find its text or its pictures. If you took pages out because of what was on them, take them out of the original again with this version.
+
 ### If you used "Open without history" or cleared an author with a version before 1.1.0
 
 - **Look in the backup folder** (`%LOCALAPPDATA%\Meok\backup`, or `data\backup` beside a portable Meok.exe). It can hold copies of files that you opened without history. They are deleted after 7 days unless you changed that; Tools > Settings > Backup > "Empty now" deletes every copy at once, those of your other files included.
@@ -32,6 +38,15 @@ This version also corrects four faults that left private data behind on the comp
 ### Redaction
 
 - A redaction removes a letter only when its middle lies under the mark. Neighbouring lines and letters stay, also in slanted text and where the lines touch.
+- **The list and the marks follow the page.** After a text edit, a stamp, an undo or a change in the page organiser the document is searched again, your ticks are kept, and a mark moves with the text under it. A mark whose text is gone is unticked and named in the panel. Apply never uses an old place.
+- A click that is meant for a tool, such as editing text or placing a note, no longer takes the tick from a found item under it.
+- A redaction that was undone before it was saved no longer makes every later save fail. The same holds when a page is taken out, moved or turned, or a line is edited, between a redaction and its save.
+- The check of the saved file counts and lists every failure. When more than 400 places had been left on purpose, a number that was still in the file could go unnoticed.
+- What the first of two redactions left on purpose and the second one marked no longer counts as left on purpose.
+- There is no limit any more to the number of names, marks and entries of the allow list. The ninth name and the 401st mark were left out without a word.
+- "Clean up for sharing" keeps the list that you have reviewed.
+- Applying tens of thousands of marks at once takes about a second instead of seventeen.
+- Words that the PDF format itself uses, such as Page, Contents or Font, can be removed from a text. The save was refused, because the check found the same word in the structure of the file.
 - All names in a list under 성명 are ticked, not only the first five, also when the table is set sideways on the page.
 - Telephone and resident numbers are also found with unusual separators, with +82 in brackets, with a soft hyphen, and when they are broken over two lines of a table cell. A number that is split over two cells is listed. It is ticked only when its label and its check digit confirm it.
 - Numbers and names in the default values, tooltips and choices of form fields are found and removed as well.
@@ -50,7 +65,9 @@ This version also corrects four faults that left private data behind on the comp
 - Ctrl+S, Ctrl+W, Ctrl+O and Ctrl+P work while a note, a line or the search box has the keyboard.
 - A file that is opened right after another was closed stays open.
 - A dialog stays open, with what was typed, when the scaling of the screen changes.
+- Saving a document with about 15,000 bookmarks or more no longer ends the program without a message.
 - Recent files no longer disappear when their list cannot be read for a moment.
+- The boxes for editing a line or a note stay in sight at the edge of the window, and typing brings a line back that was scrolled away.
 - A change of text that would push the end of the line over the edge of its table cell, or of the text area in a PDF printed from Chrome, is refused. Until now it was reported as done, and the end of the line no longer showed.
 
 ### Viewing and searching
@@ -61,12 +78,25 @@ This version also corrects four faults that left private data behind on the comp
 - The page stays in place in documents with pages of different sizes.
 - OK in the watermark, header and page number dialogs no longer waits for previews.
 - Ctrl+F and Ctrl+G show the toolbar when it is hidden. Long page labels are shown whole.
+- Selecting, copying and highlighting use the text as it is after an edit. Until now it was the text from before.
+- The end of a search leaves the keyboard where you are working, and the review panel stays closed when you closed it.
+
+### Page organiser
+
+- **"Extract" writes the selected pages as they are shown**: turned, in their new order, with pages of added files, and without the ones that you took out.
+- An extract from a redaction that is not saved yet is checked like every save. Until now it was written without a check.
+- Comments of an added file stay comments, with their text, their author and their answers. Until now only their appearance was left, and the text behind a note was lost without a message.
+- Layers that are switched off in an added file stay off. Until now they could be shown.
+- Splitting a long document into many parts, turning or moving many pages, and saving a file with very many objects take much less time.
+- Every page in view gets its picture, also in a large window. A touchpad scrolls the pages.
+- Opening a file over unsaved page changes works when you confirm it a second time.
 
 ### Private data
 
 - A file that is opened without history no longer leaves a copy in the backup folder when it is saved. The first-save notice and the status bar say so: there is then no earlier version to go back to.
 - It stays private when it is read again, opened with its password, or saved from the page organiser. Until now it could then appear among the recent documents, and a recovery copy of unsaved changes was kept.
 - Windows is asked not to list such a file among its own recent files when it is chosen or saved in a file dialog.
+- A comment whose text or author you change no longer keeps the old text in the formatted copy that some programs store with it.
 - After a redaction, Meok says when the backup folder still holds earlier copies of the file, which contain what was removed, and offers to delete them. It never deletes them by itself: they may be the last copies of the original.
 - Changing or clearing the title, author, subject or keywords in the properties now also changes the second place where a PDF states them (its XMP metadata). An author that stands only there is shown and can be cleared. The rest of that data stays, the statement that a file is PDF/A included; data that cannot be read is removed.
 
@@ -105,8 +135,13 @@ This version also corrects four faults that left private data behind on the comp
 - **스캔한 쪽은 공유하기 전에 반드시 눈으로 확인하세요.** 손글씨, 흐리거나 아주 작은 글자, 도장에 덮인 글자는 놓칠 수 있습니다.
 - 여권 번호, 카드 번호, 계좌 번호, 이메일, 주소는 찾지 않습니다. 영역을 직접 지정해 가리세요.
 - **1.0.2까지의 판으로 가린 파일은 원본과 비교해 보세요.** 줄 간격이 좁은 글에서는 가린 곳의 위아래 줄이나 바로 옆의 글자까지 말없이 지워질 수 있었습니다. 가려야 할 내용은 모두 지워졌고, 남아야 할 글자가 더 지워진 것입니다. 빠진 글자가 있으면 원본에서 다시 가리세요.
+- **가릴 곳을 찾은 뒤 본문을 고치거나 되돌리고 나서 적용한 파일도 원본과 비교해 보세요.** 1.0.2까지는 글자가 옮겨 가도 가림 표시가 옛 자리에 남아서 엉뚱한 곳이 지워지고 번호나 이름의 일부가 남을 수 있었습니다. 그래도 검증을 통과했다고 나올 수 있었습니다. 이제 목록과 표시가 글자를 따라가고, 글자가 없어진 표시는 창에서 알립니다.
+- **1.0.2까지의 판으로 쪽을 삭제하거나 나눈 파일에는 뺀 쪽의 글자나 그림이 보이지 않게 남아 있을 수 있습니다.** 양식의 단추, 댓글, 모든 쪽이 함께 쓰는 그림 목록이 그 쪽과 이어져 있던 경우입니다. 내용 때문에 뺀 쪽이라면 원본에서 이 판으로 다시 빼세요.
 - **메모나 본문을 입력하던 중에 저장하거나 닫아도 입력한 내용이 사라지지 않습니다.** 입력 중에도 Ctrl+S, Ctrl+W, Ctrl+O, Ctrl+P가 듣습니다.
 - **Ctrl+F가 양식 칸과 글상자에 입력한 글자도 찾습니다.**
+- 쪽 정리의 [추출]은 화면에 보이는 그대로 내보냅니다. 돌린 쪽, 바꾼 순서, 추가한 파일의 쪽이 그대로 들어갑니다.
+- 다른 PDF의 쪽을 더하면 댓글이 내용과 답글까지 그대로 따라오고, 꺼져 있던 레이어는 꺼진 채로 남습니다. 긴 문서를 여러 개로 나누거나 많은 쪽을 돌리고 옮기는 일도 훨씬 빨라졌습니다.
+- 가림을 적용했다가 되돌린 뒤 저장이 계속 막히던 문제를 고쳤습니다. 이름은 여덟 개, 표시는 400개를 넘으면 말없이 빠지던 제한도 없앴습니다.
 - "성명" 아래의 명단은 끝까지 읽어서 고릅니다. 표의 칸 안에서 두 줄로 나뉜 번호, 특이한 구분 기호나 (+82)가 붙은 번호도 찾습니다. 양식의 기본값, 도움말, 선택 목록에 든 이름과 번호도 찾아 지웁니다.
 - 댓글이 수천 개인 파일이 바로 열리고, 크게 확대할 때 메모리를 훨씬 적게 씁니다. 쪽과 표시가 많은 문서도 빠르게 가립니다.
 - 스캔한 문서를 가려도 파일이 커지지 않습니다. 그림 데이터에서 우연히 나온 숫자 때문에 저장이 막히던 문제도 고쳤습니다.
