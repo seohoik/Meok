@@ -59,7 +59,7 @@ GitHub runs all of them on Windows for every push (`.github/workflows/test.yml`)
 | Command (`python3 ...`) | What it checks |
 |---|---|
 | `tests/units.py --exe build/out/release/meok-devhost.exe` | The unit suites that are built into `meokdev.dll` (`core/src/mk_test_*.c`) |
-| `tests/regress/t_redact_cli.py --exe build/out/release/meok-cli.exe` | What `redact` answers about pages it could not read and about a scan result of another file |
+| `tests/regress/t_redact_cli.py --exe build/out/release/meok-cli.exe` | What `redact` answers about pages it could not read and about a scan result of another file; two names that begin alike, in titles and bookmarks |
 | `tests/regress/t_redact_places.py --exe build/out/release/meok-cli.exe` | Bookmarks, comments, the copies of a form value, a list of 300 names, numbers with wide letter spacing, low-confidence finds and the second search of the saved file (V11) |
 | `tests/regress/t_redact_neighbours.py --exe build/out/release/meok-cli.exe` | What a redaction leaves alone (the lines above and below, the next letter, longer words) and that the check after it does not refuse a sound result; the time for 7,200 numbers |
 | `tests/regress/t_pages.py --exe build/out/release/meok-cli.exe` | What page work leaves behind and takes along: nothing of a removed page stays in the file, whatever led to it; comments and layers of added pages; the old text of a comment; words of the PDF format as text to be removed; a long list of bookmarks, and the time for long files |

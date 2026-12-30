@@ -318,6 +318,17 @@ def window_other(c):
     c.want(r["ocr_pages"] == [1] and r["ocr"]["total"] == 2 and r["ocr"]["read"] == 1, "the other document, read: %s, pages %s" % (r["ocr"], r["ocr_pages"]))
 
 
+def reaches(places, page, box):
+    """Does what is marked reach over all of the box, from its first letter to its last? Asked every point along its middle line; three points at either end belong to the edge."""
+    x0, y0, x1, y1 = box
+    y, x, end = (y0 + y1) / 2, min(x0 + 3, (x0 + x1) / 2), max(x1 - 3, (x0 + x1) / 2)
+    while x <= end:
+        if not any(p == page and a <= x <= c and b <= y <= d for p, a, b, c, d in places):
+            return False
+        x += 1
+    return True
+
+
 def window_fix(c):
     """"Mark all remaining" on scanned pages: what a (made-up) report calls still readable is read again and marked where it stands. The redaction is undone first, so that it is there."""
     report = {"schema": 1, "result": "fail", "passed": False, "checks": [{"id": "V10", "state": "fail"}],
@@ -330,7 +341,13 @@ def window_fix(c):
     r, p, f = st["read"], st["applied"], st["fixed"]
     n = r["panel"]["selected"]
     c.want(p["redacted_unsaved"] and p["warning_codes"] == ["SCANNED_PAGE_OCR"], "after the redaction: unsaved %s, warnings %s" % (p["redacted_unsaved"], p["warning_codes"]))
-    c.want(f["fixes"] == 1 and n > 60 and f["fix_marks"] >= n, "%d places marked again, %d before" % (f["fix_marks"], n))
+    # Two readers that disagree about a number give two findings in one place, and one mark covers both: what counts is that every place is covered again, whole.
+    ticked = [(h["page"], h["box"], h["text"]) for h in r["panel"]["rows"] if h.get("kind") == "hit" and h["checked"]]
+    double = [i for i, (p, b, _) in enumerate(ticked) if any(k != i and reaches([(q, *d)], p, b) and (k < i or not reaches([(p, *b)], q, d)) for k, (q, d, _) in enumerate(ticked))]
+    left = [(p, t, [round(x) for x in b]) for p, b, t in ticked if not reaches(f["fix_at"], p, b)]
+    print("  %d places ticked, %d of them lie in the place of another; %d marked again" % (n, len(double), f["fix_marks"]))
+    c.want(len(ticked) == n and not left, "%d of %d ticked places are listed; not covered again: %s" % (len(ticked), n, left))
+    c.want(f["fixes"] == 1 and n > 60 and f["fix_marks"] == len(f["fix_at"]) >= n - len(double), "%d places marked again, %d before, %d of them in the place of another" % (f["fix_marks"], n, len(double)))
     c.want(f["apply_ok"] == 1 and f["confirm_counts"]["raster"] == 0 and f["warning_codes"] == ["SCANNED_PAGE_OCR"], "the second redaction: %s, warnings %s" % (f["last_apply"], f["warning_codes"]))
 
 

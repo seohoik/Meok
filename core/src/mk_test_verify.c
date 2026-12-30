@@ -274,6 +274,40 @@ static void t_remaining(mk_test *t)
     mk_close(s);
 }
 
+/* 1.1: of two strings that begin at one place the longer one is taken, whichever comes first in the list, and one that begins inside another and ends behind it is taken as well: what is marked, or
+ * replaced in a title, leaves no letter of either. */
+static void t_longest(mk_test *t)
+{
+    static const char *const text = "BT /F1 12 Tf 20 150 Td (Lee Minjung here) Tj ET", *const over = "BT /F1 12 Tf 20 150 Td (Minjung here) Tj ET";
+    static const char *const w[4][2] = { { "lee minjung", "lee min" }, { "lee min", "lee minjung" }, { "minju", "njung" }, { "njung", "minju" } };
+    char pdf[8192];
+    int i;
+    for (i = 0; i < 4; i++) {
+        const char *body = i < 2 ? text : over, *str = i < 2 ? "Lee Minjung here" : "Minjung here";
+        size_t len = build_doc(pdf, sizeof pdf, body, 0);
+        mk_session *s = NULL;
+        mk_verify_plan *p = mk_verify_plan_new(), *whole = mk_verify_plan_new();
+        mk_pfind *f;
+        left_t l, all;
+        int page = 0, b[4], e[4], tg[4], n, k, end = 0;
+        MK_CHECK_INT(t, mk_open_memory((const unsigned char *)pdf, len, NULL, NULL, &s), MK_OK);
+        mk_vp_add_expect(whole, i < 2 ? "lee minjung" : "minjung", "name");
+        mk_vp_add_expect(p, w[i][0], "name"); mk_vp_add_expect(p, w[i][1], "name");
+        memset(&l, 0, sizeof l); memset(&all, 0, sizeof all);
+        MK_CHECK_INT(t, mk_verify_plan_remaining(s, whole, &page, 1, note_left, &all), MK_OK);
+        MK_CHECK_INT(t, mk_verify_plan_remaining(s, p, &page, 1, note_left, &l), MK_OK);
+        MK_CHECK_INT(t, all.n, 1);
+        MK_CHECK(t, l.n > 0 && l.x1 > all.x1 - 0.5f);
+        f = mk_pfind_new((const char *const *)p->expect, p->n_expect, NULL);
+        n = mk_pfind_spans(f, str, b, e, tg, 4);
+        for (k = 0; k < n; k++) { MK_CHECK(t, k == 0 || b[k] > b[k - 1]); if (e[k] > end) end = e[k]; }
+        MK_CHECK_INT(t, end, i < 2 ? 11 : 7);
+        mk_pfind_free(f);
+        mk_verify_plan_free(p); mk_verify_plan_free(whole);
+        mk_close(s);
+    }
+}
+
 static void t_areas(mk_test *t)
 {
     mk_verify_plan *p = mk_verify_plan_new(), *p2 = mk_verify_plan_new(), *p3 = mk_verify_plan_new();
@@ -563,6 +597,7 @@ const mk_test_case mk_tests_verify[] = {
     { "verify.many", t_many },
     { "verify.full_list", t_full_list },
     { "verify.remaining", t_remaining },
+    { "verify.longest", t_longest },
     { "verify.moved", t_moved },
     { "verify.kept_again", t_kept_again },
     { "verify.areas", t_areas },

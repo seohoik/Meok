@@ -481,17 +481,19 @@ static int lead_at(const uint32_t *s, int n, int i, uint32_t *c)
     return k;
 }
 
-/* The matches of every pattern in the lower-cased stream s[0..n); at most max. Where several begin at one place the last one of the list is taken. */
-static int find_all(const vctx *v, const uint32_t *s, int n, vhit *out, int max)
+/* The matches of every pattern in the lower-cased stream s[0..n); at most max. Where several begin at one place the longest is taken, of two that are as long the later one of the list. over: a match that
+ * begins inside another and ends behind it is one too, for the callers that remove what they find: nothing of either may stay. (1.1: with "이민정" and "이민" to remove, the shorter one was taken where it
+ * came later in the list, and the last syllable stayed.) */
+static int find_all(const vctx *v, const uint32_t *s, int n, vhit *out, int max, int over)
 {
-    int i, k, c = 0;
+    int i, k, c = 0, past = 0;
     for (i = 0; i < n && c < max; i++) {
         uint32_t lead[PAT_LEAD];
         int l, nl, best = -1, be = 0;
         if (MK_IS_TOKEN(s[i]) || s[i] == ' ') continue;
         nl = lead_at(s, n, i, lead);
         for (l = 1; l <= nl; l++) {
-            for (k = v->head[pat_key(lead, l)]; k > best; k = v->next[k]) {                          /* the later ones come first */
+            for (k = v->head[pat_key(lead, l)]; k >= 0; k = v->next[k]) {
                 int e, dash;
                 if (!vpat_at(s, n, i, &v->pat[k], &e, &dash)) continue;
                 /* A number matched only by skipping a dash must stand alone: "234567" is not found in "010-1234-5678". */
@@ -501,22 +503,22 @@ static int find_all(const vctx *v, const uint32_t *s, int n, vhit *out, int max)
                     while (left < 6 && i - left > 0 && is_digit(s[i - left - 1])) left++;
                     if (dash || (left > 0 && left < 6) || (e < n && is_digit(s[e]))) continue;
                 }
-                best = k; be = e;
-                break;
+                if (e > be || (e == be && k > best)) { best = k; be = e; }
             }
         }
-        if (best < 0) continue;
+        if (best < 0 || be <= past) continue;
         out[c].target = best; out[c].b = i; out[c].e = be; c++;
-        i = be - 1;                                          /* matches of the same pass do not overlap */
+        past = be;
+        if (!over) i = be - 1;                               /* matches of the same pass do not overlap */
     }
     return c;
 }
 
 /* All of them, malloc'd: NULL with *cnt 0 when there is none, with *cnt -1 when out of memory. */
-static vhit *find_every(const vctx *v, const uint32_t *s, int n, int *cnt)
+static vhit *find_every(const vctx *v, const uint32_t *s, int n, int *cnt, int over)
 {
     vhit few[32], *h;
-    int cap = 32, c = find_all(v, s, n, few, 32);
+    int cap = 32, c = find_all(v, s, n, few, 32, over);
     *cnt = 0;
     if (c == 0) return NULL;
     for (;;) {
@@ -525,7 +527,7 @@ static vhit *find_every(const vctx *v, const uint32_t *s, int n, int *cnt)
         free(h);
         cap *= 8;
         if (!(h = (vhit *)malloc((size_t)cap * sizeof *h))) { *cnt = -1; return NULL; }
-        if ((*cnt = find_all(v, s, n, h, cap)) < cap) return h;
+        if ((*cnt = find_all(v, s, n, h, cap, over)) < cap) return h;
         free(h);
         c = cap;
     }
@@ -540,7 +542,7 @@ vhit *vk_find_in_utf8(const vctx *v, const char *utf8, int *n)
     if (!utf8 || !utf8[0] || v->npat == 0) return NULL;
     mk_norm_init(&m);
     if (mk_norm_utf8(&m, utf8) != 0 || m.oom) { mk_norm_free(&m); *n = -1; return NULL; }
-    h = find_every(v, m.lc, m.n, n);
+    h = find_every(v, m.lc, m.n, n, 0);
     mk_norm_free(&m);
     return h;
 }
@@ -645,6 +647,28 @@ int mk_vp_in_quads(const mk_quad *q, int n, float x, float y)
     int k;
     for (k = 0; k < n; k++) if (in_quad(&q[k], x, y, 0.0f)) return 1;
     return 0;
+}
+
+/* 1.1: does q reach over all of `of`, from its first letter to its last? A quarter of the height of the letters may stick out at either end: two readers do not draw their boxes alike. */
+int mk_vp_covers(const mk_quad *q, int n, const mk_quad *of, int nof)
+{
+    int i, k;
+    for (i = 0; i < nof; i++) {
+        const mk_quad *o = &of[i];
+        float x0 = (o->ulx + o->llx) / 2, y0 = (o->uly + o->lly) / 2, dx = (o->urx + o->lrx) / 2 - x0, dy = (o->ury + o->lry) / 2 - y0;
+        float len = sqrtf(dx * dx + dy * dy), hx = o->llx - o->ulx, hy = o->lly - o->uly, step = sqrtf(hx * hx + hy * hy) / 4, end;
+        int m;
+        if (step < 0.25f) step = 0.25f;
+        if (step > len / 4) step = len / 4;
+        end = len > 0 ? step / len : 0;
+        m = len > 0 ? (int)ceilf(len / step) : 1;
+        if (m > 1000) m = 1000;
+        for (k = 0; k <= m; k++) {
+            float a = end + (1 - 2 * end) * (float)k / (float)m;
+            if (!mk_vp_in_quads(q, n, x0 + a * dx, y0 + a * dy)) return 0;
+        }
+    }
+    return 1;
 }
 
 static int in_kept(const mk_vp_kept *e, int page, float x, float y) { return e->page == page && mk_vp_in_quads(e->q, e->n, x, y); }
@@ -760,7 +784,7 @@ static void v2_page(vctx *v, int page, const mk_textpage *t, int alt)
     vhit *hits;
     int n, i;
     if (v->npat == 0) return;
-    hits = find_every(v, t->norm_lc, t->n_norm, &n);
+    hits = find_every(v, t->norm_lc, t->n_norm, &n, 0);
     if (n < 0) vk_cannot(v, V2, "out of memory while searching a page");
     for (i = 0; i < n; i++) {
         int kept = left_on_purpose(v, page, t, &hits[i]);
@@ -800,7 +824,7 @@ static void v10_page(vctx *v, int page, const mk_textpage *t)
     vhit *hits;
     int n, i;
     if (v->npat == 0) return;
-    hits = find_every(v, t->norm_lc, t->n_norm, &n);
+    hits = find_every(v, t->norm_lc, t->n_norm, &n, 0);
     if (n < 0) vk_cannot(v, V10, "out of memory while searching a page");
     for (i = 0; i < n; i++) {
         int kept = left_on_purpose(v, page, t, &hits[i]);
@@ -1208,20 +1232,15 @@ typedef struct { mk_quad *q; int n, cap; } vplaces;                          /* 
 static int remaining_in(vctx *v, int page, const mk_textpage *t, vplaces *had, int again, mk_remaining_fn fn, void *user)
 {
     vhit *hits;
-    int n, i, k, j, rc = 0;
-    hits = find_every(v, t->norm_lc, t->n_norm, &n);
+    int n, i, rc = 0;
+    hits = find_every(v, t->norm_lc, t->n_norm, &n, 1);
     if (n < 0) return -1;
     for (i = 0; i < n && !rc; i++) {
         mk_quad *q = NULL;
-        int nq, seen = again;
+        int nq;
         if (left_on_purpose(v, page, t, &hits[i])) continue;
         if ((nq = mk_text_quads(t, hits[i].b, hits[i].e, &q)) < 0) { rc = -1; break; }
-        for (k = 0; k < nq && seen; k++) {                                   /* another reading of the same page finds the same places */
-            float x = (q[k].ulx + q[k].urx + q[k].llx + q[k].lrx) / 4, y = (q[k].uly + q[k].ury + q[k].lly + q[k].lry) / 4;
-            for (j = 0; j < had->n && !in_quad(&had->q[j], x, y, 0.0f); j++) { }
-            seen = j < had->n;
-        }
-        if (nq > 0 && !seen) {
+        if (nq > 0 && !(again && mk_vp_covers(had->q, had->n, q, nq))) {     /* another reading of the same page finds the same places; one that it reads longer is marked whole */
             if (had->n + nq > had->cap) {
                 int nc = had->cap ? had->cap * 2 : 64;
                 mk_quad *nv;
@@ -1328,7 +1347,7 @@ int mk_pfind_spans(const mk_pfind *f, const char *utf8, int *begin, int *end, in
     mk_norm_init(&m);
     if (mk_norm_utf8(&m, utf8) != 0 || m.oom) { mk_norm_free(&m); return 0; }
     if (!(hits = (vhit *)malloc((size_t)max * sizeof *hits))) { mk_norm_free(&m); return 0; }
-    n = find_all(&f->v, m.lc, m.n, hits, max);
+    n = find_all(&f->v, m.lc, m.n, hits, max, 1);
     if (n > 0) {                                                   /* byte offset of every code point of the string, to turn the normalised range into a byte range */
         off = (int *)malloc((size_t)(strlen(utf8) + 2) * sizeof *off);
         if (!off) { free(hits); mk_norm_free(&m); return 0; }

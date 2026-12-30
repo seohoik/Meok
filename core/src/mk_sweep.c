@@ -212,6 +212,7 @@ static char *replace_view(sw *s, const char *t, int kind, const char *site, int 
     for (i = 0; out && i < n; i++) {
         int sb = kind ? d.b[b[i]] : b[i], se = kind ? d.e[e[i] - 1] : e[i];
         if (excused_by(s, tg[i], site)) continue;
+        if (i > 0 && *changed && (size_t)sb < at) { if ((size_t)se > at) at = (size_t)se; (*changed)++; continue; }          /* it begins inside the one that was just replaced: the same stars stand for both */
         memcpy(out + w, t + at, (size_t)sb - at); w += (size_t)sb - at;
         memcpy(out + w, stars, sl); w += sl;
         at = (size_t)se;
