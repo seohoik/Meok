@@ -236,8 +236,9 @@ void mk_stamp_init(mk_stamp *st, int kind)
 /* ================================================================== the MuPDF side */
 
 typedef struct { fz_font *font; int gid, cp; float adv; } glyph;           /* adv in em; font NULL = advance only */
-typedef struct { char *key; pdf_obj *form; } form_entry;
-typedef struct { int num, form; pdf_obj *copy; } res_entry;
+typedef struct { char *key; pdf_obj *form; unsigned hash; } form_entry;
+typedef struct { int num, form; pdf_obj *copy; unsigned hash; } res_entry;
+typedef struct { int *at, cap; } finder;                                     /* entries by their hash (index + 1, 0: free): a document with page numbers has a form for every page */
 typedef struct { fz_font *font; int *gid, *cp; int n, cap; } font_use;       /* the glyphs a stamp used from one font (for its ToUnicode map) */
 
 typedef struct {
@@ -253,6 +254,7 @@ typedef struct {
     char code[32], msg[400];         /* a clean error from inside the operation (mk_run_op would call it INTERNAL) */
     form_entry *forms; int nforms, capforms;
     res_entry *ress; int nress, capress;
+    finder form_by, res_by;
     int *fonts; int nfonts, capfonts;
     font_use *uses; int nuses, capuses;
     pdf_obj *guard_q, *guard_Q;
@@ -262,6 +264,49 @@ static const char *const k_kind[] = { "", "watermark", "header", "footer", "page
 
 #define ARG_FAIL(ctx, a, c, ...) do { snprintf((a)->code, sizeof (a)->code, "%s", (c)); snprintf((a)->msg, sizeof (a)->msg, __VA_ARGS__); \
                                        fz_throw((ctx), FZ_ERROR_ARGUMENT, "%s", (c)); } while (0)
+
+static unsigned hash_text(const char *s) { unsigned h = 2166136261u; while (*s) h = (h ^ (unsigned char)*s++) * 16777619u; return h; }
+static unsigned hash_pair(int x, int y) { unsigned h = (unsigned)x * 2654435761u ^ (unsigned)y * 2246822519u; return h ^ h >> 15; }
+
+/* Makes room for one more entry; again(arg, i) is the hash of entry i. */
+static void finder_room(fz_context *ctx, finder *f, int n, unsigned (*again)(const apply_arg *, int), const apply_arg *a)
+{
+    int i, cap = f->cap ? f->cap * 2 : 64, *at;
+    unsigned k;
+    if (n * 2 < f->cap) return;
+    at = (int *)fz_calloc(ctx, (size_t)cap, sizeof *at);
+    for (i = 0; i < n; i++) {
+        for (k = again(a, i) & (unsigned)(cap - 1); at[k]; k = (k + 1) & (unsigned)(cap - 1)) { }
+        at[k] = i + 1;
+    }
+    fz_free(ctx, f->at);
+    f->at = at;
+    f->cap = cap;
+}
+
+static void finder_add(finder *f, unsigned hash, int i)
+{
+    unsigned k;
+    for (k = hash & (unsigned)(f->cap - 1); f->at[k]; k = (k + 1) & (unsigned)(f->cap - 1)) { }
+    f->at[k] = i + 1;
+}
+
+static unsigned form_hash(const apply_arg *a, int i) { return a->forms[i].hash; }
+static unsigned res_hash(const apply_arg *a, int i) { return a->ress[i].hash; }
+
+static int find_form(const apply_arg *a, unsigned hash, const char *key)
+{
+    unsigned k, m = (unsigned)a->form_by.cap - 1;
+    if (a->form_by.cap) for (k = hash & m; a->form_by.at[k]; k = (k + 1) & m) if (a->forms[a->form_by.at[k] - 1].hash == hash && !strcmp(a->forms[a->form_by.at[k] - 1].key, key)) return a->form_by.at[k] - 1;
+    return -1;
+}
+
+static int find_res(const apply_arg *a, int num, int form)
+{
+    unsigned k, m = (unsigned)a->res_by.cap - 1;
+    if (a->res_by.cap) for (k = hash_pair(num, form) & m; a->res_by.at[k]; k = (k + 1) & m) if (a->ress[a->res_by.at[k] - 1].num == num && a->ress[a->res_by.at[k] - 1].form == form) return a->res_by.at[k] - 1;
+    return -1;
+}
 
 /* The font cache of pdf_add_cid_font knows nothing about the journal: after an undo or an abandoned operation its entries point at
  * objects that no longer exist. Emptied here, and by mk_forget_resources() in the places that undo. */
@@ -593,12 +638,10 @@ static pdf_obj *private_xobjects(fz_context *ctx, pdf_document *doc, apply_arg *
 {
     pdf_obj *res = pdf_dict_get(ctx, pageobj, PDF_NAME(Resources)), *copy = NULL, *xo = NULL, *ref = NULL;
     int num = pdf_is_indirect(ctx, res) ? pdf_to_num(ctx, res) : 0, k;
-    if (num)
-        for (k = 0; k < a->nress; k++)
-            if (a->ress[k].num == num && a->ress[k].form == form_no) {
-                pdf_dict_put(ctx, pageobj, PDF_NAME(Resources), a->ress[k].copy);
-                return pdf_dict_get(ctx, a->ress[k].copy, PDF_NAME(XObject));
-            }
+    if (num && (k = find_res(a, num, form_no)) >= 0) {
+        pdf_dict_put(ctx, pageobj, PDF_NAME(Resources), a->ress[k].copy);
+        return pdf_dict_get(ctx, a->ress[k].copy, PDF_NAME(XObject));
+    }
     fz_var(copy); fz_var(xo); fz_var(ref);
     fz_try(ctx) {
         pdf_obj *old_xo;
@@ -607,9 +650,12 @@ static pdf_obj *private_xobjects(fz_context *ctx, pdf_document *doc, apply_arg *
         xo = pdf_is_dict(ctx, old_xo) ? pdf_copy_dict(ctx, old_xo) : pdf_new_dict(ctx, doc, 2);
         pdf_dict_put(ctx, copy, PDF_NAME(XObject), xo);
         if (num) {
+            finder_room(ctx, &a->res_by, a->nress, res_hash, a);
             ref = pdf_add_object(ctx, doc, copy);
             if (a->nress == a->capress) { a->capress = a->capress ? a->capress * 2 : 16; a->ress = (res_entry *)fz_realloc(ctx, a->ress, (size_t)a->capress * sizeof *a->ress); }
-            a->ress[a->nress].num = num; a->ress[a->nress].form = form_no; a->ress[a->nress].copy = ref; a->nress++;
+            a->ress[a->nress].num = num; a->ress[a->nress].form = form_no; a->ress[a->nress].copy = ref; a->ress[a->nress].hash = hash_pair(num, form_no);
+            finder_add(&a->res_by, a->ress[a->nress].hash, a->nress);
+            a->nress++;
             ref = NULL;                                  /* owned by the cache now */
             pdf_dict_put(ctx, pageobj, PDF_NAME(Resources), a->ress[a->nress - 1].copy);
         } else pdf_dict_put(ctx, pageobj, PDF_NAME(Resources), copy);
@@ -672,8 +718,8 @@ static void trim_to_unicode(fz_context *ctx, pdf_document *doc, apply_arg *a)
         font_use *fu = &a->uses[u];
         int *pairs = NULL;
         fz_buffer *b = NULL;
-        pdf_obj *fobj = NULL, *ref = NULL;
-        fz_var(pairs); fz_var(b); fz_var(fobj); fz_var(ref);
+        pdf_obj *fobj = NULL;
+        fz_var(pairs); fz_var(b); fz_var(fobj);
         fz_try(ctx) {
             pairs = (int *)fz_malloc(ctx, sizeof *pairs * 2 * (size_t)(fu->n ? fu->n : 1));
             for (k = 0; k < fu->n; k++) { pairs[2 * k] = fu->gid[k]; pairs[2 * k + 1] = fu->cp[k]; }
@@ -693,11 +739,10 @@ static void trim_to_unicode(fz_context *ctx, pdf_document *doc, apply_arg *a)
             }
             fz_append_string(ctx, b, "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
             fobj = pdf_add_cid_font(ctx, doc, fu->font);
-            ref = pdf_add_stream(ctx, doc, b, NULL, 0);
-            pdf_dict_put(ctx, fobj, PDF_NAME(ToUnicode), ref);
+            mk_put_to_unicode(ctx, doc, fobj, b);
             mk_subset_added_font(ctx, doc, fobj, fu->gid, fu->n);               /* decision 0006: the font is subset here, never at save */
         }
-        fz_always(ctx) { fz_free(ctx, pairs); fz_drop_buffer(ctx, b); pdf_drop_obj(ctx, fobj); pdf_drop_obj(ctx, ref); }
+        fz_always(ctx) { fz_free(ctx, pairs); fz_drop_buffer(ctx, b); pdf_drop_obj(ctx, fobj); }
         fz_catch(ctx) fz_rethrow(ctx);
     }
     drop_tables(ctx, doc);                                                      /* the cached font objects are subsets now: no other add may take them */
@@ -734,7 +779,8 @@ static void apply_body(fz_context *ctx, mk_session *s, void *argp)
         fz_rect box, vis;
         fz_matrix ctm;
         mk_stamp_fields f;
-        int number, total, found = -1;
+        int number, total, found;
+        unsigned hash;
         long bates;
         if (!a->sel[i]) continue;
         pageobj = pdf_lookup_page_obj(ctx, doc, i);
@@ -756,12 +802,16 @@ static void apply_body(fz_context *ctx, mk_session *s, void *argp)
         if (mk_stamp_expand(st->text, &f, text, sizeof text) != 0) ARG_FAIL(ctx, a, "STAMP_TOO_LONG", "The stamp text is too long once the tokens are filled in.");
 
         snprintf(key, sizeof key, "%.3f,%.3f,%.3f,%.3f|%.4f,%.4f,%.4f,%.4f,%.3f,%.3f|%s", box.x0, box.y0, box.x1, box.y1, ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f, text);
-        for (k = 0; k < a->nforms; k++) if (strcmp(a->forms[k].key, key) == 0) { found = k; break; }
+        hash = hash_text(key);
+        found = find_form(a, hash, key);
         if (found < 0) {
+            finder_room(ctx, &a->form_by, a->nforms, form_hash, a);
             form = build_form(ctx, doc, a, box, ctm, vis.x1 - vis.x0, vis.y1 - vis.y0, text);
             if (a->nforms == a->capforms) { a->capforms = a->capforms ? a->capforms * 2 : 16; a->forms = (form_entry *)fz_realloc(ctx, a->forms, (size_t)a->capforms * sizeof *a->forms); }
             a->forms[a->nforms].key = fz_strdup(ctx, key);
             a->forms[a->nforms].form = form;
+            a->forms[a->nforms].hash = hash;
+            finder_add(&a->form_by, hash, a->nforms);
             found = a->nforms++;
         }
         attach_form(ctx, doc, a, pageobj, a->forms[found].form, found);
@@ -779,6 +829,7 @@ static void free_arg(fz_context *ctx, apply_arg *a)
     for (k = 0; k < a->nress; k++) pdf_drop_obj(ctx, a->ress[k].copy);
     for (k = 0; k < a->nuses; k++) { fz_free(ctx, a->uses[k].gid); fz_free(ctx, a->uses[k].cp); fz_drop_font(ctx, a->uses[k].font); }
     fz_free(ctx, a->forms); fz_free(ctx, a->ress); fz_free(ctx, a->fonts); fz_free(ctx, a->uses);
+    fz_free(ctx, a->form_by.at); fz_free(ctx, a->res_by.at);
     pdf_drop_obj(ctx, a->guard_q); pdf_drop_obj(ctx, a->guard_Q);
     fz_drop_font(ctx, a->font);
     fz_drop_image(ctx, a->img);

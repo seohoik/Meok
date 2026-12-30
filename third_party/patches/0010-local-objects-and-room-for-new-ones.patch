@@ -1,0 +1,238 @@
+Meok addition for MuPDF 1.28.7: work on one page after the other no longer costs a table of all objects for each page.
+
+When a page is loaded whose comments or form fields need a picture, MuPDF makes these pictures as local objects, in a table of their own that has an entry
+for every object of the document. The next change to the document throws that table away. So a program that goes through a document and changes its pages
+filled a table with zeroes and walked over all of it once for each page: a form of 24,000 pages became page content in 27 seconds, one of 6,000 in 2.4.
+
+Now the table is kept. The numbers of the entries that were given out are remembered, only these are emptied, and the next page uses the table again.
+
+A table that grows by one entry for each new object, as this one and that of the document do, gets room for a quarter more, so that it is not allocated
+again for every object. The entries and their order are the same as before.
+
+This is a Meok change, not a backport: there is no upstream reference.
+Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+ Files changed: include/mupdf/pdf/xref.h, include/mupdf/pdf/document.h, source/pdf/pdf-xref.c (grown_cap, note_local_entry and retire_local_xref are new).
+
+--- a/include/mupdf/pdf/document.h	2026-12-30 04:00:11.820283990 +0000
++++ b/include/mupdf/pdf/document.h	2026-12-30 04:12:48.049082251 +0000
+@@ -476,6 +476,7 @@
+ 	fz_colorspace *oi;
+ 
+ 	int max_xref_len;
++	int xref_index_cap; /* Meok: how many numbers xref_index has room for; 0: max_xref_len */
+ 	int num_xref_sections;
+ 	int saved_num_xref_sections;
+ 	int num_incremental_sections;
+@@ -485,6 +486,13 @@
+ 	/* The local_xref is only active, if local_xref_nesting >= 0 */
+ 	pdf_xref *local_xref;
+ 	int local_xref_nesting;
++	/* Meok: a local_xref that was dropped is kept for the next one, with all
++	 * of its entries empty again. local_used has the numbers of the entries
++	 * that were given out since; local_used_len < 0: not known. */
++	pdf_xref *spare_local_xref;
++	int *local_used;
++	int local_used_len;
++	int local_used_cap;
+ 
+ 	pdf_xref *xref_sections;
+ 	pdf_xref *saved_xref_sections;
+--- a/include/mupdf/pdf/xref.h	2026-12-30 04:00:11.818768440 +0000
++++ b/include/mupdf/pdf/xref.h	2026-12-30 04:00:11.832043987 +0000
+@@ -80,6 +80,7 @@
+ 	int len;
+ 	int start;
+ 	pdf_xref_entry *table;
++	int cap; /* Meok: how many entries the table has room for; 0: len */
+ } pdf_xref_subsec;
+ 
+ struct pdf_xref
+--- a/source/pdf/pdf-xref.c	2026-12-30 04:00:11.817244291 +0000
++++ b/source/pdf/pdf-xref.c	2026-12-30 04:12:48.049932987 +0000
+@@ -106,12 +106,26 @@
+ 	doc->num_incremental_sections = 0;
+ }
+ 
++/* Meok: room for a table that has to hold newlen entries. A table that grows by
++ * a little (one object after the other) gets room for a quarter more, so that
++ * it is not moved for each of them. */
++static int
++grown_cap(int len, int newlen)
++{
++	return newlen - len <= len / 8 ? newlen + newlen / 4 + 16 : newlen;
++}
++
+ static void
+ extend_xref_index(fz_context *ctx, pdf_document *doc, int newlen)
+ {
+ 	int i;
+ 
+-	doc->xref_index = fz_realloc_array(ctx, doc->xref_index, newlen, int);
++	if (newlen > doc->xref_index_cap)
++	{
++		int cap = grown_cap(doc->max_xref_len, newlen);
++		doc->xref_index = fz_realloc_array(ctx, doc->xref_index, cap, int);
++		doc->xref_index_cap = cap;
++	}
+ 	for (i = doc->max_xref_len; i < newlen; i++)
+ 	{
+ 		doc->xref_index[i] = 0;
+@@ -130,7 +144,12 @@
+ 	assert(sub->next == NULL && sub->start == base && sub->len+base == xref->num_objects);
+ 	assert(newlen+base > xref->num_objects);
+ 
+-	sub->table = fz_realloc_array(ctx, sub->table, newlen, pdf_xref_entry);
++	if (newlen > sub->cap)
++	{
++		int cap = grown_cap(sub->len, newlen);
++		sub->table = fz_realloc_array(ctx, sub->table, cap, pdf_xref_entry);
++		sub->cap = cap;
++	}
+ 	for (i = sub->len; i < newlen; i++)
+ 	{
+ 		sub->table[i].type = 0;
+@@ -274,6 +293,30 @@
+ 		extend_xref_index(ctx, doc, num);
+ }
+ 
++/* Meok: remember that the entry of the local xref for this object was given
++ * out, so that it is emptied when the local xref goes. Must not throw. */
++static void
++note_local_entry(fz_context *ctx, pdf_document *doc, int num)
++{
++	int len = doc->local_used_len;
++
++	if (len < 0 || (len > 0 && doc->local_used[len-1] == num))
++		return;
++	if (len == doc->local_used_cap)
++	{
++		int cap = len ? len * 2 : 64;
++		int *used = len < (1 << 20) ? fz_realloc_no_throw(ctx, doc->local_used, cap * sizeof(int)) : NULL;
++		if (used == NULL)
++		{
++			doc->local_used_len = -1;
++			return;
++		}
++		doc->local_used = used;
++		doc->local_used_cap = cap;
++	}
++	doc->local_used[doc->local_used_len++] = num;
++}
++
+ static pdf_xref_entry *
+ pdf_get_local_xref_entry(fz_context *ctx, pdf_document *doc, int num)
+ {
+@@ -286,6 +329,7 @@
+ 	/* Local xrefs only ever have 1 section, and it should be solid. */
+ 	sub = xref->subsec;
+ 	assert(sub && !sub->next);
++	note_local_entry(ctx, doc, num);
+ 	if (num >= sub->start && num < sub->start + sub->len)
+ 		return &sub->table[num - sub->start];
+ 
+@@ -406,6 +450,7 @@
+ 	 * the local_xref (if there is one active), or the final section. */
+ 	if (doc->local_xref && doc->local_xref_nesting > 0)
+ 	{
++		note_local_entry(ctx, doc, i);
+ 		if (xref == NULL || i < xref->num_objects)
+ 		{
+ 			xref = doc->local_xref;
+@@ -906,6 +951,7 @@
+ 
+ 	fz_free(ctx, doc->xref_index);
+ 	doc->xref_index = xref_index;
++	doc->xref_index_cap = n;
+ }
+ 
+ void pdf_forget_xref(fz_context *ctx, pdf_document *doc)
+@@ -1258,6 +1304,7 @@
+ 		int newlen = start + len - extend->start;
+ 		sub = extend;
+ 		sub->table = fz_realloc_array(ctx, sub->table, newlen, pdf_xref_entry);
++		sub->cap = newlen;
+ 		memset(&sub->table[sub->len], 0, sizeof(pdf_xref_entry) * (newlen - sub->len));
+ 		sub->len = newlen;
+ 		if (xref->num_objects < sub->start + sub->len)
+@@ -2020,6 +2067,8 @@
+ 	pdf_drop_resource_tables(ctx, doc);
+ 
+ 	pdf_drop_local_xref(ctx, doc->local_xref);
++	pdf_drop_local_xref(ctx, doc->spare_local_xref);
++	fz_free(ctx, doc->local_used);
+ 
+ 	pdf_drop_xref_sections(ctx, doc);
+ 	fz_free(ctx, doc->xref_index);
+@@ -5333,8 +5382,22 @@
+ pdf_xref *pdf_new_local_xref(fz_context *ctx, pdf_document *doc)
+ {
+ 	int n = pdf_xref_len(ctx, doc);
+-	pdf_xref *xref = fz_malloc_struct(ctx, pdf_xref);
++	pdf_xref *xref;
++
++	/* Meok: the last one again, if there is one. Its entries are empty. */
++	doc->local_used_len = 0;
++	if (doc->spare_local_xref)
++	{
++		xref = doc->spare_local_xref;
++		if (n > xref->num_objects)
++			resize_xref_sub(ctx, xref, 0, n);
++		else
++			xref->subsec->len = xref->num_objects = n;
++		doc->spare_local_xref = NULL;
++		return xref;
++	}
+ 
++	xref = fz_malloc_struct(ctx, pdf_xref);
+ 	xref->subsec = NULL;
+ 	xref->num_subsecs = 1;
+ 	xref->num_objects = n;
+@@ -5371,11 +5434,47 @@
+ 	fz_free(ctx, xref);
+ }
+ 
++/* Meok: a local xref has an entry for every object of the document, though it
++ * is used for a few, and a program that goes through a document and changes
++ * its pages makes one for each page. So the entries that were used are
++ * emptied, and the rest is left as it is, for the next one. */
++static void
++retire_local_xref(fz_context *ctx, pdf_document *doc)
++{
++	pdf_xref *xref = doc->local_xref;
++	pdf_xref_subsec *sub;
++	int i;
++
++	if (xref == NULL)
++		return;
++
++	sub = xref->subsec;
++	if (doc->local_used_len < 0 || doc->spare_local_xref || sub == NULL || sub->next || sub->start != 0 || xref->trailer || xref->pre_repair_trailer || xref->unsaved_sigs)
++	{
++		pdf_drop_local_xref(ctx, xref);
++		return;
++	}
++
++	for (i = 0; i < doc->local_used_len; i++)
++	{
++		int num = doc->local_used[i];
++		if (num >= 0 && num < sub->len)
++		{
++			pdf_xref_entry entry = sub->table[num];
++			memset(&sub->table[num], 0, sizeof entry);
++			pdf_drop_obj(ctx, entry.obj);
++			fz_drop_buffer(ctx, entry.stm_buf);
++		}
++	}
++	doc->local_used_len = 0;
++	doc->spare_local_xref = xref;
++}
++
+ void pdf_drop_local_xref_and_resources(fz_context *ctx, pdf_document *doc)
+ {
+ 	pdf_purge_local_resources(ctx, doc);
+ 	pdf_purge_locals_from_store(ctx, doc);
+-	pdf_drop_local_xref(ctx, doc->local_xref);
++	retire_local_xref(ctx, doc);
+ 	doc->local_xref = NULL;
+ 	doc->resynth_required = 1;
+ }
