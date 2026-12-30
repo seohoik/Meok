@@ -153,6 +153,14 @@ def chk_toolbar(d, st):
     return [] if not m["frame"]["toolbar_shown"] and e["frame"]["toolbar_shown"] else ["the keys go to a search box that is not on the screen"]
 
 
+def chk_dialog(d, st):
+    """The scaling of the screen changes while a dialog is open: what was typed and chosen stays, and nothing is cut off."""
+    m, e = st["mid"]["dialogs"], st["end"]["dialogs"]
+    lint = (e["lint"] or {}).get("clipped", []) + (e["lint"] or {}).get("overlap", [])
+    return [] if e["kind"] == m["kind"] != "" and e["fields"] == m["fields"] and [e["client_w"], e["client_h"]] == [2 * m["client_w"], 2 * m["client_h"]] and not lint else [
+        "the dialog %r became %r, %s; the text %r became %r" % (m["kind"], e["kind"], lint, m["fields"].get("range_text", m["fields"].get("title")), e["fields"].get("range_text", e["fields"].get("title")))]
+
+
 LABEL = "Supplementary-Material-"
 CASES = {
     "mixed_sizes": (["mixed"], "cmd CmdSidebar\nopen mixed.pdf\nwait-idle 9000\nzoom fit-width\nwait-idle 9000\ngoto 30\nwait-idle 9000\nsleep 200\ncmd CmdReload\nwait-idle 9000\nsleep 300\ndump-state mid\n"
@@ -163,6 +171,9 @@ CASES = {
     "long_labels": (["labels"], "open labels.pdf\nwait-idle 9000\ngoto 30\nwait-idle 9000\nsleep 200\n" + t_hostile.END, chk_labels),
     "find_without_toolbar": (["one"], "open one.pdf\nwait-idle 9000\ncmd CmdToolbar\nsleep 100\ndump-state mid\ncmd CmdFind\nsleep 100\n" + t_hostile.END, chk_toolbar),
     "goto_without_toolbar": (["one"], "open one.pdf\nwait-idle 9000\ncmd CmdToolbar\nsleep 100\ndump-state mid\ncmd CmdGoToPage\nsleep 100\n" + t_hostile.END, chk_toolbar),
+    "dialog_dpi": (["one"], "open one.pdf\nwait-idle 9000\ncmd CmdWatermark\nsleep 300\nwait-idle 9000\ndlg-set text Draft\ndlg-set angle 2\ndlg-set angle_deg 33\ndlg-set pages_range 1\ndlg-set range_text 1-1\n"
+                   "dump-state mid\ndpi 192\nsleep 200\nwait-idle 9000\n" + t_hostile.END, chk_dialog),
+    "dialog_dpi_paragraph": (["one"], "open one.pdf\nwait-idle 9000\ncmd CmdPassword\nsleep 300\nwait-idle 9000\ndlg-set user_pw secret\ndump-state mid\ndpi 192\nsleep 200\nwait-idle 9000\n" + t_hostile.END, chk_dialog),
     "large_page": (["plan_page"], "open plan_page.pdf\nwait-idle 8000\nzoom 150\nwait-idle 15000\n" + t_hostile.END, chk_large),
     "thumbs_far_away": (["many"], "open many.pdf\nwait-idle 8000\ncmd CmdSidebar\ndpi 192\nwait-idle 8000\n" + "sidebar-wheel -900\nwait-idle 5000\n" * 60 + t_hostile.END, chk_thumbs),
     "too_many_files": (["one"], "open one.pdf\nwait-idle 8000\norg-open\nwait-idle 8000\norg-drop 2" + " one.pdf" * 17 + "\nsleep 300\nwait-idle 8000\ndump-state mid\n"

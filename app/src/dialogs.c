@@ -149,7 +149,7 @@ typedef struct {
 
 static struct {
     HWND     win, frame, msg, ok, cancel, preview;
-    int      kind, dpi, serial, y, w, lx, cx, cw, rh, nf, busy, composing, msg_err, cur_tab, msg_h;
+    int      kind, dpi, serial, y, w, lx, cx, cw, rh, nf, busy, composing, msg_err, cur_tab;
     HWND     tabs;
     double   ime_end;
     Field    f[MAXF];
@@ -170,6 +170,7 @@ static struct {
     int      n_open, n_apply;
     char     atext[520];
     wchar_t  para_raw[8][700], para_wr[8][700];                    /* the paragraphs of the dialog as written and as broken at spaces (the state file shows them) */
+    HWND     para_h[8];                                           /* 1.1: their controls: a change of the DPI breaks them again */
     int      npara;
     /* WP-3.3: the work still to do before the window can be shown */
     PendUnit pend[MAXPEND];
@@ -326,10 +327,11 @@ static void note(const wchar_t *t, int lines)                     /* a paragraph
 {
     int w = dg.cx + dg.cw - dg.lx, h;
     wchar_t *wr = wrapped(t, w - S(2));
+    HWND c;
     (void)lines;
-    if (dg.npara < 8) { _snwprintf(dg.para_raw[dg.npara], 700, L"%ls", t); _snwprintf(dg.para_wr[dg.npara], 700, L"%ls", wr ? wr : t); dg.npara++; }
     h = S(18) * ui_text_lines(wr);
-    mkctl(L"STATIC", wr ? wr : t, SS_LEFT | SS_NOPREFIX, 0, dg.lx, dg.y, w, h, 0);
+    c = mkctl(L"STATIC", wr ? wr : t, SS_LEFT | SS_NOPREFIX, 0, dg.lx, dg.y, w, h, 0);
+    if (dg.npara < 8) { _snwprintf(dg.para_raw[dg.npara], 700, L"%ls", t); _snwprintf(dg.para_wr[dg.npara], 700, L"%ls", wr ? wr : t); dg.para_h[dg.npara++] = c; }
     free(wr);
     dg.y += h + S(6);
 }
@@ -460,7 +462,6 @@ static void build_pages_row(void)                                  /* 전체 / �
 static void status_line(void)
 {
     dg.msg = mkctl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 0, dg.lx, dg.y, dg.w - 2 * dg.lx, S(36), 0);
-    dg.msg_h = S(36);
     dg.y += S(40);
 }
 
@@ -477,12 +478,13 @@ static void buttons(const wchar_t *ok_text, const wchar_t *cancel_text)
     dg.y += bh + S(14);
 }
 
-static BOOL CALLBACK move_below(HWND c, LPARAM lp)                 /* grow_for: every child that lies below the message line moves down */
+static HWND g_grow;                                                 /* the control that grows */
+static BOOL CALLBACK move_below(HWND c, LPARAM lp)                 /* grow_ctl: every child that lies below the control moves down */
 {
-    int *a = (int *)lp;                                              /* a[0]: the bottom of the line, a[1]: how far */
+    int *a = (int *)lp;                                              /* a[0]: the bottom of the control, a[1]: how far */
     RECT r;
     POINT p;
-    if (c == dg.msg || GetParent(c) != dg.win) return TRUE;
+    if (c == g_grow || GetParent(c) != dg.win) return TRUE;
     GetWindowRect(c, &r);
     p.x = r.left; p.y = r.top;
     ScreenToClient(dg.win, &p);
@@ -490,21 +492,22 @@ static BOOL CALLBACK move_below(HWND c, LPARAM lp)                 /* grow_for: 
     return TRUE;
 }
 
-static void grow_for(int need_h)                                    /* a message that needs more lines than the line has: the dialog grows (nothing is clipped, 6.1) */
+static void grow_ctl(HWND c, int w, int need_h)                     /* a text that needs more lines than its control has: the dialog grows (nothing is clipped, 6.1) */
 {
     RECT wr, mr;
     POINT p;
-    int delta = need_h - dg.msg_h, a[2];
-    if (delta <= 0 || !dg.win || !dg.msg) return;
-    GetWindowRect(dg.msg, &mr);
+    int delta, a[2];
+    if (!dg.win || !c) return;
+    GetWindowRect(c, &mr);
+    if ((delta = need_h - (int)(mr.bottom - mr.top)) <= 0) return;
     p.x = mr.left; p.y = mr.top;
     ScreenToClient(dg.win, &p);
-    a[0] = p.y + dg.msg_h; a[1] = delta;
+    a[0] = p.y + (mr.bottom - mr.top); a[1] = delta;
+    g_grow = c;
     EnumChildWindows(dg.win, move_below, (LPARAM)a);
-    SetWindowPos(dg.msg, NULL, 0, 0, dg.w - 2 * dg.lx, need_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(c, NULL, 0, 0, w, need_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     GetWindowRect(dg.win, &wr);
     SetWindowPos(dg.win, NULL, 0, 0, wr.right - wr.left, wr.bottom - wr.top + delta, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    dg.msg_h = need_h;
     dg.y += delta;
 }
 
@@ -514,7 +517,7 @@ void dlg_message(const wchar_t *text, int is_error)
     dg.msg_err = is_error;
     if (dg.msg) {
         wchar_t *wr = wrapped(dg.msg_text, dg.w - 2 * dg.lx - S(2));
-        grow_for(S(18) * ui_text_lines(wr) + S(2));
+        grow_ctl(dg.msg, dg.w - 2 * dg.lx, S(18) * ui_text_lines(wr) + S(2));
         SetWindowTextW(dg.msg, wr ? wr : dg.msg_text);
         free(wr);
         InvalidateRect(dg.msg, NULL, TRUE);
@@ -2305,20 +2308,26 @@ static void pend_run_one(void)
 
 /* The rest of an opening, once every control exists: the tail of the settings dialog, the look of the standard controls, the size, the place, the window shown, the keyboard, and the
  * first request the dialog makes of the doc thread. This is where a dialog becomes visible and the frame is disabled behind it. */
-static void open_complete(void)
+static void place_window(void)                                       /* as large as its controls need, over the frame */
 {
     RECT rc, fr;
-    int x = -32000, y = -32000, kind = dg.kind;
+    int x = -32000, y = -32000;
+    rc.left = rc.top = 0; rc.right = dg.w; rc.bottom = dg.y;
+    AdjustWindowRectEx(&rc, dg.style, FALSE, dg.ex);
+    if (!st_active() && GetWindowRect(dg.frame, &fr)) { x = fr.left + ((fr.right - fr.left) - (rc.right - rc.left)) / 2; y = fr.top + ((fr.bottom - fr.top) - (rc.bottom - rc.top)) / 3; }
+    SetWindowPos(dg.win, NULL, x, y, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void open_complete(void)
+{
+    int kind = dg.kind;
     double t_ph = app_ms(), t_now;
     if (kind == DK_SETTINGS) settings_tail();
     dg.building = 0;
     dg.defer = 0;
     th_controls(dg.win);                                                                               /* WP-2.7: standard controls draw dark where Windows can */
     t_now = app_ms(); g_lg->phase[OP_THEME] = t_now - t_ph; t_ph = t_now;
-    rc.left = rc.top = 0; rc.right = dg.w; rc.bottom = dg.y;
-    AdjustWindowRectEx(&rc, dg.style, FALSE, dg.ex);
-    if (!st_active() && GetWindowRect(dg.frame, &fr)) { x = fr.left + ((fr.right - fr.left) - (rc.right - rc.left)) / 2; y = fr.top + ((fr.bottom - fr.top) - (rc.bottom - rc.top)) / 3; }
-    SetWindowPos(dg.win, NULL, x, y, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    place_window();
     t_now = app_ms(); g_lg->phase[OP_POS] = t_now - t_ph; t_ph = t_now;
     ShowWindow(dg.win, st_active() ? SW_SHOWNOACTIVATE : SW_SHOW);
     t_now = app_ms(); g_lg->phase[OP_SHOW] = t_now - t_ph; t_ph = t_now;
@@ -2577,7 +2586,54 @@ void dlg_password_prompt(const wchar_t *path, int wrong)
     open_kind(DK_OPENPW, wrong);
 }
 
-void dlg_set_dpi(int dpi) { (void)dpi; dlg_close(); }
+static BOOL CALLBACK scale_child(HWND c, LPARAM lp)
+{
+    int *a = (int *)lp;                                              /* a[0]: from this dpi, a[1]: to this one */
+    RECT r;
+    wchar_t cls[24] = L"";
+    if (GetParent(c) != dg.win) return TRUE;                         /* the box inside a combo box goes with it */
+    GetWindowRect(c, &r);
+    MapWindowPoints(NULL, dg.win, (POINT *)&r, 2);
+    r.left = MulDiv(r.left, a[1], a[0]); r.top = MulDiv(r.top, a[1], a[0]); r.right = MulDiv(r.right, a[1], a[0]); r.bottom = MulDiv(r.bottom, a[1], a[0]);
+    GetClassNameW(c, cls, 24);
+    if (!_wcsicmp(cls, L"ComboBox")) r.bottom = r.top + S(220);     /* the height of a combo box is that of its list */
+    SendMessageW(c, WM_SETFONT, (WPARAM)frame_font(), FALSE);
+    if (!_wcsicmp(cls, L"Edit") && (GetWindowLongPtrW(c, GWL_STYLE) & ES_MULTILINE)) SendMessageW(c, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELONG(S(6), S(6)));
+    SetWindowPos(c, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    return TRUE;
+}
+
+/* The scaling of the screen changed (another monitor, a docking station). 1.1: the controls of an open dialog take their new size and place, and what was typed and chosen stays; the dialog
+ * used to close, and with it went the text, the passwords and the question that it asked. */
+void dlg_set_dpi(int dpi)
+{
+    int a[2], i;
+    int *const v[] = {&dg.w, &dg.y, &dg.lx, &dg.cx, &dg.cw, &dg.stop, &dg.scx, &dg.sbottom};
+    wchar_t m[480];
+    if (!dg.win || dpi <= 0) return;
+    if (dg.building) { while (dg.ipend < dg.npend) pend_run_one(); open_complete(); }                    /* still being made (dlg_step): the rest now */
+    if (dpi == dg.dpi) return;
+    a[0] = dg.dpi; a[1] = dg.dpi = dpi;
+    for (i = 0; i < (int)(sizeof v / sizeof v[0]); i++) *v[i] = MulDiv(*v[i], a[1], a[0]);
+    dg.rh = S(28);
+    EnumChildWindows(dg.win, scale_child, (LPARAM)a);
+    place_window();
+    for (i = 0; i < dg.npara; i++) {                                                                       /* the lines of a paragraph are not quite as long as before */
+        RECT r;
+        wchar_t *wr;
+        GetWindowRect(dg.para_h[i], &r);
+        if ((wr = wrapped(dg.para_raw[i], r.right - r.left - S(2))) == NULL) continue;
+        grow_ctl(dg.para_h[i], r.right - r.left, S(18) * ui_text_lines(wr));
+        SetWindowTextW(dg.para_h[i], wr);
+        _snwprintf(dg.para_wr[i], 700, L"%ls", wr);
+        free(wr);
+    }
+    _snwprintf(m, 480, L"%ls", dg.msg_text);
+    dlg_message(m, dg.msg_err);
+    if (is_stamp_kind()) pv_request();
+    else if (dg.kind == DK_FONTS) { DJob *j = new_job(DJ_FONTS); if (j) submit(j); }                      /* the lines of the report are broken for the width of its box */
+    InvalidateRect(dg.win, NULL, TRUE);
+}
 
 /* ------------------------------------------------------------------ set-up */
 
