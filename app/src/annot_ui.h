@@ -84,6 +84,8 @@ typedef int (*dt_job_fn)(mk_session *s, void *arg);
 void        dt_job(dt_job_fn fn, void *arg);
 void        dt_job_quiet(dt_job_fn fn, void *arg);            /* 1.0.3: a job that nobody waits for (the recovery copy, the text under the pointer) */
 int         dt_job_reads(void);                               /* in a dt_job: from here on it only reads and may be stopped; said again before each page. 0: the document goes */
+mk_render_cookie *dt_job_draft(int on);                       /* 1.1: in a dt_job: 1: it draws a picture for a dialog and may be stopped, with this cookie; NULL: the document goes. 0: that is over */
+void        dt_stop_draft(void);                              /* 1.1: UI thread: such a picture that is being drawn now is not wanted any more */
 void        dt_job_writes(int what);                          /* in a dt_job: 2 it saves the document, 1 it writes another file, 0 it is done with that */
 int         dt_was_cut(void);                                 /* in a dt_job called without a session: an engine error cut it off */
 void        dt_job_read(dt_job_fn fn, void *arg);             /* 1.0.3: a job that changes nothing in the document: it is stopped when the document goes */

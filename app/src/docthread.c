@@ -87,6 +87,7 @@ static struct {
     dt_item            want[MAX_WANT];
     int                nwant;
     int                box_pending;
+    int                run_draft;                            /* 1.1: a dt_job draws a picture that is shown for the moment (dt_job_draft) */
     int                run, run_read, run_list, run_page, cur_stale;      /* 1.0.3: the job that runs now (J_*, 0 none); it may be stopped; it is still building the display list of run_page; nobody wants its bitmap any more */
     double             step_t0;                              /* 1.0.3: when a dt_job said that it reads the next page (dt_job_reads); 0: it did not */
     double             quiet_ms;                             /* how long a page on the screen is drawn before a quiet job may interrupt it */
@@ -281,6 +282,28 @@ int dt_job_reads(void)
     LeaveCriticalSection(&dt.cs);
     if (go) mk_stop_use(dt.cookie);
     return go;
+}
+
+/* 1.1: a dt_job begins (on: 1) to draw a picture that is shown for the moment, the preview of a dialog: from here on it can be stopped, by dt_stop_draft and when the document goes. It has no
+ * time limit. Returns the cookie to draw with, NULL when the document is on its way out. on: 0: the drawing is over, and what follows must not be stopped. */
+mk_render_cookie *dt_job_draft(int on)
+{
+    int go;
+    EnterCriticalSection(&dt.cs);
+    go = on && !dt.quit && !dt.has_open && !dt.has_close;
+    if (go) { dt.stop_why = 0; mk_render_cookie_reset(dt.cookie); }
+    dt.run_read = dt.run_draft = go;
+    LeaveCriticalSection(&dt.cs);
+    mk_stop_use(go ? dt.cookie : NULL);
+    return go ? dt.cookie : NULL;
+}
+
+void dt_stop_draft(void)                                     /* UI thread: nobody waits for that picture any more */
+{
+    if (!dt.started) return;
+    EnterCriticalSection(&dt.cs);
+    if (dt.run == J_USER && dt.run_draft) stop_run(WHY_GONE);
+    LeaveCriticalSection(&dt.cs);
 }
 
 /* A dt_job says that it writes a file that the person asked for. 2: a save of the document: this process does not end before the job has (the recovery copies go after the file is
@@ -1081,7 +1104,7 @@ static DWORD WINAPI dt_main(LPVOID arg)
             dt.run_list = job == J_RENDER || job == J_WARM;
             dt.run_page = job == J_RENDER ? r.it.page : job == J_TEXT ? dt.tq[0] : 0;
             dt.run_t0 = app_ms();
-            dt.stop_why = dt.cur_stale = dt.uj_back = 0;
+            dt.stop_why = dt.cur_stale = dt.uj_back = dt.run_draft = 0;
             dt.step_t0 = 0;
             if (job == J_RENDER) dt.cur = r.it;
             mk_render_cookie_reset(dt.cookie);

@@ -219,6 +219,15 @@ def chk_in_view(d, st):
     return works(e, "slow_second.pdf") + ([] if e["canvas"]["page"] == 2 else ["on page %s" % e["canvas"]["page"]]) + ([] if (d / "list.md").exists() else ["the comments were not exported"])
 
 
+def chk_slow_notice(d, st):
+    a, b = st["mid"]["frame"]["status_left"], st["end"]["frame"]["status_left"]
+    return works(st["end"], "second_page.pdf") + ([] if a and a != b else ["on the bad page the status bar says %r, on the page after it %r" % (a, b)])
+
+
+def chk_preview(d, st):
+    return [] if st["end"]["annot"]["dirty"] and not st["end"]["dialogs"]["open"] else ["OK in the dialog still waits for the picture of the page"]
+
+
 def chk_unchanged(d, st):
     return works(st["end"], "bad_marks.pdf") + (["reading the bookmarks changed the document"] if st["end"]["annot"].get("dirty") else [])
 
@@ -246,6 +255,9 @@ WINDOW = {
                         + "org-save-as copy.pdf\nwait-file copy.pdf 8000\nsleep 500\nwait-idle 8000\nassert-pages 2\n" + END, chk_org_fault),
     "highlight_on_bad_page": (["marked"], "open marked.pdf\nsleep 1000\nsave-as copy.pdf\nwait-file copy.pdf 15000\nwait-idle 60000\nsleep 300\n" + END, chk_marked),
     "page_comes_into_view": (["slow_second"], "open slow_second.pdf\nsleep 700\ngoto 2\nsleep 100\nannot-export-to list.md\ncmd CmdAnnotExport\nsleep 500\nwait-idle 60000\n" + END, chk_in_view),
+    "slow_page_left": (["second_page"], "open second_page.pdf\nsleep 500\ngoto 2\nsleep 8000\ndump-state mid\ngoto 1\nwait-idle 30000\n" + END, chk_slow_notice),
+    "ok_before_preview": (["second_page"], "open second_page.pdf\nsleep 500\ngoto 2\nsleep 200\ncmd CmdWatermark\nsleep 300\ndlg-set text DRAFT\ndlg-preview\nsleep 2500\ndlg-preview\nsleep 200\ndlg-click ok\nsleep 3000\n"
+                          + END, chk_preview),
     "marks_not_a_change": (["bad_marks"], "open bad_marks.pdf\nwait-idle 8000\n" + END, chk_unchanged),
 }
 

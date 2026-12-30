@@ -532,6 +532,7 @@ enum { DJ_PREVIEW = 1, DJ_APPLY, DJ_LIST, DJ_REMOVE, DJ_FLATTEN, DJ_PGET, DJ_PSE
 typedef struct {
     unsigned doc;
     int      serial, op, pv_seq, page, fw, fh, a, b, mode, perms;
+    LONG     pv_no;                                              /* DJ_PREVIEW: g_pv_no when it was asked for */
     mk_stamp st;
     mk_stamp_ext ext;
     char     id[16], path[1040], target[1040], trial[1040], pw[128], user_pw[128], owner_pw[128];
@@ -597,14 +598,21 @@ static mk_session *g_ps;
 static char g_ps_path[1040];
 static void ps_close(void) { if (g_ps) mk_close(g_ps); g_ps = NULL; g_ps_path[0] = 0; }
 
+/* 1.1: the number of the picture that the dialog wants: a request that is not the newest any more, or whose dialog was answered or closed, is not drawn. Each one was drawn to its end, and OK
+ * waited for all of them: on a page that takes seconds to draw, a few changes of a field made that half a minute. */
+static volatile LONG g_pv_no;
+static void pv_drop(void) { InterlockedIncrement(&g_pv_no); dt_stop_draft(); }
+
 static void job_preview(DJob *j, DResult *r, mk_session *main_s)
 {
+    mk_render_cookie *ck;
     mk_stamp_result sr;
     void *dl = NULL, *cc;
     mk_rect b, clip = {0, 0, 0, 0};
     int w = 0, h = 0;
     unsigned char *px = NULL;
     float pw, ph, sc;
+    if (j->pv_no != g_pv_no) { res_fail(r, "DROPPED", ""); return; }
     if (g_ps && strcmp(g_ps_path, j->path)) ps_close();
     if (!g_ps) {
         const char *opw = main_s && mk_session_password(main_s)[0] ? mk_session_password(main_s) : NULL;                  /* WP-2.9: a restricted file the person has unlocked is previewed as the owner */
@@ -615,11 +623,12 @@ static void job_preview(DJob *j, DResult *r, mk_session *main_s)
     snprintf(j->st.page_range, sizeof j->st.page_range, "%d", j->page + 1);
     j->st.odd_even = MK_STAMP_ALL; j->st.skip_first = 0;
     if (mk_stamp_apply_ex(g_ps, &j->st, &j->ext, &sr) != MK_OK) { res_fail_last(r, mk_last_error(g_ps)); return; }
-    if (mk_page_box(g_ps, j->page, &b) == MK_OK && (cc = mk_context_clone(g_ps)) != NULL) {
+    ck = dt_job_draft(1);                                                                        /* before the number is looked at again: pv_drop raises it and then stops what is being drawn */
+    if (ck && j->pv_no == g_pv_no && mk_page_box(g_ps, j->page, &b) == MK_OK && (cc = mk_context_clone(g_ps)) != NULL) {
         pw = b.x1 - b.x0; ph = b.y1 - b.y0;
         sc = pw > 0 && ph > 0 ? ((float)j->fw / pw < (float)j->fh / ph ? (float)j->fw / pw : (float)j->fh / ph) : 1.0f;
         if (mk_page_display_list(g_ps, j->page, &dl) == MK_OK && dl) {
-            if (mk_render_list(cc, dl, sc, 0, clip, &w, &h, &px, NULL) == MK_OK) {
+            if (mk_render_list_ex(cc, dl, sc, 0, clip, &w, &h, &px, ck) == MK_OK) {
                 long k, ink = 0;
                 long long mass = 0;
                 for (k = 0; k < (long)w * h; k++) {                                              /* WP-4.9 (R21): the statistics of the picture are counted here, not in the UI thread's handler of the answer */
@@ -634,8 +643,9 @@ static void job_preview(DJob *j, DResult *r, mk_session *main_s)
         }
         mk_context_free(cc);
     }
+    dt_job_draft(0);
     if (mk_undo(g_ps) != MK_OK) ps_close();
-    if (!r->px) res_fail(r, "NOPREVIEW", "");
+    if (!r->px) res_fail(r, j->pv_no != g_pv_no ? "DROPPED" : "NOPREVIEW", "");
 }
 
 static void job_list(mk_session *s, DResult *r)
@@ -968,6 +978,8 @@ static void pv_request(void)
     GetClientRect(dg.preview, &rc);
     j->st = st; j->ext = ext; j->page = canvas_page() - 1; j->fw = rc.right - S(8); j->fh = rc.bottom - S(8);
     j->pv_seq = ++dg.pv_sent;
+    pv_drop();
+    j->pv_no = g_pv_no;
     dg.pv_state = 1;
     InvalidateRect(dg.preview, NULL, FALSE);
     submit(j);
@@ -1649,6 +1661,7 @@ static void act_stamp(void)
     snprintf(dg.atext, sizeof dg.atext, "%s", st.text);
     dlg_message(L"", 0);
     set_busy(1);
+    pv_drop();
     submit(j);
 }
 
@@ -1977,7 +1990,7 @@ static void on_result(DResult *r)
     if (r->op != DJ_PREVIEW) set_busy(0);
     switch (r->op) {
     case DJ_PREVIEW:
-        if (r->pv_seq != dg.pv_sent) break;                                                            /* an older request */
+        if (r->pv_seq != dg.pv_sent || !strcmp(r->code, "DROPPED")) break;                             /* an older request, or one that OK took back */
         if (r->ok && r->px) {
             pv_free();
             dg.pv_px = r->px; dg.pv_w = r->w; dg.pv_h = r->h; r->px = NULL;
@@ -1987,7 +2000,7 @@ static void on_result(DResult *r)
         if (dg.preview) InvalidateRect(dg.preview, NULL, FALSE);
         break;
     case DJ_APPLY:
-        if (!r->ok) { err_show(r->code, r->msg, NULL, ERR_DIALOG); break; }
+        if (!r->ok) { err_show(r->code, r->msg, NULL, ERR_DIALOG); if (dg.pv_state == 1) pv_request(); break; }            /* 1.1: OK had taken the picture back */
         remember_all();
         remember_text(dg.atext);
         annot_sync(-1, -1, 1);
@@ -2245,7 +2258,7 @@ void dlg_close(void)
     if (dg.kind == DK_RECOVER && !g_rec_answered) { g_rec_answered = 1; rec_answer(REC_LATER); }          /* Esc, the close box, another dialog: the copy is kept and asked about again */
     if (dg.kind == DK_COMPRESS && dg.trial_path[0]) { DJob *j = new_job(DJ_DISCARD); if (j) { snprintf(j->trial, sizeof j->trial, "%s", dg.trial_path); dt_job(djob_run, j); } }
     if (dg.kind == DK_OPENPW || dg.kind == DK_PASSWORD || dg.kind == DK_OWNERPW) { Field *f; int i; for (i = 0; i < dg.nf; i++) { f = &dg.f[i]; if (strstr(f->name, "pw") || !strcmp(f->name, "password")) SetWindowTextW(f->h, L""); } }
-    if (dg.kind >= DK_WATERMARK && dg.kind <= DK_BATES) { DJob *pj = new_job(DJ_PVCLOSE); if (pj) dt_job(djob_run, pj); }      /* the preview's second session goes with the dialog */
+    if (dg.kind >= DK_WATERMARK && dg.kind <= DK_BATES) { DJob *pj = new_job(DJ_PVCLOSE); pv_drop(); if (pj) dt_job(djob_run, pj); }      /* the preview's second session goes with the dialog */
     if (dg.kind == DK_SETTINGS) { settings_flush(); bridge_sumatra_reset(); }                           /* a text still being typed counts; SumatraPath may have changed (WP-4.1) */
     KillTimer(dg.win, T_PV);
     if (!st_active() && dg.frame) EnableWindow(dg.frame, TRUE);
