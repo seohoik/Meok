@@ -67,6 +67,8 @@ static struct {
     int      nread;
     unsigned char *read;                                  /* by page: it was read by text recognition before that apply */
     int      fixes, fix_marks, layer_words;
+    float  (*fix_at)[5];                                  // where the last "mark all remaining" put its marks (dump-state): page, x0, y0, x1, y1
+    int      n_fix_at;
     mk_quad *dq;                                          /* WP-2.7 (C31): the glyph boxes the rectangle being dragged would take, shown while it is dragged */
     int      dnq, drag_busy, drag_requests, drag_answers;
     float    dr[4];                                       /* the rectangle of the last request, in page points */
@@ -1132,12 +1134,15 @@ static void on_fix(RMsg *m)
     if (m->doc == frame_doc() && !m->ok) frame_notice(rs(R_V_NOMARKS));        /* 1.1: it was silent */
     else if (m->doc == frame_doc() && !frame_doc_busy()) {
         wchar_t t[160];
+        free(rd.fix_at);
+        rd.n_fix_at = 0; rd.fix_at = (float (*)[5])malloc((size_t)(m->nfm + 1) * sizeof *rd.fix_at);
         for (i = 0; i < m->nfm; i++) {
             RMark *k = mark_new(m->fm[i].page);
             if (!k) break;                                                     /* (no memory, which it has said) */
             if (m->fm[i].raster) k->raster = 1;
             else { k->q = m->fm[i].q; k->nq = m->fm[i].nq; m->fm[i].q = NULL; k->snapped = 1; k->from_sel = 1; mark_bbox(k); }
             rd.fix_marks++;
+            if (rd.fix_at) { float *a = rd.fix_at[rd.n_fix_at++]; a[0] = (float)(k->page + 1); memcpy(a + 1, k->rect, 4 * sizeof *a); }
         }
         _snwprintf(t, 160, rs(R_V_MARKED_N), m->nfm);
         frame_notice(t);
@@ -1412,6 +1417,10 @@ void red_dump(mk_json_out *j)
     mk_json_kint(j, "snaps", rd.snaps);
     mk_json_kint(j, "fixes", rd.fixes);
     mk_json_kint(j, "fix_marks", rd.fix_marks);
+    mk_json_key(j, "fix_at");
+    mk_json_begin_array(j);
+    for (i = 0; i < rd.n_fix_at; i++) { mk_json_begin_array(j); for (k = 0; k < 5; k++) mk_json_num(j, rd.fix_at[i][k]); mk_json_end_array(j); }
+    mk_json_end_array(j);
     mk_json_kint(j, "layer_words", rd.layer_words);
     mk_json_kint(j, "drag_snapped", rd.dnq);
     mk_json_kint(j, "drag_requests", rd.drag_requests);

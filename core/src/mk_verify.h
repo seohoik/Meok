@@ -36,6 +36,7 @@ int  mk_vp_add_area(struct mk_verify_plan *p, int page, const mk_quad *q, int n,
 int  mk_vp_add_expect(struct mk_verify_plan *p, const char *text_utf8, const char *type);
 void mk_vp_mark_global(struct mk_verify_plan *p, const char *text_utf8);         /* WP-4.6 (C145): mark an expect_gone target global (overrides any kept entry) */
 int  mk_vp_in_quads(const mk_quad *q, int n, float x, float y);
+int  mk_vp_covers(const mk_quad *q, int n, const mk_quad *of, int nof);
 void mk_vp_prune_kept(struct mk_verify_plan *p);                                 /* WP-4.6 (C145): drop kept entries whose text matches a global target */
 int  mk_vp_kept_matches_place(const mk_vp_kept *k, int page, const char *place_en); /* WP-4.6 (C145): 1 only when kept entry `k` authorises `place_en` (and `page` for page entries) */
 int  mk_vp_add_kept(struct mk_verify_plan *p, int page, const mk_quad *q, int n, const char *where, const char *text);
@@ -51,7 +52,8 @@ void mk_vp_second_from_scan(struct mk_verify_plan *p, const mk_jv *doc);
 void mk_verify_plan_options(struct mk_verify_plan *p, int expect_pages, int cleanup);
 
 /* The verifier's tolerant find (spaces, hyphens and dots between digits, width, NFC; the same code as V2 and V3) for a caller that has no plan: the sweep of mk_sweep.c.
- * mk_pfind_spans finds the occurrences in a UTF-8 string and gives each as a byte range [begin, end) of that string and the index of the string that matched; at most max.
+ * mk_pfind_spans finds the occurrences in a UTF-8 string and gives each as a byte range [begin, end) of that string and the index of the string that matched; at most max. The ranges are in order;
+ * one may begin inside the one before it, and then ends behind it.
  * mk_pfind_excuses: does a kept-by-choice text cover the string with that index (as V3 decides)? */
 typedef struct mk_pfind mk_pfind;
 mk_pfind *mk_pfind_new(const char *const *strings, int n, const struct mk_verify_plan *plan);

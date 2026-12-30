@@ -49,6 +49,8 @@ This version also corrects four faults that left private data behind on the comp
 
 **Do the same with a file in which you edited text, stamped pages or pressed Ctrl+Z after the search and before you applied the redaction.** The marks stayed where the text had been. A part of a number or a name could stay in the file, other words could go in its place, and the result could still say that nothing was left.
 
+**Look at the title and the bookmarks where two removed names begin alike**, such as Lee Min and Lee Minjung. The end of the longer one could stay there, as in "***jung", and the result could still be a pass.
+
 ### If you deleted pages or split files with a version before 1.1.0
 
 **What was on a removed page could stay in the file.** This happened when something in the rest of the document still led to that page: a button or a field of a form, a comment, a print setting, or a list of pictures and fonts that all pages share. The page was no longer shown, but a program that reads the raw file could still find its text or its pictures. If you took pages out because of what was on them, take them out of the original again with this version.
@@ -84,6 +86,7 @@ This version also corrects four faults that left private data behind on the comp
 - "Clean up for sharing" keeps the list that you have reviewed.
 - Applying tens of thousands of marks at once takes about a second instead of seventeen.
 - Words that the PDF format itself uses, such as Page, Contents or Font, can be removed from a text. The save was refused, because the check found the same word in the structure of the file.
+- Where one name or text to remove is the beginning of another, such as Lee Min and Lee Minjung, nothing of the longer one stays in a title, a bookmark or a form field.
 - All names in a list under 성명 are ticked, not only the first five, also when the table is set sideways on the page.
 - Telephone and resident numbers are also found with unusual separators, with +82 in brackets, with a soft hyphen, and when they are broken over two lines of a table cell. A number that is split over two cells is listed. It is ticked only when its label and its check digit confirm it.
 - Numbers and names in the default values, tooltips and choices of form fields are found and removed as well.
@@ -177,6 +180,7 @@ This version also corrects four faults that left private data behind on the comp
 - 여권 번호, 카드 번호, 계좌 번호, 이메일, 주소는 찾지 않습니다. 영역을 직접 지정해 가리세요.
 - **1.0.2까지의 판으로 가린 파일은 원본과 비교해 보세요.** 줄 간격이 좁은 글에서는 가린 곳의 위아래 줄이나 바로 옆의 글자까지 말없이 지워질 수 있었습니다. 가려야 할 내용은 모두 지워졌고, 남아야 할 글자가 더 지워진 것입니다. 빠진 글자가 있으면 원본에서 다시 가리세요.
 - **가릴 곳을 찾은 뒤 본문을 고치거나 되돌리고 나서 적용한 파일도 원본과 비교해 보세요.** 1.0.2까지는 글자가 옮겨 가도 가림 표시가 옛 자리에 남아서 엉뚱한 곳이 지워지고 번호나 이름의 일부가 남을 수 있었습니다. 그래도 검증을 통과했다고 나올 수 있었습니다. 이제 목록과 표시가 글자를 따라가고, 글자가 없어진 표시는 창에서 알립니다.
+- 가린 이름 가운데 하나가 다른 이름의 앞부분과 같았다면(예: 이민과 이민정) 문서 제목과 책갈피도 확인해 보세요. 1.0.2까지는 긴 이름의 끝 글자가 그곳에 남을 수 있었습니다.
 - **1.0.2까지의 판으로 쪽을 삭제하거나 나눈 파일에는 뺀 쪽의 글자나 그림이 보이지 않게 남아 있을 수 있습니다.** 양식의 단추, 댓글, 모든 쪽이 함께 쓰는 그림 목록이 그 쪽과 이어져 있던 경우입니다. 내용 때문에 뺀 쪽이라면 원본에서 이 판으로 다시 빼세요.
 - **메모나 본문을 입력하던 중에 저장하거나 닫아도 입력한 내용이 사라지지 않습니다.** 입력 중에도 Ctrl+S, Ctrl+W, Ctrl+O, Ctrl+P가 듣습니다.
 - **Ctrl+F가 양식 칸과 글상자에 입력한 글자도 찾습니다.**

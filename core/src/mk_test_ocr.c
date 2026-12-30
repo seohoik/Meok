@@ -720,6 +720,73 @@ static void test_cut_apart(mk_test *t)
     }
 }
 
+/* 1.1: one reading ends a name too early (or begins it too late), another has it whole. A mark that covers a part of a place is no reason to leave the rest of it out; one that covers all of it is. */
+typedef struct { int n; float x0, x1; } reach_t;
+static int note_reach(void *user, int page0, const mk_quad *q, int n)
+{
+    reach_t *r = (reach_t *)user;
+    (void)page0;
+    if (r->n == 0 || q[0].ulx < r->x0) r->x0 = q[0].ulx;
+    if (r->n == 0 || q[n - 1].urx > r->x1) r->x1 = q[n - 1].urx;
+    r->n++;
+    return 0;
+}
+
+static void test_remaining_readings(mk_test *t)
+{
+    static const struct { const char *what, *first; float x0, x1; int places; } c[] = {
+        { "the end is missing", "이민", 20, 44, 2 },
+        { "the beginning is missing", "민정", 32, 56, 2 },
+        { "both have it whole", "이민정", 19.5f, 56.5f, 1 },
+    };
+    int i;
+    for (i = 0; i < 3; i++) {
+        mk_session *s = open_scan(t, NULL);
+        mk_ocr_word a = W(c[i].first, c[i].x0, 30, c[i].x1, 42, 0), b = W("이민정", 20, 30, 56, 42, 0);
+        mk_verify_plan *p = mk_verify_plan_new();
+        reach_t r;
+        int page = 0;
+        if (!s) return;
+        MK_CHECK_INT(t, mk_ocr_test_put(s, 0, 0, NULL, &a, 1), 0);
+        MK_CHECK_INT(t, mk_ocr_test_put(s, 0, MK_OCR_WIN, NULL, &b, 1), 0);
+        mk_vp_add_expect(p, "이민정", "name");
+        mk_vp_add_expect(p, "이민", "name");
+        mk_vp_add_expect(p, "민정", "name");
+        memset(&r, 0, sizeof r);
+        MK_CHECK_INT(t, mk_verify_plan_remaining(s, p, &page, 1, note_reach, &r), MK_OK);
+        MK_CHECK_STR(t, r.x0 < 21 && r.x1 > 55 ? "" : c[i].what, "");
+        MK_CHECK_INT(t, r.n, c[i].places);
+        mk_verify_plan_free(p);
+        mk_close(s);
+    }
+}
+
+/* 1.1: the same for a confirmed name that is looked for in the whole document: a shorter name that one reading has at the place does not stand for the whole one. */
+static void test_confirmed_whole(mk_test *t)
+{
+    mk_session *s = open_scan(t, NULL);
+    mk_ocr_word a[6], b[6];
+    mk_pii_opts o;
+    mk_hit *h = NULL;
+    int n = 0, i;
+    float x1 = 0;
+    if (!s) return;
+    a[0] = W("성명:", 20, 30, 50, 42, 0); a[1] = W("이민정", 54, 30, 90, 42, 0);
+    a[2] = W("성명:", 20, 60, 50, 72, 1); a[3] = W("이민", 54, 60, 78, 72, 1);
+    b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[3];
+    a[4] = W("성명:", 86, 90, 116, 102, 2); a[5] = W("이민", 120, 90, 144, 102, 2);                    /* only the first reading knows by the label that a name stands here */
+    b[4] = W("싱멍;", 86, 90, 116, 102, 2); b[5] = W("이민정", 120, 90, 156, 102, 2);
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, 0, NULL, a, 6), 0);
+    MK_CHECK_INT(t, mk_ocr_test_put(s, 0, MK_OCR_WIN, NULL, b, 6), 0);
+    mk_pii_opts_init(&o);
+    o.types = 1u << MK_PII_NAME;
+    MK_CHECK_INT(t, mk_pii_scan(s, &o, &h, &n, NULL, NULL), MK_OK);
+    for (i = 0; i < n; i++) if (h[i].checked && h[i].n_quads == 1 && h[i].quads[0].ulx > 110 && h[i].quads[0].urx > x1) x1 = h[i].quads[0].urx;
+    MK_CHECK(t, x1 > 155);
+    mk_pii_free(h, n);
+    mk_close(s);
+}
+
 const mk_test_case mk_tests_ocr[] = {
     { "ocr.words", test_words },
     { "ocr.scan_and_stale", test_scan_and_stale },
@@ -737,5 +804,7 @@ const mk_test_case mk_tests_ocr[] = {
     { "ocr.cut_apart", test_cut_apart },
     { "ocr.surer_misread", test_surer_misread },
     { "ocr.thick_bands", test_thick_bands },
+    { "ocr.remaining_readings", test_remaining_readings },
+    { "ocr.confirmed_whole", test_confirmed_whole },
     { NULL, NULL },
 };
