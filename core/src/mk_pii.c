@@ -1059,6 +1059,10 @@ static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list
         const mk_textpage *p = pass == 0 ? t : t->alt;
         mk_pii_stream st;
         mk_pii_ml ml;
+/* 1.1: is the item a name that may stand for the match with these tags? The letters of one name inside other words do not stand for another name that begins there ("정하나 은행" where 정하나 and 하나은 are confirmed: the
+ * hit "하나 은" was ticked, and 정 stayed). */
+static int same_place(const mk_pii_item *it, unsigned tags) { return it->h.type == MK_PII_NAME && ((tags & MK_TAG_INSIDE_WORD) || !(it->x.tags & MK_TAG_INSIDE_WORD)); }
+
         if (!p) continue;
         memset(&ml, 0, sizeof ml);
         st.cp = p->norm; st.lc = p->norm_lc; st.n = p->n_norm; st.xpos = page_xpos; st.user = p; st.brk = page_brk; st.anc = NULL; st.nanc = 0; st.read = 0;
@@ -1079,8 +1083,8 @@ static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list
             }
             memset(&probe, 0, sizeof probe);
             probe.h = h;
-            for (j = pf; j < pt && hit < 0; j++) if (L->a[j].h.type == MK_PII_NAME && overlap_more_than(&L->a[j], &probe, 0.5f, 1.0f)) hit = j;
-            for (j = base; j < L->n && hit < 0; j++) if (L->a[j].h.type == MK_PII_NAME && overlap_more_than(&L->a[j], &probe, 0.5f, 1.0f)) hit = j;
+            for (j = pf; j < pt && hit < 0; j++) if (same_place(&L->a[j], m->tags) && overlap_more_than(&L->a[j], &probe, 0.5f, 1.0f)) hit = j;
+            for (j = base; j < L->n && hit < 0; j++) if (same_place(&L->a[j], m->tags) && overlap_more_than(&L->a[j], &probe, 0.5f, 1.0f)) hit = j;
             if (hit >= 0) {                                                          /* already reported: upgrade it in place, never a second hit */
                 if (!(m->tags & MK_TAG_INSIDE_WORD) && upgradable(&L->a[hit])) make_prop(&L->a[hit], m->variant, source_uid(pr, m->norm));
                 mk_text_hits_free(&h, 1);
@@ -1107,7 +1111,7 @@ static int promote_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg
     for (k = 0; k < L2.n && !rc; k++) {
         mk_pii_item *n2 = &L2.a[k], *it;
         int hit = -1, uid;
-        for (j = 0; j < L->n && hit < 0; j++) if (L->a[j].h.type == MK_PII_NAME && overlap_more_than(&L->a[j], n2, 0.5f, 0.0f)) hit = j;
+        for (j = 0; j < L->n && hit < 0; j++) if (same_place(&L->a[j], n2->x.tags) && overlap_more_than(&L->a[j], n2, 0.5f, 0.0f)) hit = j;
         if (hit >= 0) {
             if (!(n2->x.tags & MK_TAG_INSIDE_WORD) && upgradable(&L->a[hit])) make_prop(&L->a[hit], n2->x.variant, source_uid(pr, n2->h.normalized));
             continue;
