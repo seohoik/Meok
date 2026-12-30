@@ -2,12 +2,23 @@
  * The document is built in memory: "Tel 010-1234-5678 end" at (20, 150) and a second line, Helvetica 12 pt (not embedded: the family is found
  * in Windows through the look-alike table, tier 2), a link over the number and a note under it. The corpus-based T-EDIT tests are in tests/suites/t_edit.py. */
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "mk_priv.h"
 #include "mk_text.h"
+
+static void ckf(mk_test *t, int ok, const char *fmt, ...)
+{
+    char m[400];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m, sizeof m, fmt, ap);
+    va_end(ap);
+    mk_test_check(t, ok, __FILE__, __LINE__, m);
+}
 
 static size_t build_doc(char *buf, size_t cap, const char *const *objs, int n)
 {
@@ -220,7 +231,61 @@ static void t_abandon(mk_test *t)
     mk_close(s);
 }
 
+/* 1.1: the box that the old text is drawn in (a clip, the /BBox of a form) ends the room for the new one: what went over its edge was in the file and not on the page, and the replacement said that all was well */
+static void t_clip(mk_test *t)
+{
+#define TEXT "BT /F1 12 Tf 82 150 Td (1,000) Tj ET"
+    static const char form[] = "<< /Type /XObject /Subtype /Form /BBox [40 144 120 164] /Resources << /Font << /F1 5 0 R >> >> /Length 36 >>\nstream\n" TEXT "\nendstream";
+    static const struct { const char *what, *page, *content, *old, *neu; int ok; float room; const char *placed; } c[] = {      /* room -1: not looked at */
+        { "no clip", "", TEXT, "1,000", "1,000,000", 1, 188.0f, "stream" },
+        { "a clip that is closed before the text", "", "q 40 144 80 20 re W n Q " TEXT, "1,000", "1,000,000", 1, 188.0f, "stream" },
+        { "a cell, the text fits", "", "q 40 144 80 20 re W n " TEXT " Q", "1,000", "10,000", 1, 8.2f, "stream" },
+        { "a cell, too long", "", "q 40 144 80 20 re W n " TEXT " Q", "1,000", "1,000,000", 0, 8.2f, NULL },
+        { "the inner one of two clips", "", "q 40 144 200 20 re W n q 40 144 80 20 re W n " TEXT " Q Q", "1,000", "1,000,000", 0, 8.2f, NULL },
+        { "the outer one of two clips", "", "q 40 144 80 20 re W n q 40 144 200 20 re W n " TEXT " Q Q", "1,000", "1,000,000", 0, 8.2f, NULL },
+        { "the box of a form", "", "/X0 Do", "1,000", "1,000,000", 0, 8.2f, NULL },
+        { "a page that is turned", "/Rotate 90 ", "q 40 144 80 20 re W n " TEXT " Q", "1,000", "1,000,000", 0, 8.2f, NULL },
+        { "text that runs upwards", "", "q 0 1 -1 0 300 0 cm 40 144 80 20 re W n " TEXT " Q", "1,000", "1,000,000", 0, 8.2f, NULL },
+        { "the end of the line moves over the edge", "", "q 40 144 80 20 re W n BT /F1 12 Tf 42 150 Td (10 won net) Tj ET Q", "10 won net", "100000 won net", 0, 19.5f, NULL },
+        { "only white space is over the edge", "", "q 40 144 80 20 re W n BT /F1 12 Tf 82 150 Td (1,000    ) Tj ET Q", "1,000    ", "10,000    ", 1, -1.0f, "stream" },
+        { "text that was cut off before", "", "q 40 144 80 20 re W n BT /F1 12 Tf 82 150 Td (1,000,000) Tj ET Q", "1,000,000", "2,000,000", 1, 0.0f, "stream" },
+    };
+    size_t i;
+    for (i = 0; i < sizeof c / sizeof *c; i++) {
+        char page[260], c4[400], pdf[4096];
+        const char *objs[6] = { "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>", page, c4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", form };
+        mk_session *s = NULL;
+        mk_run r;
+        float w = 0, room = -1;
+        mk_json_out j;
+        int st;
+        snprintf(page, sizeof page, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] %s/Resources << /Font << /F1 5 0 R >> /XObject << /X0 6 0 R >> >> /Contents 4 0 R >>", c[i].page);
+        snprintf(c4, sizeof c4, "<< /Length %d >>\nstream\n%s\nendstream", (int)strlen(c[i].content) + 1, c[i].content);
+        MK_CHECK_INT(t, mk_open_memory(pdf, build_doc(pdf, sizeof pdf, objs, 6), NULL, NULL, &s), MK_OK);
+        if (!s) return;
+        MK_CHECK_INT(t, mk_run_find(s, 0, "0", 1, &r, NULL, NULL, NULL), MK_OK);
+        ckf(t, strcmp(r.text, c[i].old) == 0, "%s: the run is '%s'", c[i].what, r.text);
+        MK_CHECK_INT(t, mk_run_measure(s, &r, c[i].neu, &w, &room, NULL, NULL, 0), MK_OK);
+        ckf(t, c[i].room < 0 || fabsf(room - c[i].room) < 1.0f, "%s: room %.1f, not %.1f", c[i].what, (double)room, (double)c[i].room);
+        mk_json_init(&j);
+        st = mk_run_replace(s, &r, c[i].neu, 0, &j);
+        ckf(t, (st == MK_OK) == c[i].ok && (c[i].ok || strncmp(mk_last_error(s), "RUN_OVERFLOW", 12) == 0), "%s: '%s' gives %d %s", c[i].what, c[i].neu, st, st == MK_OK ? "" : mk_last_error(s));
+        if (st == MK_OK) ckf(t, c[i].placed && strstr(mk_json_cstr(&j), c[i].placed) != NULL, "%s: placed %s", c[i].what, mk_json_cstr(&j));
+        mk_json_free(&j);
+        if (st != MK_OK && !c[i].ok) {                                             /* put in all the same: after the page, where nothing cuts it */
+            mk_json_init(&j);
+            MK_CHECK_INT(t, mk_run_replace(s, &r, c[i].neu, MK_RUN_FORCE, &j), MK_OK);
+            ckf(t, strstr(mk_json_cstr(&j), "\"placement\":\"appended\"") && strstr(mk_json_cstr(&j), "RUN_OVERFLOW"), "%s, forced: %s", c[i].what, mk_json_cstr(&j));
+            MK_CHECK_INT(t, found(s, c[i].neu), 1);
+            mk_json_free(&j);
+        }
+        mk_run_free(&r);
+        mk_close(s);
+    }
+#undef TEXT
+}
+
 const mk_test_case mk_tests_edit[] = {
-    { "edit.run_at", t_run_at }, { "edit.find", t_find }, { "edit.measure", t_measure }, { "edit.replace", t_replace }, { "edit.abandon", t_abandon },
+    { "edit.run_at", t_run_at }, { "edit.find", t_find }, { "edit.measure", t_measure }, { "edit.replace", t_replace }, { "edit.abandon", t_abandon }, { "edit.clip", t_clip },
     { NULL, NULL }
 };

@@ -11,7 +11,8 @@
  *      it stays where it is and the new text has to fit in front of it. Lay the new glyphs out from the origin of the first changed character with the natural advance
  *      of the new font plus the run's own spacing (so justified lines keep their spacing); if the changed middle has another width the unchanged
  *      suffix is re-inserted shifted; if the text does not fit the room to the next object it is squeezed to 90 %, beyond that it is refused
- *      unless MK_RUN_FORCE is given.
+ *      unless MK_RUN_FORCE is given. 1.1: the room also ends at the edge of the clip that the old text is drawn in (a table cell of many programs): beyond it
+ *      the new text was in the file and not on the page. Forced, it goes after the page, where nothing cuts it.
  *   2. remove the old glyphs through the redaction path of WP-1.6 (mk_redact_text_only: no black box, annotations and links untouched, ActualText
  *      and ToUnicode as for a redaction).
  *   3. draw the new glyphs with a PDF device (the device's output is the text operators and the font resources of the new text). WP-2.9b (decision 0015):
@@ -29,6 +30,7 @@
  * Not handled (refused or documented): invisible text, vertical writing, restricted documents; the new text, placed in the stream, is inside the clip and
  * the drawing order of the place of the old text (decision 0015; the appended form ignores both, as in WP-1.11), colours go through sRGB, Tr modes other
  * than fill are drawn as fill. */
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +45,7 @@
 #define ED_MIN_SCALE  0.9f           /* design 5.7.2 step 4 */
 #define ED_MAX_FACES  8              /* fonts of one run */
 #define ED_MAX_FONTS  32             /* fonts that draw: for every face the new text and the moved suffix may need one each, and tier 3 adds MuPDF's fallback fonts */
+#define ED_MAX_CLIP   256            /* clips inside each other; what is deeper is not looked at */
 #define ED_MAX_MAP    40                 /* fonts and graphics states of the device's output that ed_splice renames */
 
 static int  g_fail_selfcheck;
@@ -85,6 +88,8 @@ typedef struct {
     float        ux, uy, vx, vy, ox, oy, size;     /* baseline direction, glyph up direction, origin of the first character (page space) */
     float        hx, hy;                  /* the em of the run along and across the baseline, in units of size (장평, Tz: narrower than it is high) */
     uint32_t     argb;
+    fz_rect     *clip;                    /* n: 1.1: the box that old character k is shown in (page space), infinite when there is none */
+    int         *ord;                     /* n: which of them the page draws first */
     float       *x;                       /* n + 1: start of old character k along u from the first origin; x[n] is the end of the run */
     uint32_t    *cp;
     mk_rect      box;
@@ -138,7 +143,7 @@ static void ed_free(ed_run *r)
         free(r->face[f].known);
     }
     if (r->t) mk_text_free(r->t);
-    free(r->x); free(r->cp); free(r->fi); free(r->gid); free(r->sw);
+    free(r->x); free(r->cp); free(r->fi); free(r->gid); free(r->sw); free(r->clip); free(r->ord);
     memset(r, 0, sizeof *r);
 }
 
@@ -163,7 +168,7 @@ static void known_add(ed_face *fc, uint32_t cp, int gid)
 }
 
 /* A device that reads which glyph stands for which character: of the run by its place, of the rest of the page by what the font's own map says. */
-typedef struct { fz_device super; ed_run *r; int pass, scaled; } ed_gdev;
+typedef struct { fz_device super; ed_run *r; int pass, scaled, seen, depth; fz_rect clip, stk[ED_MAX_CLIP]; } ed_gdev;      /* clip: the box of all clips that are open now, stk: what it was before each */
 
 static void gd_text(fz_context *ctx, ed_gdev *d, const fz_text *text, fz_matrix ctm)
 {
@@ -185,6 +190,7 @@ static void gd_text(fz_context *ctx, ed_gdev *d, const fz_text *text, fz_matrix 
                     const mk_char *c = &r->t->ch[r->i0 + k];
                     if (r->gid[k] != -1 || r->fi[k] != f || (c->flags & MK_CH_SYNTHETIC) || fabsf(c->origin_x - p.x) >= 0.01f || fabsf(c->origin_y - p.y) >= 0.01f) continue;
                     r->gid[k] = whole ? it->gid : -2;
+                    r->clip[k] = d->clip; r->ord[k] = d->seen++;
                     if (!d->scaled) {
                         fz_matrix m = fz_concat(sp->trm, ctm);
                         float w = sqrtf(m.a * m.a + m.b * m.b), h = sqrtf(m.c * m.c + m.d * m.d);
@@ -231,6 +237,25 @@ static void gd_fill_text(fz_context *ctx, fz_device *dev, const fz_text *text, f
     gd_text(ctx, (ed_gdev *)dev, text, ctm);
 }
 
+/* The boxes that text is shown in: a clip of any shape counts as the box around it. A soft mask cuts nothing here, but it is closed like a clip. */
+static void gd_clip(ed_gdev *d, fz_rect b)
+{
+    if (d->depth < ED_MAX_CLIP) { d->stk[d->depth] = d->clip; d->clip = fz_intersect_rect(d->clip, b); }
+    d->depth++;
+}
+static void gd_clip_path(fz_context *ctx, fz_device *dev, const fz_path *path, int even_odd, fz_matrix ctm, fz_rect scissor) { (void)even_odd; (void)scissor; gd_clip((ed_gdev *)dev, fz_bound_path(ctx, path, NULL, ctm)); }
+static void gd_clip_stroke_path(fz_context *ctx, fz_device *dev, const fz_path *path, const fz_stroke_state *st, fz_matrix ctm, fz_rect scissor) { (void)scissor; gd_clip((ed_gdev *)dev, fz_bound_path(ctx, path, st, ctm)); }
+static void gd_clip_text(fz_context *ctx, fz_device *dev, const fz_text *text, fz_matrix ctm, fz_rect scissor) { (void)scissor; gd_clip((ed_gdev *)dev, fz_bound_text(ctx, text, NULL, ctm)); }
+static void gd_clip_stroke_text(fz_context *ctx, fz_device *dev, const fz_text *text, const fz_stroke_state *st, fz_matrix ctm, fz_rect scissor) { (void)scissor; gd_clip((ed_gdev *)dev, fz_bound_text(ctx, text, st, ctm)); }
+static void gd_clip_image_mask(fz_context *ctx, fz_device *dev, fz_image *im, fz_matrix ctm, fz_rect scissor) { (void)ctx; (void)im; (void)scissor; gd_clip((ed_gdev *)dev, fz_transform_rect(fz_unit_rect, ctm)); }
+static void gd_end_mask(fz_context *ctx, fz_device *dev, fz_function *fn) { (void)ctx; (void)fn; gd_clip((ed_gdev *)dev, fz_infinite_rect); }
+static void gd_pop_clip(fz_context *ctx, fz_device *dev)
+{
+    ed_gdev *d = (ed_gdev *)dev;
+    (void)ctx;
+    if (d->depth > 0 && --d->depth < ED_MAX_CLIP) d->clip = d->stk[d->depth];
+}
+
 /* The MuPDF fonts of the run and the glyphs of its characters: the index keeps font names only, so the page is read again (same flags as mk_text.c). */
 static void ed_fonts(ed_run *r)
 {
@@ -272,7 +297,10 @@ static void ed_fonts(ed_run *r)
             dev = &d->super;
             d->super.fill_text = gd_fill_text;
             d->super.stroke_text = gd_stroke_text;
-            d->r = r; d->pass = pass;
+            d->super.clip_path = gd_clip_path; d->super.clip_stroke_path = gd_clip_stroke_path;
+            d->super.clip_text = gd_clip_text; d->super.clip_stroke_text = gd_clip_stroke_text;
+            d->super.clip_image_mask = gd_clip_image_mask; d->super.end_mask = gd_end_mask; d->super.pop_clip = gd_pop_clip;
+            d->r = r; d->pass = pass; d->clip = fz_infinite_rect;
             fz_run_page(ctx, pg, dev, fz_identity, NULL);
             fz_close_device(ctx, dev);
             fz_drop_device(ctx, dev);
@@ -368,7 +396,9 @@ static mk_status ed_load(mk_session *s, int page, mk_textpage *t, int at, ed_run
     r->fi = (unsigned char *)calloc((size_t)r->n + 1, 1);
     r->gid = (int *)malloc(((size_t)r->n + 1) * sizeof *r->gid);
     r->sw = (float *)calloc((size_t)r->n + 1, sizeof *r->sw);
-    if (!r->x || !r->cp || !r->fi || !r->gid || !r->sw) { ed_free(r); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
+    r->clip = (fz_rect *)malloc(((size_t)r->n + 1) * sizeof *r->clip);
+    r->ord = (int *)malloc(((size_t)r->n + 1) * sizeof *r->ord);
+    if (!r->x || !r->cp || !r->fi || !r->gid || !r->sw || !r->clip || !r->ord) { ed_free(r); return mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory"); }
     c0 = &t->ch[r->i0];
     sx = c0->quad.urx - c0->quad.ulx; sy = c0->quad.ury - c0->quad.uly;
     d = sqrtf(sx * sx + sy * sy);
@@ -384,7 +414,7 @@ static mk_status ed_load(mk_session *s, int page, mk_textpage *t, int at, ed_run
         const float *q = &c->quad.ulx;
         int j;
         r->cp[k] = c->cp;
-        r->gid[k] = -1;
+        r->gid[k] = -1; r->clip[k] = fz_infinite_rect; r->ord[k] = INT_MAX;
         r->x[k] = (c->origin_x - r->ox) * r->ux + (c->origin_y - r->oy) * r->uy;
         if (c->flags & MK_CH_SYNTHETIC) { r->fi[k] = k ? r->fi[k - 1] : 0; continue; }
         for (j = 0; j < r->nface && r->face[j].id != c->font_id; j++) { }
@@ -535,7 +565,7 @@ typedef struct {
     edg     *g; int ng;
     fz_font *kept[ED_MAX_FONTS]; int nkept;
     float    hs, w_old, w_new, delta, room, new_width;
-    int      overflow;
+    int      overflow, cut;               /* cut: it is the edge of the clip that the text does not fit in */
     char     code[32], msg[300];
 } ed_plan;
 
@@ -788,6 +818,26 @@ static float ed_right(const ed_run *r, int k)
     return m;
 }
 
+/* How far text is shown that is put in the place of the old characters [a, b), along the baseline: up to the edge of the clip at the first of them that the page draws (its place in the stream is where the new text goes).
+ * 1e30: there is no clip, or nothing to take the place of. Text that was cut off already may stay as wide as it was. */
+static float ed_shown(const ed_run *r, int a, int b)
+{
+    int k, k0 = -1;
+    float t = 1e30f, m;
+    fz_rect c;
+    for (k = a; k < b; k++) if (r->ord[k] != INT_MAX && (k0 < 0 || r->ord[k] < r->ord[k0])) k0 = k;
+    if (k0 < 0 || fz_is_infinite_rect(r->clip[k0])) return 1e30f;
+    c = r->clip[k0];
+    if (c.x0 >= c.x1 || c.y0 >= c.y1) t = -1e30f;
+    else {
+        if (r->ux > 1e-3f) t = fminf(t, (c.x1 - r->ox) / r->ux); else if (r->ux < -1e-3f) t = fminf(t, (c.x0 - r->ox) / r->ux);
+        if (r->uy > 1e-3f) t = fminf(t, (c.y1 - r->oy) / r->uy); else if (r->uy < -1e-3f) t = fminf(t, (c.y0 - r->oy) / r->uy);
+        t += ED_TOL_EM * r->size;
+    }
+    for (k = a; k < b; k++) if (r->ord[k] != INT_MAX && !is_sp(r->cp[k]) && memcmp(&r->clip[k], &c, sizeof c) == 0 && (m = ed_right(r, k)) > t) t = m;
+    return t;
+}
+
 static void ed_origin(const ed_run *r, int k, float *px, float *py)
 {
     if (k < r->n) { *px = r->t->ch[r->i0 + k].origin_x; *py = r->t->ch[r->i0 + k].origin_y; }
@@ -821,7 +871,7 @@ static int ed_plan_build(mk_session *s, const ed_run *r, const char *text, const
     fz_var(rc);
     fz_try(ctx) {
         int p = pl->p, sl = pl->sl, m = pl->m, mid_end = m - sl, j, k;
-        float cls[3], sp_abs, edge, A = 0, B, S, pen = 0, last_extra = 0, hs = 1.0f, delta, tol = ED_TOL_EM * r->size, ppx, ppy;
+        float cls[3], sp_abs, edge, A = 0, B, S, cap, vis = 0, shown, pen = 0, last_extra = 0, hs = 1.0f, delta, tol = ED_TOL_EM * r->size, ppx, ppy;
         float *pos = NULL, *ex = NULL;
         unsigned char *nf = NULL;                                                  /* the font of the run that each new character takes */
         uint32_t *set = NULL;                                                      /* the characters of one font */
@@ -855,6 +905,7 @@ static int ed_plan_build(mk_session *s, const ed_run *r, const char *text, const
                 adv *= r->hx;
                 extra = kd == 2 && sp_abs >= 0 ? sp_abs - adv : kd != kn && kd != 2 && kn != 2 && !isnan(edge) ? edge : ed_extra(r, pl, f, ex, cls, pl->nw[j]);
                 pos[pl->ng] = pen;
+                if (kd != 2) vis = pen + adv * r->size;                            /* the end of what is seen of it */
                 pen += (adv + extra) * r->size;
                 last_extra = extra * r->size;
                 pl->ng++;
@@ -883,8 +934,14 @@ static int ed_plan_build(mk_session *s, const ed_run *r, const char *text, const
                 }
             }
             pl->room = end == n ? ed_room(r) : end > n - sl ? fmaxf(0.0f, r->x[end] - ed_right(r, end - 1)) : 0.0f;
-            if (A > B + pl->room + 0.01f) {                                        /* does not fit: squeeze to 90 %, beyond that it is an overflow */
-                hs = (B + pl->room) / A;
+            cap = B + pl->room;
+            if ((shown = ed_shown(r, p, sl > 0 && fabsf(A - B) > tol ? end : n - sl)) < 1e30f) {      /* 1.1: and what is seen of the text that is drawn anew must stay inside the clip */
+                float right = vis - A;                                             /* from the end of the new middle */
+                if (sl > 0 && fabsf(A - B) > tol) for (k = n - sl; k < end; k++) if (!is_sp(r->cp[k])) right = fmaxf(right, ed_right(r, k) - r->x[n - sl]);
+                if (shown - r->x[p] - right < cap) { cap = shown - r->x[p] - right; pl->room = fmaxf(0.0f, cap - B); pl->cut = 1; }
+            }
+            if (A > cap + 0.01f) {                                                 /* does not fit: squeeze to 90 %, beyond that it is an overflow */
+                hs = A > 0 ? cap / A : 0;
                 if (hs < ED_MIN_SCALE) { hs = ED_MIN_SCALE; pl->overflow = 1; }
             }
             delta = A * hs - B;
@@ -919,7 +976,7 @@ static int ed_plan_build(mk_session *s, const ed_run *r, const char *text, const
             if (a->k >= 0 && a->tier == pl->tier && (f < r->nface || pl->moved)) snprintf(pl->used, sizeof pl->used, "%s", a->used);
         }
         if (pl->overflow && !measure && !(o && (o->flags & MK_RUN_FORCE)))
-            PFAIL(pl, "RUN_OVERFLOW", "The new text needs %.1f pt but only %.1f pt are free to the right. It would overlap the next text.", A * hs, B + pl->room);
+            PFAIL(pl, "RUN_OVERFLOW", "The new text needs %.1f pt but only %.1f pt are free to the right. %s", A * hs, fmaxf(0.0f, cap), pl->cut ? "The rest would be cut off at the edge of its box." : "It would overlap the next text.");
     }
     fz_catch(ctx) {
         if (!pl->code[0]) { snprintf(pl->code, sizeof pl->code, "EDIT_FAILED"); snprintf(pl->msg, sizeof pl->msg, "The text could not be laid out (mupdf: %s)", fz_caught_message(ctx)); }
@@ -942,7 +999,7 @@ mk_status mk_run_measure_ex(mk_session *s, const mk_run *r, const char *new_text
     if (ed_plan_build(s, &er, new_text, o, 1, &pl) != 0) { st = mk_fail(s, MK_E_ARG, pl.code, "%s", pl.msg); plan_free(s->ctx, &pl); ed_free(&er); return st; }
     w = pl.changed ? pl.new_width : er.x[er.n];
     if (new_width) *new_width = w;
-    if (room) *room = pl.changed ? pl.room : ed_room(&er);
+    if (room) *room = pl.changed ? pl.room : fmaxf(0.0f, fminf(ed_room(&er), ed_shown(&er, 0, er.n) - er.x[er.n]));
     if (font_tier) *font_tier = pl.tier;
     if (font_used && cap > 0) snprintf(font_used, (size_t)cap, "%s", pl.tier ? pl.used : strip_tag(er.face[er.mainf].fname));
     plan_free(s->ctx, &pl);
@@ -1316,7 +1373,7 @@ static void ed_body(fz_context *ctx, mk_session *s, void *argp)
     a->failed0 = s->diag.fonts.cjk_failed;
     if (pl->q > pl->p) {
         mk_quad q = ed_union_quad(r, pl->p, pl->q);
-        mk_redact_text_only(ctx, s, r->page, &q, 1, &a->rem, pl->ng > 0 && !g_append ? ed_at_removed : NULL, a);
+        mk_redact_text_only(ctx, s, r->page, &q, 1, &a->rem, pl->ng > 0 && !g_append && !(pl->overflow && pl->cut) ? ed_at_removed : NULL, a);      /* forced over the edge of its clip: after the page, where it is seen */
         a->removed = pl->q - pl->p;
         if (s->diag.fonts.cjk_failed > a->failed0) fz_throw(ctx, FZ_ERROR_ARGUMENT, "FONT_LOADER_UNAVAILABLE");
     }
@@ -1373,7 +1430,7 @@ static void ed_result(mk_json_out *j, const ed_run *r, const ed_plan *pl, const 
         if (pl->overflow) {
             mk_json_begin_object(j);
             mk_json_kstr(j, "code", "RUN_OVERFLOW");
-            mk_json_kstr(j, "message", "The new text is squeezed to 90 % and still overlaps the text to its right.");
+            mk_json_kstr(j, "message", pl->cut ? "The new text is squeezed to 90 % and still goes over the edge of the box that the old text was in." : "The new text is squeezed to 90 % and still overlaps the text to its right.");
             mk_json_end_object(j);
         }
         mk_json_end_array(j);
