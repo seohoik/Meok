@@ -26,7 +26,7 @@
 #define REPL "***"
 #define MAXSPAN 32                      /* what fits on the stack; a string with more occurrences gets a larger list (1.0.1) */
 
-enum { SW_NONE, SW_INFO, SW_OUTLINE, SW_ANNOT, SW_FIELD, SW_ATTACH, SW_CATALOG, SW_PAGE };
+enum { SW_NONE, SW_INFO, SW_OUTLINE, SW_ANNOT, SW_FIELD, SW_ATTACH, SW_CATALOG, SW_PAGE, SW_PART /* and the keys of mk_field_key: a text of a field that is an object of its own (1.1) */ };
 
 typedef struct {
     fz_context *ctx;
@@ -58,12 +58,15 @@ static void sw_walk_outline(sw *s, pdf_obj *it, int depth)
     }
 }
 
+static void sw_field_part(fz_context *ctx, void *arg, int key, pdf_obj *part) { (void)ctx; sw_mark((sw *)arg, part, SW_PART + key); }
+
 static void sw_walk_fields(sw *s, pdf_obj *f, int depth)
 {
     int i, n;
     pdf_obj *kids;
     if (!f || depth > 30) return;
     sw_mark(s, f, SW_FIELD);
+    mk_field_parts(s->ctx, f, sw_field_part, s);
     kids = pdf_dict_get(s->ctx, f, PDF_NAME(Kids));
     n = pdf_array_len(s->ctx, kids);
     for (i = 0; i < n; i++) sw_walk_fields(s, pdf_array_get(s->ctx, kids, i), depth + 1);
@@ -129,6 +132,7 @@ static void sw_site_str(int role, const char *kp, char *out, size_t cap)
     const char *tail = kp ? strrchr(kp, '/') : NULL;
     if (kp && strstr(kp, "/PageLabels")) { snprintf(out, cap, "page label prefix"); return; }
     if (kp && strstr(kp, "/EmbeddedFiles")) { snprintf(out, cap, "attachment %s", tail ? tail + 1 : ""); return; }
+    if (role >= SW_PART) { snprintf(out, cap, "form field /%s%s", mk_field_key(role - SW_PART), tail ? tail : ""); return; }
     snprintf(out, cap, "%s%s%s", sw_role_prefix(role), tail ? " " : "", tail ? tail : "");
 }
 
@@ -561,11 +565,12 @@ static void walk(sw *s, pdf_obj *o, int depth, int trailer, int role, char *kp, 
             } else walk(s, v, depth + 1, 0, role, kp, kpn);
             kp[len] = '\0';
         }
-        for (i = 0; i < 2; i++) {                                                                        /* rich text: a tag may stand inside the number (1.0.1) */
-            pdf_obj *key = i ? PDF_NAME(RV) : PDF_NAME(RC), *v = pdf_dict_get(ctx, o, key);
+        for (i = 0; i < 4; i++) {                                                                        /* rich text: a tag may stand inside the number (1.0.1); 1.1: the value of a field that is a stream */
+            pdf_obj *const keys[] = { PDF_NAME(RC), PDF_NAME(RV), PDF_NAME(V), PDF_NAME(DV) };
+            pdf_obj *key = keys[i], *v = pdf_dict_get(ctx, o, key);
             char site[128];
-            if (!v) continue;
-            snprintf(kp + len, kpn - len, "/%s", i ? "RV" : "RC");
+            if (!v || (i >= 2 && !pdf_is_stream(ctx, v))) continue;
+            snprintf(kp + len, kpn - len, "/%s", pdf_to_name(ctx, key));
             sw_site_str(role, kp, site, sizeof site);
             kp[len] = '\0';
             if (rich_holds(s, v, site)) { pdf_dict_del(ctx, o, key); s->st->strings++; }

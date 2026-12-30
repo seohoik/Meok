@@ -217,5 +217,24 @@ void mk_recovery_signature(mk_session *s, char out[33], char *text, size_t text_
 char *mk_markup_text(const char *utf8);
 char *mk_rich_source(fz_context *ctx, pdf_obj *o);
 char *mk_rich_text(fz_context *ctx, pdf_obj *annot);
+/* 1.1: the texts of one form field, without its kids. A value stands in a string, a stream or, in a list with several choices, an array; it has copies (the default /DV, the rich text /RV) and
+ * company (the tooltip /TU, the choices of a list /Opt), and all of them can name a person. mk_field_texts gives each to fn with its place in the list of hits: "form" (/V), "form-default",
+ * "form-richtext" (only where it says something else than the value), "form-tooltip", "form-option". mk_field_parts gives the objects that hold them, with the number of their key
+ * (mk_field_key: V, DV, RV, TU, Opt). Both may throw, and so may fn. */
+#define MK_FIELD_KEYS 5
+typedef void mk_field_text_fn(fz_context *ctx, void *arg, const char *place, const char *text);
+typedef void mk_field_part_fn(fz_context *ctx, void *arg, int key, pdf_obj *part);
+const char *mk_field_key(int key);
+void mk_field_texts(fz_context *ctx, pdf_obj *f, mk_field_text_fn *fn, void *arg);
+void mk_field_parts(fz_context *ctx, pdf_obj *f, mk_field_part_fn *fn, void *arg);
+
+/* The name of a place outside the pages, "form:rrn", as the list of hits, the sanitise step and a saved list spell it: buf holds 48 bytes, and a long key ends at a whole character (1.1: half a
+ * character did not survive the JSON of a saved list, and the item was then not found again). Gives buf back. */
+const char *mk_np_where(char *buf, const char *kind, const char *key);
+
+/* 1.1: how far the scan (mk_pii.c) and the sanitise step (mk_sanitize.c) go into a tree of fields, files or page labels, and the largest XMP packet that they read. They walk each object once, so
+ * nothing else ends a walk early; what lies beyond these two is reported by the scan. */
+#define MK_NP_DEPTH 32
+#define MK_XMP_MAX  (8u << 20)
 
 #endif /* MK_PRIV_H */

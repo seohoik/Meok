@@ -1020,7 +1020,7 @@ static void t_allow(mk_test *t)
 
 /* ---------------------------------------------------------------- a PDF in memory: the page layer, the presets against real glyph widths, the non-page locations */
 
-typedef struct { char *p; size_t n, cap; size_t off[40]; int nobj; } pdfb;
+typedef struct { char *p; size_t n, cap; size_t off[64]; int nobj; } pdfb;
 
 static void pb_add(pdfb *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void pb_add(pdfb *b, const char *fmt, ...)
@@ -1393,6 +1393,124 @@ static void t_pdf_pictures(mk_test *t)
 #undef HEAD
 }
 
+/* An empty page with these keys in its catalogue and these objects, from number 5 on. */
+static size_t build_bare(char *buf, size_t cap, const char *root, const char *const *obj, int n, const char *xmp)
+{
+    char cat[300];
+    pdfb b;
+    size_t xref;
+    int i;
+    memset(&b, 0, sizeof b);
+    b.p = buf; b.cap = cap;
+    pb_add(&b, "%%PDF-1.5\n");
+    snprintf(cat, sizeof cat, "<< /Type /Catalog /Pages 2 0 R %s >>", root);
+    pb_obj(&b, cat);
+    pb_obj(&b, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    pb_obj(&b, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents 4 0 R >>");
+    pb_stream(&b, "", "");
+    for (i = 0; i < n; i++) pb_obj(&b, obj[i]);
+    if (xmp) pb_stream(&b, "/Type /Metadata /Subtype /XML ", xmp);
+    xref = b.n;
+    pb_add(&b, "xref\n0 %d\n0000000000 65535 f \n", b.nobj + 1);
+    for (i = 1; i <= b.nobj; i++) pb_add(&b, "%010lu 00000 n \n", (unsigned long)b.off[i]);
+    pb_add(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n", b.nobj + 1, (unsigned long)xref);
+    return b.n;
+}
+
+/* The numbers that a scan of the file finds outside the page, each as "place=last four digits;", and the places that it says it did not read to their end. */
+static void outside(mk_test *t, const char *buf, size_t n, char *out, size_t cap, char *cut, size_t ccap)
+{
+    mk_session *s = NULL;
+    mk_pii_opts o;
+    mk_pii_run run;
+    mk_hit *h = NULL;
+    mk_pii_info *x = NULL;
+    mk_json_out wj;
+    char err[120];
+    mk_jv *w;
+    int cnt = 0, i;
+    out[0] = cut[0] = '\0';
+    MK_CHECK_INT(t, mk_open_memory(buf, n, NULL, NULL, &s), MK_OK);
+    if (!s) return;
+    mk_pii_opts_init(&o);
+    o.types = PII_TYPES;
+    memset(&run, 0, sizeof run);
+    mk_json_init(&wj);
+    mk_json_begin_array(&wj);
+    MK_CHECK_INT(t, mk_pii_scan_ex(s, &o, &run, &h, &x, &cnt, &wj, NULL), MK_OK);
+    mk_json_end_array(&wj);
+    for (i = 0; i < cnt; i++) if (h[i].page < 0) snprintf(out + strlen(out), cap - strlen(out), "%s=%s;", x[i].where, h[i].normalized + (strlen(h[i].normalized) > 4 ? strlen(h[i].normalized) - 4 : 0));
+    w = mk_json_parse(mk_json_cstr(&wj), strlen(mk_json_cstr(&wj)), err, sizeof err);
+    for (i = 0; w && i < (int)mk_jv_size(w); i++) if (!strcmp(mk_jv_str(mk_jv_get(mk_jv_at(w, (size_t)i), "code")), "NONPAGE_SCAN_INCOMPLETE")) snprintf(cut + strlen(cut), ccap - strlen(cut), "%s;", mk_jv_str(mk_jv_get(mk_jv_at(w, (size_t)i), "location")));
+    MK_CHECK_INT(t, run.nonpage_cut, cut[0] ? 1 : 0);
+    mk_jv_free(w); mk_json_free(&wj); mk_pii_free(h, cnt); free(x); mk_pii_run_free(&run);
+    mk_close(s);
+}
+
+/* 1.1: a form field can hold a number in more places than the string /V. */
+static void t_form(mk_test *t)
+{
+    static const char *const f[] = {
+        "<< /T (a) /FT /Tx /V (Tel 010-2000-0001) /DV (Tel 010-2000-0002) >>",
+        "<< /T (b) /FT /Ch /V [(One) (Tel 010-2000-0003)] /Opt [(Tel 010-2000-0004) [(1) (Tel 010-2000-0005)]] >>",
+        "<< /T (c) /FT /Tx /V 9 0 R /TU (Tel 010-2000-0006) >>",
+        "<< /T (d) /FT /Tx /V (Tel 010-2000-0007) /RV (<body><p>Tel <b>010-20</b>00-0007</p></body>) >>",       /* the same words: one item */
+        "<< /Length 17 >>\nstream\nTel 010-2000-0008\nendstream",
+        "<< /T (e) /FT /Tx /V (none) /RV (<body><p>Tel <b>010-20</b>00-0009</p></body>) >>" };
+    static char buf[16384];
+    char out[600], cut[100], w[48];
+    outside(t, buf, build_bare(buf, sizeof buf, "/AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R 10 0 R] >>", f, 6, NULL), out, sizeof out, cut, sizeof cut);
+    MK_CHECK_STR(t, out, "form-default:a=0002;form-option:b=0004;form-option:b=0005;form-richtext:e=0009;form-tooltip:c=0006;form:a=0001;form:b=0003;form:c=0008;form:d=0007;");
+    MK_CHECK_STR(t, cut, "");
+    /* a long name is cut at a whole character: half of one did not come back from the JSON of a saved list */
+    MK_CHECK_STR(t, mk_np_where(w, "form", "\uac00\uac01\uac02\uac03\uac04\uac05\uac06\uac07\uac08\uac09\uac0a\uac0b\uac0c\uac0d\uac0e"), "form:\uac00\uac01\uac02\uac03\uac04\uac05\uac06\uac07\uac08\uac09\uac0a\uac0b\uac0c\uac0d");
+    MK_CHECK_STR(t, mk_np_where(w, "form-default", "\uac00\uac01\uac02\uac03\uac04\uac05\uac06\uac07\uac08\uac09\uac0a\uac0b"), "form-default:\uac00\uac01\uac02\uac03\uac04\uac05\uac06\uac07\uac08\uac09\uac0a");
+    MK_CHECK_STR(t, mk_np_where(w, "form-name", ""), "form-name");
+}
+
+/* 1.1: what the scan reads outside the pages it reads to the end, and where it does not it says so. */
+static void t_nonpage_limits(mk_test *t)
+{
+    static const struct { const char *what, *root, *step; int depth; const char *leaf, *want, *cut; } c[] = {
+        { "a form of 20 levels", "/AcroForm << /Fields [5 0 R] >>", "<< /T (x) /Kids [%d 0 R] >>", 20, "<< /T (last) /FT /Tx /V (010-2000-0001) >>", "form:last=0001;", "" },
+        { "a form of 40 levels", "/AcroForm << /Fields [5 0 R] >>", "<< /T (x) /Kids [%d 0 R] >>", 40, "<< /T (last) /FT /Tx /V (010-2000-0001) >>", "", "forms;" },
+        { "a list of attachments of 12 levels", "/Names << /EmbeddedFiles 5 0 R >>", "<< /Kids [%d 0 R] >>", 12, "<< /Names [(a) << /Type /Filespec /F (010-2000-0001.txt) >>] >>", "attachment:file=0001;", "" },
+        { "a list of attachments of 40 levels", "/Names << /EmbeddedFiles 5 0 R >>", "<< /Kids [%d 0 R] >>", 40, "<< /Names [(a) << /Type /Filespec /F (010-2000-0001.txt) >>] >>", "", "attachments;" },
+        { "page labels of 12 levels", "/PageLabels 5 0 R", "<< /Kids [%d 0 R] >>", 12, "<< /Nums [0 << /P (010-2000-0001 ) >>] >>", "pagelabel:prefix=0001;", "" },
+        { "page labels of 40 levels", "/PageLabels 5 0 R", "<< /Kids [%d 0 R] >>", 40, "<< /Nums [0 << /P (010-2000-0001 ) >>] >>", "", "pagelabels;" },
+        { "bookmarks of 40 levels", "/Outlines << /First 5 0 R /Last 5 0 R /Count 1 >>", "<< /Title (x) /First %d 0 R >>", 40, "<< /Title (010-2000-0001) >>", "", "outline;" },
+    };
+    static const char *const ring[] = { "<< /T (a) /Kids [6 0 R 7 0 R] >>", "<< /T (b) /FT /Tx /V (010-2000-0001) /Kids [5 0 R 7 0 R] >>", "<< /T (c) /FT /Tx /V (010-2000-0002) /Kids [5 0 R 6 0 R] >>" };
+    static char buf[16384], step[41][120];
+    char out[400], cut[100], *big = (char *)malloc(10u << 20), *xmp = (char *)malloc(9u << 20);
+    int i, k;
+    for (i = 0; i < (int)(sizeof c / sizeof c[0]); i++) {
+        const char *obj[41];
+        char what[80];
+        for (k = 0; k < c[i].depth; k++) {
+            snprintf(step[k], sizeof step[k], c[i].step, 6 + k);
+            obj[k] = step[k];
+        }
+        obj[k] = c[i].leaf;
+        outside(t, buf, build_bare(buf, sizeof buf, c[i].root, obj, c[i].depth + 1, NULL), out, sizeof out, cut, sizeof cut);
+        snprintf(what, sizeof what, "%s", c[i].what);
+        ckf(t, !strcmp(out, c[i].want) && !strcmp(cut, c[i].cut), "%s: found '%s', not read '%s'", what, out, cut);
+    }
+    /* a tree that runs back into itself: each field once (it was read again at every level, 33,331 items for this one) */
+    outside(t, buf, build_bare(buf, sizeof buf, "/AcroForm << /Fields [5 0 R] >>", ring, 3, NULL), out, sizeof out, cut, sizeof cut);
+    MK_CHECK_STR(t, out, "form:b=0001;form:c=0002;");
+    if (!big || !xmp) { MK_CHECK(t, big && xmp); free(big); free(xmp); return; }
+    for (i = 0; i < 2; i++) {                                                         /* a packet of 2 MB (a long editing history), and one of 8.5 MB */
+        size_t n = i ? 8912896 : 2097152;
+        memset(xmp, ' ', n);
+        memcpy(xmp, "<x:xmpmeta><a>", 14);
+        strcpy(xmp + n, "Tel 010-2000-0001</a></x:xmpmeta>");
+        outside(t, big, build_bare(big, 10u << 20, "/Metadata 5 0 R", NULL, 0, xmp), out, sizeof out, cut, sizeof cut);
+        MK_CHECK_STR(t, out, i ? "" : "xmp=0001;"); MK_CHECK_STR(t, cut, i ? "xmp;" : "");
+    }
+    free(big); free(xmp);
+}
+
 /* The second pass (ActualText ignored) reads the number the first pass replaced, and must not report the plain line twice. */
 static void t_pdf_alt(mk_test *t)
 {
@@ -1540,5 +1658,7 @@ const mk_test_case mk_tests_pii[] = {
     { "pii.pdf.sideways", t_pdf_sideways },
     { "pii.pdf.pictures", t_pdf_pictures },
     { "pii.pdf.alt", t_pdf_alt },
+    { "pii.form", t_form },
+    { "pii.nonpage.limits", t_nonpage_limits },
     { "pii.rrn.old", t_old },
     { NULL, NULL } };

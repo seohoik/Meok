@@ -178,7 +178,13 @@ int mk_vp_kept_matches_place(const mk_vp_kept *k, int page, const char *place_en
         return 1;
     }
     if (strncmp(w, "link", 4) == 0) return strstr(place_en, "annotation") != NULL || strncmp(place_en, "link", 4) == 0;
-    if (strncmp(w, "form", 4) == 0) return strstr(place_en, "form field") != NULL || strstr(place_en, "XFA") != NULL || strncmp(place_en, "form", 4) == 0;
+    if (strncmp(w, "form", 4) == 0) {                                               /* 1.1: a copy that was left on purpose speaks for its own key: the choice of a list does not excuse the value */
+        static const struct { const char *kind, *key; } own[] = { { "form:", "V" }, { "form-default", "DV" }, { "form-richtext", "RV" }, { "form-tooltip", "TU" }, { "form-option", "Opt" }, { "form-name", "T" } };
+        const char *at = strstr(place_en, "form field /");
+        size_t i;
+        for (i = 0; at && i < sizeof own / sizeof *own; i++) if (strncmp(w, own[i].kind, strlen(own[i].kind)) == 0) return strcmp(at + 12, own[i].key) == 0;
+        return strstr(place_en, "form field") != NULL || strstr(place_en, "XFA") != NULL || strncmp(place_en, "form", 4) == 0;
+    }
     if (strncmp(w, "attachment", 10) == 0) return strstr(place_en, "attachment") != NULL;
     return 0;
 }

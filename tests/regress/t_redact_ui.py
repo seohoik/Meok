@@ -20,12 +20,12 @@ A, B, C = "900101-1234568", "850505-2345674", "901231-1234567"                  
 ROWS, COLS = 40, 8
 
 
-def make_pdf(path: Path, lines, box=(612, 792)):
-    """One page; lines: (x, y from the bottom, size, text)."""
+def make_pdf(path: Path, lines, box=(612, 792), extra=(), root=""):
+    """One page; lines: (x, y from the bottom, size, text). extra: more objects, from number 6 on; root: more keys of the catalogue."""
     body = "BT " + " ".join("/F1 %g Tf 1 0 0 1 %g %g Tm (%s) Tj" % (s, x, y, t) for x, y, s, t in lines) + " ET"
-    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    objs = ["<< /Type /Catalog /Pages 2 0 R %s >>" % root, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>" % box,
-            "<< /Length %d >>\nstream\n%s\nendstream" % (len(body), body), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+            "<< /Length %d >>\nstream\n%s\nendstream" % (len(body), body), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", *extra]
     out, off = b"%PDF-1.7\n", []
     for n, o in enumerate(objs, 1):
         off.append(len(out))
@@ -34,6 +34,11 @@ def make_pdf(path: Path, lines, box=(612, 792)):
     out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % x for x in off)
     out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
     path.write_bytes(out)
+
+
+def deep_form(path: Path):
+    """A form with more levels than the search reads (32), and a number in the last one."""
+    make_pdf(path, TWO, extra=["<< /T (f%d) /Kids [%d 0 R] >>" % (i, 7 + i) for i in range(40)] + ["<< /T (last) /FT /Tx /V (010-2345-6789) >>"], root="/AcroForm << /Fields [6 0 R] >>")
 
 
 def content(path: Path):
@@ -106,6 +111,12 @@ def possible_number(d, state):
     return [] if (v["banner"], v.get("possible"), v["passed"]) == ("possible", 1, True) else ["the result is %r with %r possible number(s)" % (v["banner"], v.get("possible"))]
 
 
+def said_incomplete(d, state):
+    """The search could not read the whole form: the list says so."""
+    codes = [w["code"] for w in state["redact"]["panel"]["warnings"]]
+    return [] if codes == ["NONPAGE_SCAN_INCOMPLETE"] else ["the notices of the list are %s" % codes]
+
+
 TWO = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Resident %s end" % B), (40, 620, 12, "Signed by Alice Example today")]
 TABLE = [(30 + 70 * (i % COLS), 760 - 18 * (i // COLS), 8, "C%03d" % i) for i in range(ROWS * COLS)]
 ODD_MARK = [(40, 700, 12, "Resident %s end" % A), (40, 660, 12, "Other 900101 # 1234567 end")]                # a number sign is no mark of the search
@@ -116,6 +127,7 @@ CASES = {
     "mask_keeps_ticks": (TWO, OPEN + SCAN + "pii-row 1\nsleep 100\npii-button rrn7\nsleep 300\nwait-idle 10000\n" + APPLY + END, one_left),
     "mask_search_cancelled": (TWO, OPEN + SCAN + "pii-delay 3000\npii-button rrn7\nsleep 200\nkey Esc\nsleep 600\nwait-idle 10000\n" + END, back_to_list),
     "name_during_search": (TWO, OPEN + "pii-delay 1200\ncmd CmdPiiScan\nsleep 200\npii-focus name\ntype \"Alice Example\"\npii-button plus\npii-delay 0\nsleep 1800\nwait-idle 10000\n" + END, name_found),
+    "form_not_read": (deep_form, OPEN + SCAN + END, said_incomplete),
     "possible_number": (ODD_MARK, OPEN + SCAN + APPLY.replace("vd-click close\nsleep 200\n", "") + END, possible_number),
     "select_all_table": (TABLE, OPEN + "cmd CmdSelectAll\nsleep 500\ncmd CmdMarkSelection\nsleep 300\n" + APPLY + END, cells_gone),
     "status_after_save": (TWO, OPEN + SCAN + APPLY + END, status_is(True)),
@@ -127,7 +139,7 @@ def run_case(name, exe, runner, work: Path):
     page, script, check = CASES[name]
     d = work / name
     d.mkdir(parents=True)
-    make_pdf(d / "in.pdf", page)
+    page(d / "in.pdf") if callable(page) else make_pdf(d / "in.pdf", page)
     make_pdf(d / "other.pdf", [(40, 700, 12, "Resident %s end" % C)])
     (d / "script.txt").write_text(script, encoding="utf-8")
     cmd = runner + [str(exe), "--selftest-ui", "script.txt", "--out", "out", "--base", ".", "--test-profile-dir", "prof"]

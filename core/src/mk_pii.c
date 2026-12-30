@@ -709,13 +709,13 @@ static void merge_ocr(mk_pii_list *L, int b0, int b1)
 
 /* ====================================================================== non-page locations (5.3.5) */
 
-typedef struct { fz_context *ctx; pdf_document *pdf; const mk_pii_cfg *cfg; unsigned types; mk_pii_list *L; int oom, place; } npc;      /* place: strings read so far; every pass walks them in the same order */
+typedef struct { fz_context *ctx; pdf_document *pdf; const mk_pii_cfg *cfg; unsigned types; mk_pii_list *L; int oom, place; const char *cut; } npc;      /* place: strings read so far; every pass walks them in the same order; cut: what of this kind of place was not read (1.1) */
 
 static void np_string(npc *c, const char *text, int page, int loc, const char *kind, const char *key)
 {
     char where[48];
     if (!text || !*text || c->oom) return;
-    snprintf(where, sizeof where, "%s%s%s", kind, key && *key ? ":" : "", key ? key : "");
+    mk_np_where(where, kind, key);
     if (!strcmp(kind, "link")) {                                                  /* WP-2.2: a URI is read as the recipient reads it (percent-decoded, "+" a space in a query: mk_dec.c) */
         mk_dec d;
         int r = mk_dec_run(MK_DEC_PERCENT, text, &d);
@@ -776,34 +776,46 @@ static void np_annots(npc *c, int pg, int links)
     }
 }
 
-static void np_fields(npc *c, pdf_obj *f, int depth, int *count)
+typedef struct { npc *c; pdf_obj *f; const char *name; } np_field;
+
+static void np_field_text(fz_context *ctx, void *arg, const char *place, const char *text)
+{
+    const np_field *a = (const np_field *)arg;
+    (void)ctx;
+    np_scan(a->c, a->f, text, -1, MK_LOC_FORM, place, a->name ? a->name : "");
+}
+
+static void np_fields(npc *c, pdf_obj *f, int depth, mk_objset *met)
 {
     fz_context *ctx = c->ctx;
     int k, n;
     pdf_obj *kids;
-    const char *name, *val;
-    if (!pdf_is_dict(ctx, f) || depth > 16 || ++*count > 50000) return;
-    name = np_text(c, pdf_dict_get(ctx, f, PDF_NAME(T)));
-    val = np_text(c, pdf_dict_get(ctx, f, PDF_NAME(V)));
-    np_scan(c, f, val, -1, MK_LOC_FORM, "form", name ? name : "");
-    np_scan(c, f, name, -1, MK_LOC_FORM, "form-name", "");
+    np_field a;
+    if (!pdf_is_dict(ctx, f)) return;
+    if (depth > MK_NP_DEPTH) { c->cut = "The form has more levels than are read."; return; }
+    if (!mk_objset_new_obj(ctx, met, f)) return;                                     /* 1.1: each field once (a tree that runs back into itself was read again and again) */
+    a.c = c; a.f = f; a.name = np_text(c, pdf_dict_get(ctx, f, PDF_NAME(T)));
+    fz_try(ctx) mk_field_texts(ctx, f, np_field_text, &a);                           /* 1.1: up to then the string /V alone */
+    fz_catch(ctx) { fz_report_error(ctx); c->cut = "A form field could not be read."; }
+    np_scan(c, f, a.name, -1, MK_LOC_FORM, "form-name", "");
     kids = pdf_dict_get(ctx, f, PDF_NAME(Kids));
     n = pdf_array_len(ctx, kids);
-    for (k = 0; k < n; k++) np_fields(c, pdf_array_get(ctx, kids, k), depth + 1, count);
+    for (k = 0; k < n; k++) np_fields(c, pdf_array_get(ctx, kids, k), depth + 1, met);
 }
 
 static void np_outline(npc *c, pdf_obj *first)
 {
     fz_context *ctx = c->ctx;
     pdf_obj *stack[32], *n = first, *kid, *next;
-    int depth = 0, count = 0;
+    int depth = 0;
     mk_objset met = { NULL, 0 };
     fz_var(met);
-    fz_try(ctx) while (n && count++ < 50000) {
+    fz_try(ctx) while (n) {                                                        /* 1.1: to the last one (the count that ended it at 50,000 guarded against circles, which the set does) */
         if (!mk_objset_new_obj(ctx, &met, n)) { n = depth > 0 ? pdf_dict_get(ctx, stack[--depth], PDF_NAME(Next)) : NULL; continue; }     /* 1.0.1: a chain that runs back into itself ends here */
         np_scan(c, n, np_text(c, pdf_dict_get(ctx, n, PDF_NAME(Title))), -1, MK_LOC_OUTLINE, "outline", "title");
         kid = pdf_dict_get(ctx, n, PDF_NAME(First));
         if (kid && depth < 31) { stack[depth++] = n; n = kid; continue; }
+        if (kid) c->cut = "The bookmarks have more levels than are read.";
         for (;;) {
             next = pdf_dict_get(ctx, n, PDF_NAME(Next));
             if (next) { n = next; break; }
@@ -815,12 +827,14 @@ static void np_outline(npc *c, pdf_obj *first)
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
-static void np_files(npc *c, pdf_obj *node, int depth, int *count)
+static void np_files(npc *c, pdf_obj *node, int depth, mk_objset *met)
 {
     fz_context *ctx = c->ctx;
     pdf_obj *names, *kids;
     int k, n;
-    if (!pdf_is_dict(ctx, node) || depth > 8 || ++*count > 20000) return;
+    if (!pdf_is_dict(ctx, node)) return;
+    if (depth > MK_NP_DEPTH) { c->cut = "The list of attachments has more levels than are read."; return; }
+    if (!mk_objset_new_obj(ctx, met, node)) return;
     names = pdf_dict_get(ctx, node, PDF_NAME(Names));
     n = pdf_array_len(ctx, names);
     for (k = 0; k + 1 < n; k += 2) {
@@ -834,23 +848,25 @@ static void np_files(npc *c, pdf_obj *node, int depth, int *count)
     }
     kids = pdf_dict_get(ctx, node, PDF_NAME(Kids));
     n = pdf_array_len(ctx, kids);
-    for (k = 0; k < n; k++) np_files(c, pdf_array_get(ctx, kids, k), depth + 1, count);
+    for (k = 0; k < n; k++) np_files(c, pdf_array_get(ctx, kids, k), depth + 1, met);
 }
 
 /* Page label prefixes (/PageLabels, a number tree whose entries may carry /P: "홍길동-1"): a place outside the page text that can hold a name (carried item C24, WP-2.3). Location
  * MK_LOC_METADATA, where "pagelabel:prefix", page -1: the review list shows it with the document information. */
-static void np_labels(npc *c, pdf_obj *node, int depth, int *count)
+static void np_labels(npc *c, pdf_obj *node, int depth, mk_objset *met)
 {
     fz_context *ctx = c->ctx;
     pdf_obj *nums, *kids;
     int k, n;
-    if (!pdf_is_dict(ctx, node) || depth > 8 || ++*count > 20000) return;
+    if (!pdf_is_dict(ctx, node)) return;
+    if (depth > MK_NP_DEPTH) { c->cut = "The page labels have more levels than are read."; return; }
+    if (!mk_objset_new_obj(ctx, met, node)) return;
     nums = pdf_dict_get(ctx, node, PDF_NAME(Nums));
     n = pdf_array_len(ctx, nums);
     for (k = 0; k + 1 < n; k += 2) np_scan(c, pdf_array_get(ctx, nums, k + 1), np_text(c, pdf_dict_get(ctx, pdf_array_get(ctx, nums, k + 1), PDF_NAME(P))), -1, MK_LOC_METADATA, "pagelabel", "prefix");
     kids = pdf_dict_get(ctx, node, PDF_NAME(Kids));
     n = pdf_array_len(ctx, kids);
-    for (k = 0; k < n; k++) np_labels(c, pdf_array_get(ctx, kids, k), depth + 1, count);
+    for (k = 0; k < n; k++) np_labels(c, pdf_array_get(ctx, kids, k), depth + 1, met);
 }
 
 static void np_info(npc *c)
@@ -873,17 +889,18 @@ static void np_xmp(npc *c)
         size_t n;
         b = pdf_load_stream(ctx, md);
         n = fz_buffer_storage(ctx, b, &d);
-        if (d && n && n < (1u << 20)) {                                             /* the whole packet as text; tags only add boundaries */
+        if (d && n && n < MK_XMP_MAX) {                                             /* the whole packet as text; tags only add boundaries */
             char *s = dupn((const char *)d, n);
             if (s) { np_scan(c, NULL, s, -1, MK_LOC_METADATA, "xmp", ""); free(s); } else c->oom = 1;
-        }
+        } else if (n) c->cut = "The XMP metadata is larger than is read.";          /* 1.1: 8 MB (it was 1 MB, and nobody was told) */
     }
     fz_always(ctx) fz_drop_buffer(ctx, b);
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
 /* One failing section must not hide the others: it is reported as a warning. */
-#define NP_TRY(code, ...) do { fz_try(ctx) { __VA_ARGS__; } fz_catch(ctx) { np_warn(warnings, code, fz_caught_message(ctx)); failed++; } } while (0)
+#define NP_TRY(code, ...) do { c.cut = NULL; fz_try(ctx) { __VA_ARGS__; } fz_catch(ctx) { np_warn(warnings, code, fz_caught_message(ctx)); failed++; } \
+                               if (c.cut) { np_warn(warnings, code, c.cut); failed++; } mk_objset_drop(ctx, &met); } while (0)
 
 static void np_warn(mk_json_out *w, const char *code, const char *msg)
 {
@@ -899,23 +916,22 @@ static int scan_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg *c
 {
     fz_context *ctx = s->ctx;
     npc c;
-    int failed = 0, pg, np = mk_page_count(s), cnt;
+    int failed = 0, pg, np = mk_page_count(s);
     pdf_obj *root;
+    mk_objset met = { NULL, 0 };
     if (!s->pdf) return 0;
-    fz_var(failed); fz_var(cnt);
+    fz_var(failed); fz_var(met);
     c.ctx = ctx; c.pdf = s->pdf; c.cfg = cfg; c.types = types; c.L = L; c.oom = 0; c.place = 0;
     root = pdf_dict_get(ctx, pdf_trailer(ctx, s->pdf), PDF_NAME(Root));
     if (o->scan_annotations) NP_TRY("annotations", for (pg = 0; pg < np; pg++) np_annots(&c, pg, 1));
-    if (o->scan_forms) { cnt = 0; NP_TRY("forms", { pdf_obj *fl = pdf_dict_getl(ctx, root, PDF_NAME(AcroForm), PDF_NAME(Fields), NULL); int k, n = pdf_array_len(ctx, fl);
-                                                    for (k = 0; k < n; k++) np_fields(&c, pdf_array_get(ctx, fl, k), 0, &cnt); }); }
+    if (o->scan_forms) NP_TRY("forms", { pdf_obj *fl = pdf_dict_getl(ctx, root, PDF_NAME(AcroForm), PDF_NAME(Fields), NULL); int k, n = pdf_array_len(ctx, fl);
+                                         for (k = 0; k < n; k++) np_fields(&c, pdf_array_get(ctx, fl, k), 0, &met); });
     if (o->scan_outline) NP_TRY("outline", np_outline(&c, pdf_dict_getl(ctx, root, PDF_NAME(Outlines), PDF_NAME(First), NULL)));
     if (o->scan_metadata) {
         NP_TRY("info", np_info(&c));
         NP_TRY("xmp", np_xmp(&c));
-        cnt = 0;
-        NP_TRY("attachments", np_files(&c, pdf_dict_getl(ctx, root, PDF_NAME(Names), PDF_NAME(EmbeddedFiles), NULL), 0, &cnt));
-        cnt = 0;
-        NP_TRY("pagelabels", np_labels(&c, pdf_dict_get(ctx, root, PDF_NAME(PageLabels)), 0, &cnt));
+        NP_TRY("attachments", np_files(&c, pdf_dict_getl(ctx, root, PDF_NAME(Names), PDF_NAME(EmbeddedFiles), NULL), 0, &met));
+        NP_TRY("pagelabels", np_labels(&c, pdf_dict_get(ctx, root, PDF_NAME(PageLabels)), 0, &met));
     }
     return c.oom ? -1 : failed;
 }
@@ -1317,7 +1333,7 @@ mk_status mk_pii_scan_ex(mk_session *s, const mk_pii_opts *o, mk_pii_run *run, m
     if (st == MK_OK && p0 && !pages && (o->scan_annotations || o->scan_forms || o->scan_outline || o->scan_metadata)) {
         double t0 = mk_os_now_ms();
         int rc = scan_nonpage(s, o, &cfg, p0, &L, warnings);
-        if (run) run->ms_nonpage = mk_os_now_ms() - t0;
+        if (run) { run->ms_nonpage = mk_os_now_ms() - t0; run->nonpage_cut = rc > 0 ? rc : 0; }
         if (rc < 0) st = mk_fail(s, MK_E_INTERNAL, "INTERNAL", "out of memory in the non-page locations");
     }
     if (st == MK_OK && nc && p0 && !(run && run->no_name_propagate))                  /* decision 0008: a confirmed name is looked for everywhere, before the fonts are judged */

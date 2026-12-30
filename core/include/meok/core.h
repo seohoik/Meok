@@ -448,6 +448,7 @@ typedef struct mk_pii_run {
     int     propagated_names;                /* out (decision 0008): how many distinct confirmed names were looked for everywhere */
     double  ms_propagate;                    /* out (decision 0008): the time of that second pass over the pages and the non-page locations */
     int    *picture;    int n_picture;       /* out (WP-2.7, C50): 0-based pages with 20 or more real characters and a picture on them (5 % of the page or more; it took 85 % before 1.0.1 and half before 1.1): not scans, but the picture's own text is not in the index (free with mk_pii_run_free) */
+    int     nonpage_cut;                     /* out (1.1): how many kinds of place outside the pages (form fields, bookmarks, ...) were not read to their end; each is a NONPAGE_SCAN_INCOMPLETE warning too */
 } mk_pii_run;
 
 void        mk_pii_opts_init(mk_pii_opts *o);

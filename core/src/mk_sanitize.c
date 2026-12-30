@@ -54,11 +54,7 @@ void mk_san_free(mk_san *z)
 /* ------------------------------------------------------------------ targets */
 
 /* The `where` key exactly as mk_pii.c builds it (np_scan: kind, ':' and key, cut at 47 bytes). */
-static const char *mkw(char *buf, const char *kind, const char *key)
-{
-    snprintf(buf, 48, "%s%s%s", kind, key && *key ? ":" : "", key ? key : "");
-    return buf;
-}
+static const char *mkw(char *buf, const char *kind, const char *key) { return mk_np_where(buf, kind, key); }
 
 /* The targets of this place whose text occurs in value (page -1 on either side matches any page, object 0 any object). obj: the annotation, bookmark, field or file specification that holds value. */
 static int tmatch(const mk_san *z, const char *where, int page, int obj, const char *value, int *idx, int cap)
@@ -293,32 +289,78 @@ static void blank_ap(fz_context *ctx, pdf_document *doc, pdf_obj *w)
     fz_catch(ctx) fz_rethrow(ctx);
 }
 
+static void drop_value(fz_context *ctx, pdf_obj *f) { pdf_dict_del(ctx, f, PDF_NAME(V)); pdf_dict_del(ctx, f, PDF_NAME(DV)); pdf_dict_del(ctx, f, PDF_NAME(RV)); pdf_dict_del(ctx, f, PDF_NAME(I)); }
+
 /* The value goes and the widgets of the field draw nothing (an appearance cannot be left behind: it would show the old text). */
 static void blank_field(fz_context *ctx, pdf_document *doc, pdf_obj *f)
 {
     pdf_obj *kids = pdf_dict_get(ctx, f, PDF_NAME(Kids));
     int k;
-    pdf_dict_del(ctx, f, PDF_NAME(V)); pdf_dict_del(ctx, f, PDF_NAME(DV));
+    drop_value(ctx, f);
     if (pdf_name_eq(ctx, pdf_dict_get(ctx, f, PDF_NAME(Subtype)), PDF_NAME(Widget))) blank_ap(ctx, doc, f);
     for (k = 0; k < pdf_array_len(ctx, kids); k++) {
         pdf_obj *kid = pdf_array_get(ctx, kids, k);
         if (!pdf_is_dict(ctx, kid) || pdf_dict_get(ctx, kid, PDF_NAME(T))) continue;     /* a kid with its own name is a field, walked on its own */
-        pdf_dict_del(ctx, kid, PDF_NAME(V)); pdf_dict_del(ctx, kid, PDF_NAME(DV));
+        drop_value(ctx, kid);
         blank_ap(ctx, doc, kid);
     }
 }
 
-static void san_field(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *f, int depth, int *cnt)
+/* 1.1: what the marks of the list say about one field. A hit in the value or in its rich text clears the field with every copy of the value, one in the default value takes that one away, and in the
+ * tooltip and in the choices of a list only the words go. */
+typedef struct { mk_san *z; const char *name; int obj, value, deflt; } san_fv;
+
+static void san_field_text(fz_context *ctx, void *arg, const char *place, const char *text)
+{
+    san_fv *a = (san_fv *)arg;
+    char w[48];
+    int m = tmatch(a->z, mkw(w, place, a->name ? a->name : ""), -1, a->obj, text, a->z->ix, a->z->nix), v = !strcmp(place, "form") || !strcmp(place, "form-richtext"), dv = !strcmp(place, "form-default");
+    (void)ctx;
+    if (m <= 0) return;
+    credit(a->z, a->z->ix, m, v ? "value cleared" : dv ? "default value deleted" : "text replaced");
+    a->value |= v; a->deflt |= dv;
+}
+
+/* The string v, or each string of the array v, without the words that were marked at this place; NULL when it stays as it is. */
+static pdf_obj *san_words(fz_context *ctx, mk_san *z, pdf_obj *v, const char *w, int obj, int depth)
+{
+    int i, m, *idx = z->ix;
+    if (pdf_is_array(ctx, v)) {
+        for (i = 0; depth < 3 && i < pdf_array_len(ctx, v); i++) { pdf_obj *nw = san_words(ctx, z, pdf_array_get(ctx, v, i), w, obj, depth + 1); if (nw) pdf_array_put_drop(ctx, v, i, nw); }
+        return NULL;
+    }
+    if ((m = tmatch(z, w, -1, obj, tstr(ctx, v), idx, z->nix)) > 0) {
+        char *r = scrub_text(z, idx, m, tstr(ctx, v));
+        pdf_obj *nw = NULL;
+        fz_var(nw);
+        fz_try(ctx) if (r) nw = pdf_new_text_string(ctx, r);
+        fz_always(ctx) free(r);
+        fz_catch(ctx) fz_rethrow(ctx);
+        return nw;
+    }
+    return NULL;
+}
+
+static void san_field(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *f, int depth, mk_objset *met)
 {
     pdf_obj *kids;
     const char *name;
     int k, *idx = z->ix, m;
     char w[48];
-    if (!pdf_is_dict(ctx, f) || depth > 16 || ++*cnt > 50000) return;
+    if (!pdf_is_dict(ctx, f) || depth > MK_NP_DEPTH || !mk_objset_new_obj(ctx, met, f)) return;
     js_scan(ctx, z, f);
     name = tstr(ctx, pdf_dict_get(ctx, f, PDF_NAME(T)));
     if (z->o->n_targets) {
-        if ((m = tmatch(z, mkw(w, "form", name ? name : ""), -1, pdf_to_num(ctx, f), tstr(ctx, pdf_dict_get(ctx, f, PDF_NAME(V))), idx, z->nix)) > 0) { blank_field(ctx, doc, f); credit(z, idx, m, "value cleared"); z->fm_blank++; }
+        san_fv a = { z, name, pdf_to_num(ctx, f), 0, 0 };
+        static const struct { pdf_obj *key; const char *place; } words[] = { { PDF_NAME(TU), "form-tooltip" }, { PDF_NAME(Opt), "form-option" } };
+        fz_try(ctx) mk_field_texts(ctx, f, san_field_text, &a);
+        fz_catch(ctx) fz_report_error(ctx);                                             /* the scan says that this field could not be read */
+        if (a.value) { blank_field(ctx, doc, f); z->fm_blank++; }
+        else if (a.deflt) pdf_dict_del(ctx, f, PDF_NAME(DV));
+        for (k = 0; k < 2; k++) {
+            pdf_obj *nw = san_words(ctx, z, pdf_dict_get(ctx, f, words[k].key), mkw(w, words[k].place, name ? name : ""), a.obj, 0);
+            if (nw) pdf_dict_put_drop(ctx, f, words[k].key, nw);
+        }
         if ((m = tmatch(z, mkw(w, "form-name", ""), -1, pdf_to_num(ctx, f), name, idx, z->nix)) > 0) {
             char *r = scrub_text(z, idx, m, name);
             if (r) { pdf_dict_put_text_string(ctx, f, PDF_NAME(T), r); free(r); }
@@ -326,7 +368,7 @@ static void san_field(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *f,
         }
     }
     kids = pdf_dict_get(ctx, f, PDF_NAME(Kids));
-    for (k = 0; k < pdf_array_len(ctx, kids); k++) san_field(ctx, z, doc, pdf_array_get(ctx, kids, k), depth + 1, cnt);
+    for (k = 0; k < pdf_array_len(ctx, kids); k++) san_field(ctx, z, doc, pdf_array_get(ctx, kids, k), depth + 1, met);
 }
 
 /* ------------------------------------------------------------------ bookmarks */
@@ -389,12 +431,12 @@ static void san_outline(fz_context *ctx, mk_san *z, pdf_document *doc)
 {
     const mk_sanitize_opts *o = z->o;
     pdf_obj *root = pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root)), *ol = pdf_dict_get(ctx, root, PDF_NAME(Outlines)), *stack[32], *it;
-    int depth = 0, count = 0, matched = 0, edit = o->bookmarks == MK_SAN_BM_KEEP, *idx = z->ix, m;
+    int depth = 0, matched = 0, edit = o->bookmarks == MK_SAN_BM_KEEP, *idx = z->ix, m;
     char w[48];
     mk_objset met = { NULL, 0 };
     if (!ol) return;
     fz_var(met);
-    fz_try(ctx) for (it = pdf_dict_get(ctx, ol, PDF_NAME(First)); it && count++ < 50000; ) {         /* one walk: count, JavaScript, the hits */
+    fz_try(ctx) for (it = pdf_dict_get(ctx, ol, PDF_NAME(First)); it; ) {         /* one walk: count, JavaScript, the hits */
         const char *title;
         pdf_obj *kid, *next;
         if (!mk_objset_new_obj(ctx, &met, it)) { it = depth > 0 ? pdf_dict_get(ctx, stack[--depth], PDF_NAME(Next)) : NULL; continue; }     /* 1.0.1: a chain that runs back into itself ends here */
@@ -437,12 +479,12 @@ static void san_outline(fz_context *ctx, mk_san *z, pdf_document *doc)
 /* ------------------------------------------------------------------ page label prefixes (carried item C24, WP-2.3) */
 
 /* A target at "pagelabel:prefix" (mk_pii.c np_labels): the matched text of the prefix is replaced by "***", the numbering style stays ("***-1"). */
-static void san_labels(fz_context *ctx, mk_san *z, pdf_obj *node, int depth, int *cnt)
+static void san_labels(fz_context *ctx, mk_san *z, pdf_obj *node, int depth, mk_objset *met)
 {
     pdf_obj *nums, *kids;
     int k, n, *idx = z->ix, m;
     char w[48];
-    if (!pdf_is_dict(ctx, node) || depth > 8 || ++*cnt > 20000) return;
+    if (!pdf_is_dict(ctx, node) || depth > MK_NP_DEPTH || !mk_objset_new_obj(ctx, met, node)) return;
     nums = pdf_dict_get(ctx, node, PDF_NAME(Nums));
     n = pdf_array_len(ctx, nums);
     for (k = 0; k + 1 < n; k += 2) {
@@ -456,17 +498,17 @@ static void san_labels(fz_context *ctx, mk_san *z, pdf_obj *node, int depth, int
     }
     kids = pdf_dict_get(ctx, node, PDF_NAME(Kids));
     n = pdf_array_len(ctx, kids);
-    for (k = 0; k < n; k++) san_labels(ctx, z, pdf_array_get(ctx, kids, k), depth + 1, cnt);
+    for (k = 0; k < n; k++) san_labels(ctx, z, pdf_array_get(ctx, kids, k), depth + 1, met);
 }
 
 /* ------------------------------------------------------------------ embedded files (name tree) */
 
-static void san_files(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *node, int depth, int *cnt, int *left)
+static void san_files(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *node, int depth, mk_objset *met, int *left)
 {
     pdf_obj *names, *kids;
     int k, n, *idx = z->ix, m;
     char w[48];
-    if (!pdf_is_dict(ctx, node) || depth > 8 || ++*cnt > 20000) return;
+    if (!pdf_is_dict(ctx, node) || depth > MK_NP_DEPTH || !mk_objset_new_obj(ctx, met, node)) return;
     names = pdf_dict_get(ctx, node, PDF_NAME(Names));
     for (n = pdf_array_len(ctx, names), k = (n & ~1) - 2; k >= 0; k -= 2) {
         pdf_obj *fsref = pdf_array_get(ctx, names, k + 1), *fs = fsref;
@@ -486,7 +528,7 @@ static void san_files(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *no
         } else (*left)++;
     }
     kids = pdf_dict_get(ctx, node, PDF_NAME(Kids));
-    for (k = 0; k < pdf_array_len(ctx, kids); k++) san_files(ctx, z, doc, pdf_array_get(ctx, kids, k), depth + 1, cnt, left);
+    for (k = 0; k < pdf_array_len(ctx, kids); k++) san_files(ctx, z, doc, pdf_array_get(ctx, kids, k), depth + 1, met, left);
 }
 
 /* ------------------------------------------------------------------ Info, XMP */
@@ -527,7 +569,7 @@ static void san_xmp(fz_context *ctx, mk_san *z, pdf_obj *root)
             size_t n = 0;
             b = pdf_load_stream(ctx, md);
             n = fz_buffer_storage(ctx, b, &d);
-            if (d && n && n < (1u << 20)) {                                             /* the packet as text, as the scan read it */
+            if (d && n && n < MK_XMP_MAX) {                                             /* the packet as text, as the scan read it */
                 char *t = (char *)malloc(n + 1);
                 if (t) {
                     memcpy(t, d, n); t[n] = '\0';
@@ -625,12 +667,28 @@ static void san_full_extras(fz_context *ctx, pdf_document *doc, const mk_sanitiz
     }
 }
 
+/* The form fields (left is NULL), or the page labels and the attachments: a walk that meets each object of its tree once (1.1). */
+static void san_trees(fz_context *ctx, mk_san *z, pdf_document *doc, pdf_obj *root, pdf_obj *files, int *left)
+{
+    pdf_obj *fl = left ? NULL : pdf_dict_getl(ctx, root, PDF_NAME(AcroForm), PDF_NAME(Fields), NULL);
+    mk_objset met = { NULL, 0 };
+    int k;
+    fz_var(met);
+    fz_try(ctx) {
+        for (k = 0; k < pdf_array_len(ctx, fl); k++) san_field(ctx, z, doc, pdf_array_get(ctx, fl, k), 0, &met);
+        if (left && z->o->n_targets) { san_labels(ctx, z, pdf_dict_get(ctx, root, PDF_NAME(PageLabels)), 0, &met); mk_objset_drop(ctx, &met); }
+        if (left) san_files(ctx, z, doc, files, 0, &met, left);
+    }
+    fz_always(ctx) mk_objset_drop(ctx, &met);
+    fz_catch(ctx) fz_rethrow(ctx);
+}
+
 void mk_san_run(fz_context *ctx, mk_session *s, mk_san *z, const mk_cleanup *prior, int removed_by_marks)
 {
     const mk_sanitize_opts *o = z->o;
     pdf_document *doc = s->pdf;
     pdf_obj *root = pdf_dict_get(ctx, pdf_trailer(ctx, doc), PDF_NAME(Root)), *names = pdf_dict_get(ctx, root, PDF_NAME(Names)), *js, *ef = pdf_dict_get(ctx, names, PDF_NAME(EmbeddedFiles));
-    int i, np = pdf_count_pages(ctx, doc), cnt = 0, left = 0, ff = o->forms == MK_SAN_FORMS_FLATTEN;
+    int i, np = pdf_count_pages(ctx, doc), left = 0, ff = o->forms == MK_SAN_FORMS_FLATTEN;
     z->ly_n = pdf_count_layers(ctx, doc);
     for (i = 0; i < z->ly_n; i++) if (!pdf_layer_is_enabled(ctx, doc, i)) z->ly_hidden++;
     z->rev_n = pdf_count_versions(ctx, doc);
@@ -644,20 +702,13 @@ void mk_san_run(fz_context *ctx, mk_session *s, mk_san *z, const mk_cleanup *pri
         if (o->javascript) { z->js_del += c > 0 ? c : 1; pdf_dict_del(ctx, names, PDF_NAME(JavaScript)); }
     }
     for (i = 0; i < np; i++) san_page(ctx, s, z, i);
-    {
-        pdf_obj *fl = pdf_dict_getl(ctx, root, PDF_NAME(AcroForm), PDF_NAME(Fields), NULL);
-        int k;
-        for (k = 0; k < pdf_array_len(ctx, fl); k++) san_field(ctx, z, doc, pdf_array_get(ctx, fl, k), 0, &cnt);
-    }
+    san_trees(ctx, z, doc, root, NULL, NULL);
     if (o->javascript) {                                                                 /* XFA: the form's scripts and a second copy of every field value; Meok shows none of it */
         pdf_obj *af = pdf_dict_get(ctx, root, PDF_NAME(AcroForm));
         if (pdf_dict_get(ctx, af, PDF_NAME(XFA))) { pdf_dict_del(ctx, af, PDF_NAME(XFA)); z->js_n++; z->js_del++; }
     }
     san_outline(ctx, z, doc);
-    cnt = 0;
-    if (o->n_targets) san_labels(ctx, z, pdf_dict_get(ctx, root, PDF_NAME(PageLabels)), 0, &cnt);
-    cnt = 0;
-    san_files(ctx, z, doc, ef, 0, &cnt, &left);
+    san_trees(ctx, z, doc, root, ef, &left);
     if (o->attachments) {
         z->at_del += left;
         if (ef) pdf_dict_del(ctx, names, PDF_NAME(EmbeddedFiles));

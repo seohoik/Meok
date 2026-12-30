@@ -59,6 +59,7 @@ typedef struct RMsg {                                       /* one answer of a j
     int      *ocr, n_ocr, *hard, n_hard;                    /* scan, 1.1: the scanned pages (0-based) whose recognised text was searched; those of them that were hard to read */
     int      *scanned, n_scanned, *unrel, n_unrel, *picture, n_picture;      /* picture: WP-2.7, pages that are mostly picture but have real text (C50) */
     int       propagated;
+    int       nonpage_cut;                                  /* scan, 1.1: the kinds of place outside the pages that were not read to their end */
     int       numbering;                                    /* scan: mk_reload_count when the list was made (1.0.1) */
     double    ms;
     int       id, nq;                                       /* snap: the mark; its quads below */

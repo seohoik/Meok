@@ -3,6 +3,7 @@
  * A number of which one half is bold stands in the file as "010-12<b>34-5678</b>": no search of the string finds it. The scan, the sanitise step, the sweep and the verifier (V3, V11) read rich
  * text through mk_markup_text and nowhere else. A tag of the text flow (b, i, span ...) leaves nothing behind, a block tag (p, br, div, li, a table cell ...) ends the line, the content of a
  * style or script element is no text, a line break of the source is a space, and the character references are decoded after the tags are gone. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -95,4 +96,67 @@ char *mk_rich_text(fz_context *ctx, pdf_obj *annot)
     fz_try(ctx) { if (c && pdf_is_string(ctx, c) && same_words(t, pdf_to_text_string(ctx, c))) { free(t); t = NULL; } }
     fz_catch(ctx) fz_report_error(ctx);
     return t;
+}
+
+/* ------------------------------------------------------------------ the texts of a form field (1.1), the names of the places */
+
+const char *mk_np_where(char *buf, const char *kind, const char *key)
+{
+    size_t n;
+    if (snprintf(buf, 48, "%s%s%s", kind, key && *key ? ":" : "", key ? key : "") < 48) return buf;
+    for (n = 47; n > 0 && ((unsigned char)buf[n - 1] & 0xC0) == 0x80; n--) { }                            /* the last character: whole, or not at all */
+    if (n > 0 && (unsigned char)buf[n - 1] >= 0xC0 && 47 - (n - 1) < (size_t)((unsigned char)buf[n - 1] >= 0xF0 ? 4 : (unsigned char)buf[n - 1] >= 0xE0 ? 3 : 2)) buf[n - 1] = '\0';
+    return buf;
+}
+
+static void field_text(fz_context *ctx, pdf_obj *v, const char *place, int depth, mk_field_text_fn *fn, void *arg)
+{
+    char *s = NULL;
+    int i;
+    if (pdf_is_array(ctx, v)) { for (i = 0; depth < 3 && i < pdf_array_len(ctx, v); i++) field_text(ctx, pdf_array_get(ctx, v, i), place, depth + 1, fn, arg); return; }
+    if (!pdf_is_string(ctx, v) && !pdf_is_stream(ctx, v)) return;
+    fz_var(s);
+    fz_try(ctx) { s = pdf_load_stream_or_string_as_utf8(ctx, v); if (s && s[0]) fn(ctx, arg, place, s); }
+    fz_always(ctx) fz_free(ctx, s);
+    fz_catch(ctx) fz_rethrow(ctx);
+}
+
+void mk_field_texts(fz_context *ctx, pdf_obj *f, mk_field_text_fn *fn, void *arg)
+{
+    pdf_obj *v = pdf_dict_get(ctx, f, PDF_NAME(V)), *rv = pdf_dict_get(ctx, f, PDF_NAME(RV));
+    char *src = NULL, *words = NULL, *val = NULL;
+    field_text(ctx, v, "form", 0, fn, arg);
+    field_text(ctx, pdf_dict_get(ctx, f, PDF_NAME(DV)), "form-default", 0, fn, arg);
+    fz_var(src); fz_var(words); fz_var(val);
+    fz_try(ctx) {
+        if (rv && (src = mk_rich_source(ctx, rv)) != NULL) {
+            const char *t = (words = mk_markup_text(src)) != NULL ? words : src;
+            val = mk_rich_source(ctx, v);
+            if (!val || !same_words(t, val)) fn(ctx, arg, "form-richtext", t);
+        }
+    }
+    fz_always(ctx) { free(src); free(words); free(val); }
+    fz_catch(ctx) fz_rethrow(ctx);
+    field_text(ctx, pdf_dict_get(ctx, f, PDF_NAME(TU)), "form-tooltip", 0, fn, arg);
+    field_text(ctx, pdf_dict_get(ctx, f, PDF_NAME(Opt)), "form-option", 0, fn, arg);                 /* a choice is a string, or the pair of what is sent and what is shown */
+}
+
+const char *mk_field_key(int key)
+{
+    static const char *const k[MK_FIELD_KEYS] = { "V", "DV", "RV", "TU", "Opt" };
+    return k[key];
+}
+
+static void field_part(fz_context *ctx, int key, pdf_obj *v, int depth, mk_field_part_fn *fn, void *arg)
+{
+    int i;
+    if (!v) return;
+    fn(ctx, arg, key, v);
+    if (pdf_is_array(ctx, v)) for (i = 0; depth < 3 && i < pdf_array_len(ctx, v); i++) field_part(ctx, key, pdf_array_get(ctx, v, i), depth + 1, fn, arg);
+}
+
+void mk_field_parts(fz_context *ctx, pdf_obj *f, mk_field_part_fn *fn, void *arg)
+{
+    int i;
+    for (i = 0; i < MK_FIELD_KEYS; i++) field_part(ctx, i, pdf_dict_gets(ctx, f, mk_field_key(i)), 0, fn, arg);
 }

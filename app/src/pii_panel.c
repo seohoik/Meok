@@ -726,6 +726,7 @@ static int scan_job(mk_session *s, void *arg)
             m->n_unrel = run.n_unreliable;
             if (run.n_unreliable > 0 && run.unreliable) { m->unrel = (int *)malloc((size_t)run.n_unreliable * sizeof(int)); if (m->unrel) memcpy(m->unrel, run.unreliable, (size_t)run.n_unreliable * sizeof(int)); else m->n_unrel = 0; }
             m->propagated = run.propagated_names;
+            m->nonpage_cut = run.nonpage_cut;
             m->numbering = mk_reload_count(s);
         }
         if (hits) mk_pii_free(hits, n);
@@ -1002,6 +1003,7 @@ void pii_on_scan(RMsg *m)
         warn_pages("OCR_HARD", rs(R_C_OCRHARD), pp.hard, pp.n_hard);
         warn_pages("PICTURE_PAGE", pp.ocr_tried ? rs(R_C_OCRFAIL) : rs(R_C_PICWARN2), pp.picture, pp.n_picture);      /* C50: mostly picture, with some real text: what the picture says is not in the list */
         warn_pages("TEXT_UNRELIABLE", err_text("TEXT_UNRELIABLE"), pp.unrel, pp.n_unrel);
+        if (m->nonpage_cut) { warn_add("NONPAGE_SCAN_INCOMPLETE", err_text("NONPAGE_SCAN_INCOMPLETE"), 0); err_show("NONPAGE_SCAN_INCOMPLETE", "", NULL, ERR_STATUS); }      /* 1.1: it was in the JSON of the scan alone */
     }
     snprintf(pp.status, sizeof pp.status, "done");
     pp.cur = -1; pp.all_sel = 0; pp.scroll = 0;

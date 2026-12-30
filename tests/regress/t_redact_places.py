@@ -24,12 +24,12 @@ def u16(s):
     return "<FEFF" + s.encode("utf-16-be").hex().upper() + ">"
 
 
-def make_pdf(path: Path, content="BT /F1 12 Tf 40 700 Td (Nothing here) Tj ET", marks=(), notes=(), info=""):
-    """marks: bookmark titles; notes: the keys of a text annotation, one string each."""
+def make_pdf(path: Path, content="BT /F1 12 Tf 40 700 Td (Nothing here) Tj ET", marks=(), notes=(), info="", fields=(), more=()):
+    """marks: bookmark titles; notes: the keys of a text annotation, one string each; fields: the keys of a form field, one string each; more: objects that the fields point to, the first is 100."""
     n_marks, first_note = len(marks), 7 + len(marks)
-    objs = ["<< /Type /Catalog /Pages 2 0 R %s >>" % ("/Outlines 6 0 R" if marks else ""), "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    objs = ["<< /Type /Catalog /Pages 2 0 R %s %s >>" % ("/Outlines 6 0 R" if marks else "", "/AcroForm << /Fields [%s] >>" % " ".join("%d 0 R" % (first_note + i) for i in range(len(fields))) if fields else ""), "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [%s] >>"
-            % " ".join("%d 0 R" % (first_note + i) for i in range(len(notes))),
+            % " ".join("%d 0 R" % (first_note + i) for i in range(len(notes or fields))),
             "<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             "<< /Type /Outlines /First 7 0 R /Last %d 0 R /Count %d >>" % (6 + n_marks, n_marks) if marks else "<< /Unused true >>"]
     for i, t in enumerate(marks):
@@ -37,6 +37,9 @@ def make_pdf(path: Path, content="BT /F1 12 Tf 40 700 Td (Nothing here) Tj ET", 
             u16(t), "/Prev %d 0 R" % (6 + i) if i else "", "/Next %d 0 R" % (8 + i) if i + 1 < n_marks else ""))
     for i, keys in enumerate(notes):
         objs.append("<< /Type /Annot /Subtype /Text /Rect [%d 600 %d 620] %s >>" % (40 + 30 * (i % 15), 60 + 30 * (i % 15), keys))
+    for i, keys in enumerate(fields):
+        objs.append("<< /Type /Annot /Subtype /Widget /F 4 /Rect [60 %d 260 %d] %s >>" % (600 - 40 * i, 630 - 40 * i, keys))
+    objs += ["null"] * (99 - len(objs)) * bool(more) + list(more)
     out, off = b"%PDF-1.7\n", []
     for n, o in enumerate(objs, 1):
         off.append(len(out))
@@ -71,6 +74,9 @@ def strings(path: Path):
 SPACED = ["010-2345-6789", "02-345-6789", "(031) 777-8899", "+82-10-9876-5432", "010.3456.7891", "010 4567 8912", "01056789123", "0507-234-5678", "010)6789-1234", "900101-1234568"]
 UNEVEN = [0.3, -0.25, 0.1, -0.3, 0.25, -0.05, 0.2, -0.2, 0.0, -0.15, 0.3, -0.3, 0.15]              # pt, added to the letter spacing in turn
 
+
+FORM = {"form:a": "010-2000-0001", "form:b": "010-2000-0002", "form:c": "010-2000-0003", "form-default:": "010-2000-0004", "form-richtext:": "010-2000-0005", "form-tooltip:": "010-2000-0006",
+        "form-option:": "010-2000-0007"}                                                       # the places of a form field: a string, an array and a stream as the value, and what else can hold text
 
 ROWS = ["900101-1234568 010-1234-5678", "010-2345-6789 02-345-6789", "1 010-9876-5432", "12 01056789123", "3 900101-1234568", "02 010-3456-7891 7"]      # more than one figure on a row
 FIGURES = ["2026-12-18", "01011010011", "010234567891", "12-2026-0412", "1,234,567", "3.141592653589"]      # none of them a number to remove
@@ -157,6 +163,27 @@ def main():
         n = strings(work / (name + ".out.pdf")).count(NAMES[0]) if (work / (name + ".out.pdf")).exists() else -1
         return name, got[1] + ([] if n == 1 else ["%d bookmarks with the name are left, not 1" % n])
 
+    def form(name, untick=None):
+        """The number stands in every place of a field that can hold text. untick: only the items of this place are ticked, the others are kept."""
+        args = ["--pii", "phone", "--sanitize", "hits", *box]
+        if untick:
+            rc, doc = cli("pii-scan", name + ".pdf", "--types", "phone")
+            for i in doc.get("items", []):
+                i["checked"] = i.get("where", "").startswith(untick)
+            if not any(i["checked"] for i in doc.get("items", [])):
+                return name, ["the scan lists nothing at %s: %s" % (untick, [i.get("where") for i in doc.get("items", [])])]
+            (work / (name + ".json")).write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+            args = ["--from-scan", name + ".json", "--sanitize", "hits", *box]
+        got = case(name, args, 0, there=["Choice", "Hint"])
+        s = strings(work / (name + ".out.pdf")) if (work / (name + ".out.pdf")).exists() else ""
+        want = {k: bool(untick) and not k.startswith(untick) for k in FORM}
+        for p in (work / (name + ".out.pdf")).read_bytes().split(b"stream")[1::2] if s else []:
+            try:
+                s += "\n" + zlib.decompress(p.lstrip(b"\r\n")).decode("latin-1")
+            except zlib.error:
+                s += "\n" + p.decode("latin-1")
+        return name, got[1] + ["%s is %s" % (k, "gone too" if w else "left") for k, w in want.items() if (FORM[k] in s) != w]
+
     def spacing(name, content, left):
         """`left`: the digits that may stay on the page."""
         make_pdf(work / (name + ".pdf"), content)
@@ -179,6 +206,12 @@ def main():
         make_pdf(work / "subject.pdf", notes=["/Contents (See the file) /Subj (Call 010-7777-8888)"])
         make_pdf(work / "subject_name.pdf", notes=["/Contents (See the file) /Subj %s" % u16(label(NAMES[1]))])
         make_pdf(work / "rich_text.pdf", notes=["/Contents (See the file) /RC " + rich])
+        fields = ["/FT /Tx /V (Call 010-2000-0001)", "/FT /Ch /Ff 2097152 /V [(Choice) (Call 010-2000-0002)] /Opt [(Choice) (Two)]", "/FT /Tx /V 100 0 R", "/FT /Tx /DV (Call 010-2000-0004)",
+                  "/FT /Tx /V (Rich) /RV (<body><p>Call 010-2000-0005</p></body>)", "/FT /Tx /TU (Hint: call 010-2000-0006)", "/FT /Ch /Ff 131072 /Opt 101 0 R"]
+        fields = [f.replace("/FT", "/T (%s) /FT" % "abcdefg"[i]) for i, f in enumerate(fields)]
+        more = ["<< /Length 18 >>\nstream\nCall 010-2000-0003\nendstream", "[(Choice) [(1) (Call 010-2000-0007)]]"]
+        for name in ("form", "form_value", "form_default", "form_tooltip", "form_option"):
+            make_pdf(work / (name + ".pdf"), fields=fields, more=more)
         make_pdf(work / "names_300.pdf", marks=[", ".join(n + " 이력서" for n in many)], notes=[roster(many)])
         make_pdf(work / "same_name.pdf", marks=[label(NAMES[0]), label(NAMES[0])])
         make_pdf(work / "cells.pdf", cells(120))
@@ -197,6 +230,11 @@ def main():
             lambda: case("rich_text", ["--pii", "phone", "--sanitize", "hits", *box], 0, ["010-77", "77-8888"], ["See the file"]),
             lambda: case("names_300", ["--pii", "name", "--sanitize", "hits", *box], 0, many),
             lambda: unticked("same_name"),
+            lambda: form("form"),
+            lambda: form("form_value", "form:a"),
+            lambda: form("form_default", "form-default:"),
+            lambda: form("form_tooltip", "form-tooltip:"),
+            lambda: form("form_option", "form-option:"),
             lambda: case("cells", ["--pii", "rrn,phone", *box], 0, ["234568"], ["900101"], second=0),
             lambda: case("odd_mark", ["--pii", "rrn,phone", *box], 0, second=1, page=1),
             lambda: case("odd_mark_strict", ["--pii", "rrn,phone", "--strict", *box], 5, second=1),

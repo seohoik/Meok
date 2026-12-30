@@ -13,7 +13,7 @@
 #include "mk_verify_int.h"
 
 typedef struct { unsigned char *role; int *page; int n; int built; } roles;
-enum { R_NONE, R_INFO, R_XMP, R_ANNOT, R_OUTLINE, R_FIELD, R_ATTACH, R_CONTENTS, R_PAGE, R_CATALOG, R_PATTERN, R_FORM, R_T3PROC, R_SMASK, R_IMAGE, R_TOUNI, R_FONTFILE, R_FONT, R_APPEAR, R_XFA };
+enum { R_NONE, R_INFO, R_XMP, R_ANNOT, R_OUTLINE, R_FIELD, R_ATTACH, R_CONTENTS, R_PAGE, R_CATALOG, R_PATTERN, R_FORM, R_T3PROC, R_SMASK, R_IMAGE, R_TOUNI, R_FONTFILE, R_FONT, R_APPEAR, R_XFA, R_PART /* and the keys of mk_field_key: a text of a field that is an object of its own (1.1) */ };
 
 static void mark(roles *r, int num, int role, int page)
 {
@@ -41,12 +41,15 @@ static void walk_outline(fz_context *ctx, roles *r, pdf_obj *item, int depth)
     }
 }
 
+static void field_part(fz_context *ctx, void *arg, int key, pdf_obj *part) { mark_ref(ctx, (roles *)arg, part, R_PART + key, -1); }
+
 static void walk_fields(fz_context *ctx, roles *r, pdf_obj *f, int depth)
 {
     int i, n;
     pdf_obj *kids;
     if (!f || depth > 30) return;
     mark_ref(ctx, r, f, R_FIELD, -1);
+    mk_field_parts(ctx, f, field_part, r);
     kids = pdf_dict_get(ctx, f, PDF_NAME(Kids));
     n = pdf_array_len(ctx, kids);
     for (i = 0; i < n; i++) walk_fields(ctx, r, pdf_array_get(ctx, kids, i), depth + 1);
@@ -177,7 +180,7 @@ int vk_object_plain(vctx *v, int num)
     roles *r = roles_of(v);
     int role = r && num > 0 && num < r->n ? r->role[num] : R_NONE;
     if (role == R_ATTACH || role == R_XMP || role == R_XFA) return 1;
-    if (role == R_NONE && num > 0) {
+    if ((role == R_NONE || role >= R_PART) && num > 0) {
         mk_session *s = vk_session(v);
         if (s && s->pdf) {
             fz_context *ctx = s->ctx;
@@ -234,6 +237,7 @@ void vk_object_place(vctx *v, int num, char *en, size_t cen, char *ko, size_t ck
     roles *r = roles_of(v);
     int role = r && num > 0 && num < r->n ? r->role[num] : R_NONE, pg = role && r ? r->page[num] : -1;
     *page = pg;
+    if (role >= R_PART) { snprintf(en, cen, "form field /%s", mk_field_key(role - R_PART)); snprintf(ko, cko, "입력 양식"); return; }
     switch (role) {
     case R_INFO:    snprintf(en, cen, "document information"); snprintf(ko, cko, "문서 정보"); break;
     case R_XMP:     snprintf(en, cen, "XMP metadata"); snprintf(ko, cko, "XMP 메타데이터"); break;
@@ -332,7 +336,8 @@ static void check_text(npc *c, const char *utf8, int num, const char *kp)
 static void sweep(npc *c, pdf_obj *o, int num, char *kp, size_t kpn, int depth)
 {
     fz_context *ctx = c->ctx;
-    if (!o || depth > 14) return;
+    if (!o) return;
+    if (depth > 40) { vk_note(c->v, V3, "some objects are nested too deeply to be read"); return; }      /* as deep as the sweep goes (1.1: it was 14) */
     if (pdf_is_string(ctx, o)) { check_text(c, pdf_to_text_string(ctx, o), num, kp); return; }
     if (pdf_is_name(ctx, o)) { const char *nm = pdf_to_name(ctx, o); if (strlen(nm) >= 3) check_text(c, nm, num, kp); return; }      /* font names, destination names (WP-2.2) */
     if (pdf_is_dict(ctx, o)) {
@@ -342,7 +347,7 @@ static void sweep(npc *c, pdf_obj *o, int num, char *kp, size_t kpn, int depth)
             pdf_obj *k = pdf_dict_get_key(ctx, o, i), *val = pdf_dict_get_val(ctx, o, i);
             const char *kn = pdf_to_name(ctx, k);
             if (kn && strlen(kn) >= 3) check_text(c, kn, num, kp);      /* a key that holds a confirmed string: old-style /Dests names (WP-2.2) */
-            if (pdf_is_stream(ctx, val) && (pdf_name_eq(ctx, k, PDF_NAME(RC)) || pdf_name_eq(ctx, k, PDF_NAME(RV)))) {       /* rich text in a stream (1.0.1) */
+            if (pdf_is_stream(ctx, val) && (pdf_name_eq(ctx, k, PDF_NAME(RC)) || pdf_name_eq(ctx, k, PDF_NAME(RV)) || pdf_name_eq(ctx, k, PDF_NAME(V)) || pdf_name_eq(ctx, k, PDF_NAME(DV)))) {       /* rich text in a stream (1.0.1), the value of a field in one (1.1) */
                 char *rich = mk_rich_source(ctx, val);
                 snprintf(kp + len, kpn - len, "/%s", kn);
                 check_text(c, rich, num, kp);
@@ -485,7 +490,8 @@ void vk_nonpage(vctx *v)
                     fz_buffer *b = pdf_load_stream_number(ctx, doc, num);
                     unsigned char *data = NULL;
                     size_t n = fz_buffer_storage(ctx, b, &data);
-                    char *t = n && n < (8u << 20) ? xml_text(data, n) : NULL;
+                    char *t = n && n < MK_XMP_MAX ? xml_text(data, n) : NULL;
+                    if (n >= MK_XMP_MAX) vk_note(v, V3, "an XMP packet is too large to be read as text; its bytes were searched (V8)");
                     check_text(&c, t, num, "/XMP");
                     free(t);
                     fz_drop_buffer(ctx, b);
