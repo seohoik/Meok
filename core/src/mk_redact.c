@@ -98,7 +98,18 @@ static mk_quad union_quad(const mk_char *c, int n)
     }
 }
 
-/* Design 5.4.1: the full quad of every character whose box meets the rectangle by any amount (more than 0.02 pt, so that a rectangle that ends
+/* 1.1: the box of a character without its upper and its lower quarter. The box reaches from the descender to the ascender of the font, higher than the letters, and where lines are close together a
+ * rectangle drawn around one line meets the boxes of the lines above and below it, which were then blacked out as well. */
+static fz_rect middle_of(const mk_quad *q)
+{
+    mk_quad m;
+    float vx = (q->llx - q->ulx) * 0.25f, vy = (q->lly - q->uly) * 0.25f, wx = (q->lrx - q->urx) * 0.25f, wy = (q->lry - q->ury) * 0.25f;
+    m.ulx = q->ulx + vx; m.uly = q->uly + vy; m.llx = q->llx - vx; m.lly = q->lly - vy;
+    m.urx = q->urx + wx; m.ury = q->ury + wy; m.lrx = q->lrx - wx; m.lry = q->lry - wy;
+    return aabb(&m);
+}
+
+/* Design 5.4.1: the full quad of every character whose box, less its upper and lower quarter, meets the rectangle by any amount (more than 0.02 pt, so that a rectangle that ends
  * exactly on a glyph boundary does not take the neighbour). One quad per run of such characters in one row. Returns the count (0 if none), -1 on
  * out of memory; *out is malloc'd. */
 static int snap_chars(const mk_textpage *t, fz_rect r, mk_quad **out)
@@ -111,7 +122,7 @@ static int snap_chars(const mk_textpage *t, fz_rect r, mk_quad **out)
         int hit = 0;
         if (i < t->n) {
             const mk_char *c = &t->ch[i];
-            hit = !(c->flags & MK_CH_SYNTHETIC) && !MK_IS_TOKEN(c->cp) && overlap(aabb(&c->quad), r, 0.02f);
+            hit = !(c->flags & MK_CH_SYNTHETIC) && !MK_IS_TOKEN(c->cp) && overlap(aabb(&c->quad), r, 0.02f) && overlap(middle_of(&c->quad), r, 0.0f);
         }
         if (hit && start >= 0 && t->ch[i].row == t->ch[start].row) continue;
         if (start >= 0) {

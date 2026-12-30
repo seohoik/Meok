@@ -85,7 +85,7 @@ void vk_revisions(vctx *v)
 
 /* ---------------------------------------------------------------- the forms of a target */
 
-typedef struct { unsigned char *d; int len, target; const char *form; } rform;
+typedef struct { unsigned char *d; int len, target, unit; const char *form; } rform;      /* unit: bytes per digit in a form of the back half of a resident number (vk_target_is_half), else 0 */
 
 typedef struct {
     vctx *v;
@@ -123,6 +123,7 @@ static int add_form(rawc *c, const unsigned char *d, int len, int target, const 
     if (!f->d) { c->nf--; return -1; }
     memcpy(f->d, d, (size_t)len);
     f->len = len; f->target = target; f->form = form;
+    f->unit = vk_target_is_half(c->v, target) ? len / 7 : 0;
     return 0;
 }
 
@@ -232,16 +233,41 @@ static void hit_obj(rawc *c, const unsigned char *img, size_t n, size_t start_of
 
 static void scan_forms_ex(rawc *c, const unsigned char *b, size_t n, const unsigned char *img, size_t imgn, size_t off, int inflated, int explicit_obj);
 
+/* Is the unit (2 bytes: UTF-16BE or the hex of a byte, 4: the hex of UTF-16BE) at p a digit? hex says which of the two of 2 bytes it is. */
+static int digit_unit(const unsigned char *p, int unit, int hex)
+{
+    if (unit == 4) { if (p[0] != '0' || p[1] != '0') return 0; p += 2; }
+    if (unit == 4 || hex) return p[0] == '3' && p[1] >= '0' && p[1] <= '9';
+    return p[0] == 0 && p[1] >= '0' && p[1] <= '9';
+}
+
+/* The back half of a resident number at b + i, in the bytes of f: by itself, or at the end of the whole number (is_half in mk_verify.c). */
+static int half_at(const rform *f, const unsigned char *b, size_t n, size_t i)
+{
+    size_t u = (size_t)f->unit;
+    int hex = f->d[0] != 0, left = 0;
+    if (i + (size_t)f->len + u <= n && digit_unit(b + i + f->len, f->unit, hex)) return 0;
+    while (left < 6 && i >= (size_t)(left + 1) * u && digit_unit(b + i - (size_t)(left + 1) * u, f->unit, hex)) left++;
+    return left == 0 || left == 6;
+}
+
 /* A number found only across a separator ("234" "567" in "1234-5678") must stand alone; one found contiguous may be the tail of a longer number (a back-6 mask). */
-static int digit_ok(const char *cd, const unsigned char *sepb, int len, int p, int dl)
+static int digit_ok(const char *cd, const unsigned char *sepb, int len, int p, int dl, int half)
 {
     int k, across = 0;
+    if (half) {                                                 /* the same rule as half_at; it may be letter-spaced, but has no dash inside */
+        int left = 0;
+        for (k = p + 1; k < p + dl; k++) if (sepb[k] == 2) return 0;
+        if (p + dl < len && !sepb[p + dl] && cd[p + dl] >= '0' && cd[p + dl] <= '9') return 0;
+        while (left < 6 && p - left > 0 && !sepb[p - left] && cd[p - left - 1] >= '0' && cd[p - left - 1] <= '9') left++;
+        return left == 0 || left == 6;
+    }
     for (k = p + 1; k < p + dl; k++) if (sepb[k]) across = 1;
     if (!across) return 1;
     return !((p > 0 && cd[p - 1] >= '0' && cd[p - 1] <= '9') || (p + dl < len && cd[p + dl] >= '0' && cd[p + dl] <= '9'));
 }
 
-/* The digit-only targets in one decoded string: cd holds its digits and a stand-in 'x' for anything else, sepb marks a digit that follows a skipped '-' or space. */
+/* The digit-only targets in one decoded string: cd holds its digits and a stand-in 'x' for anything else, sepb marks a digit that follows a skipped space (1) or '-' (2). */
 static void match_digits(rawc *c, const char *cd, const unsigned char *sepb, int len, const unsigned char *img, size_t imgn, size_t at, int inflated, int explicit_obj)
 {
     int p;
@@ -250,7 +276,7 @@ static void match_digits(rawc *c, const char *cd, const unsigned char *sepb, int
         if (cd[p] < '0' || cd[p] > '9' || cd[p + 1] < '0' || cd[p + 1] > '9' || cd[p + 2] < '0' || cd[p + 2] > '9' || cd[p + 3] < '0' || cd[p + 3] > '9') continue;
         h = (cd[p] - '0') * 1000 + (cd[p + 1] - '0') * 100 + (cd[p + 2] - '0') * 10 + (cd[p + 3] - '0');
         for (a = c->dfirst[h]; a >= 0; a = c->dnext[a])
-            if ((!c->pixels || c->dlen[a] >= PIX_DIGITS) && p + c->dlen[a] <= len && memcmp(cd + p, c->digs[a], (size_t)c->dlen[a]) == 0 && digit_ok(cd, sepb, len, p, c->dlen[a])) hit_obj(c, img, imgn, at, explicit_obj, c->dtarget[a], inflated, "digits");
+            if ((!c->pixels || c->dlen[a] >= PIX_DIGITS) && p + c->dlen[a] <= len && memcmp(cd + p, c->digs[a], (size_t)c->dlen[a]) == 0 && digit_ok(cd, sepb, len, p, c->dlen[a], vk_target_is_half(c->v, c->dtarget[a]))) hit_obj(c, img, imgn, at, explicit_obj, c->dtarget[a], inflated, "digits");
     }
 }
 
@@ -275,7 +301,7 @@ static void extract_and_match_digits(rawc *c, const unsigned char *raw, size_t r
     for (k = 0; k < rlen && len < (int)sizeof cd - 2; k++) {
         unsigned char ch = raw[k];
         if (ch >= '0' && ch <= '9') { sepb[len] = (unsigned char)pend; cd[len++] = (char)ch; pend = 0; }
-        else if ((ch == '-' || ch == ' ') && len > 0 && cd[len - 1] >= '0' && cd[len - 1] <= '9' && !pend) pend = 1;
+        else if ((ch == '-' || ch == ' ') && len > 0 && cd[len - 1] >= '0' && cd[len - 1] <= '9' && !pend) pend = ch == '-' ? 2 : 1;
         else { if (len == 0 || cd[len - 1] != 'x') { sepb[len] = 0; cd[len++] = 'x'; } pend = 0; }
     }
     cd[len] = '\0';
@@ -416,7 +442,7 @@ static void scan_digit_plain(rawc *c, const unsigned char *b, size_t n, const un
     for (i = 0; i <= n; i++) {
         int ch = i < n ? b[i] : -1;
         if (ch >= '0' && ch <= '9') { sepb[len] = (unsigned char)pend; cd[len++] = (char)ch; pend = 0; }
-        else if ((ch == '-' || ch == ' ') && len > 0 && cd[len - 1] >= '0' && cd[len - 1] <= '9' && !pend) pend = 1;
+        else if ((ch == '-' || ch == ' ') && len > 0 && cd[len - 1] >= '0' && cd[len - 1] <= '9' && !pend) pend = ch == '-' ? 2 : 1;
         else { if (ch >= 0 && len > 0 && cd[len - 1] != 'x') { sepb[len] = 0; cd[len++] = 'x'; } pend = 0; }
         if (ch < 0 || len >= (int)sizeof cd - 2) {
             cd[len] = '\0';
@@ -445,7 +471,7 @@ static void scan_forms_ex(rawc *c, const unsigned char *b, size_t n, const unsig
         if (!(c->pair[pre >> 5] & (1u << (pre & 31)))) continue;
         for (k = c->slot[slot_of(c, b + i)]; k >= 0; k = c->next[k]) {
             const rform *f = &c->f[k];
-            if ((!c->pixels || f->len >= PIX_BYTES) && i + (size_t)f->len <= n && memcmp(b + i, f->d, (size_t)f->len) == 0) hit_obj(c, img, imgn, inflated ? off : off + i, explicit_obj, f->target, inflated, f->form);
+            if ((!c->pixels || f->len >= PIX_BYTES) && i + (size_t)f->len <= n && memcmp(b + i, f->d, (size_t)f->len) == 0 && (!f->unit || half_at(f, b, n, i))) hit_obj(c, img, imgn, inflated ? off : off + i, explicit_obj, f->target, inflated, f->form);
         }
     }
 }

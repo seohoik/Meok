@@ -1,0 +1,287 @@
+MuPDF 1.28.7: the undo record of an operation with many nested operations
+took a time that grew with the cube of their number.
+
+Every nested operation (one for each annotation, form or page that a
+redaction touches) ends by joining its list of changed objects to the list of
+the operation around it, and resolve_undo() then compared every entry of the
+joined list with every other. Meok applies a whole redaction as one
+operation: 7,500 marks on 1,000 pages took 58 seconds, nearly all of it here.
+The patch keeps the numbers of the objects of a longer list in a hash table,
+looks each new entry up in it, and joins the lists without the comparison.
+What stays is the same: the older value of an object that both have changed,
+in the same order. prepare_object_for_alteration() uses the same look-up.
+This is a Meok change, not a backport: there is no upstream reference.
+Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+
+--- a/source/pdf/pdf-object.c
++++ b/source/pdf/pdf-object.c
+@@ -148,6 +148,14 @@
+ #endif
+ 	pdf_journal_fragment *head;
+ 	pdf_journal_fragment *tail;
++
++	/* Meok: the object numbers of the fragments as an open hash table
++	 * (0 = free; the length is a power of 2). NULL while the list is
++	 * short, or when there was no memory for it: then the list itself
++	 * is searched. */
++	int *nums;
++	int nums_cap;
++	int nums_len;
+ } pdf_journal_entry;
+ 
+ /* A journal consists of a list of journal entries, rooted at head.
+@@ -928,6 +936,7 @@
+ 		pdf_journal_entry *next = entry->next;
+ 
+ 		discard_fragments(ctx, entry->head);
++		fz_free(ctx, entry->nums);
+ 		fz_free(ctx, entry->title);
+ 		fz_free(ctx, entry);
+ 		entry = next;
+@@ -1079,6 +1088,81 @@
+ }
+ #endif
+ 
++/* Meok: is there a fragment for this object in the entry? */
++static int
++entry_has_fragment(pdf_journal_entry *entry, int num)
++{
++	pdf_journal_fragment *frag;
++
++	if (entry->nums)
++	{
++		unsigned int i = (unsigned int)num * 2654435761u & (entry->nums_cap - 1);
++		while (entry->nums[i] != 0)
++		{
++			if (entry->nums[i] == num)
++				return 1;
++			i = (i + 1) & (entry->nums_cap - 1);
++		}
++		return 0;
++	}
++
++	for (frag = entry->head; frag != NULL; frag = frag->next)
++		if (frag->obj_num == num)
++			return 1;
++	return 0;
++}
++
++static void
++drop_fragment_numbers(fz_context *ctx, pdf_journal_entry *entry)
++{
++	fz_free(ctx, entry->nums);
++	entry->nums = NULL;
++	entry->nums_cap = entry->nums_len = 0;
++}
++
++/* Meok: a fragment for this object was appended to the entry's list. */
++static void
++note_fragment(fz_context *ctx, pdf_journal_entry *entry, int num)
++{
++	pdf_journal_fragment *frag;
++	unsigned int i;
++
++	if (entry->nums == NULL || (entry->nums_len + 1) * 2 > entry->nums_cap)
++	{
++		int n = 0, cap = 128;
++
++		/* A short list is searched as it is. */
++		if (entry->nums == NULL)
++			for (frag = entry->head; frag != NULL && n < 32; frag = frag->next)
++				n++;
++		if (entry->nums == NULL && n < 32)
++			return;
++
++		for (n = 0, frag = entry->head; frag != NULL; frag = frag->next)
++			n++;
++		while (cap < n * 4)
++			cap *= 2;
++		drop_fragment_numbers(ctx, entry);
++		entry->nums = fz_calloc_no_throw(ctx, cap, sizeof(int));
++		if (entry->nums == NULL)
++			return;
++		entry->nums_cap = cap;
++		for (frag = entry->head; frag != NULL; frag = frag->next)
++			note_fragment(ctx, entry, frag->obj_num);
++		return;
++	}
++
++	i = (unsigned int)num * 2654435761u & (entry->nums_cap - 1);
++	while (entry->nums[i] != 0)
++	{
++		if (entry->nums[i] == num)
++			return;
++		i = (i + 1) & (entry->nums_cap - 1);
++	}
++	entry->nums[i] = num;
++	entry->nums_len++;
++}
++
+ /* We build up journal entries as being a list of changes (fragments) that
+  * happen all together as part of a single step. When we reach pdf_end_operation
+  * we have all the changes that have happened during this operation in a list
+@@ -1125,36 +1209,49 @@
+  * really want more than one change for each object in each changeset (needless memory
+  * etc), let's resolve the changesets.
+  **/
+-static void resolve_undo(fz_context *ctx, pdf_journal_entry *entry)
++/* Meok: move the fragments of an entry to the end of another entry, where
++ * these operations become one. For an object that both have changed, the
++ * older value stays and the newer one is dropped. (This was a comparison of
++ * every fragment with every other after each nested operation, which made a
++ * redaction of a few thousand marks take minutes.) */
++static void
++merge_fragments(fz_context *ctx, pdf_journal_entry *into, pdf_journal_entry *from)
+ {
+-	pdf_journal_fragment *start, *current;
+-	pdf_journal_fragment *tail = NULL;
++	pdf_journal_fragment *frag, *next;
+ 
+-	/* Slightly nasty that this is n^2, but any alternative involves
+-	 * sorting. Shouldn't be huge lists anyway. */
+-	for (start = entry->head; start; start = start->next)
++	if (into->tail == NULL)
+ 	{
+-		pdf_journal_fragment *next;
+-		tail = start;
+-
+-		for (current = start->next; current; current = next)
++		into->head = from->head;
++		into->tail = from->tail;
++		drop_fragment_numbers(ctx, into);
++		into->nums = from->nums;
++		into->nums_cap = from->nums_cap;
++		into->nums_len = from->nums_len;
++		from->nums = NULL;
++	}
++	else
++	{
++		for (frag = from->head; frag != NULL; frag = next)
+ 		{
+-			next = current->next;
+-
+-			if (start->obj_num == current->obj_num)
++			next = frag->next;
++			if (entry_has_fragment(into, frag->obj_num))
+ 			{
+-				pdf_drop_obj(ctx, current->inactive);
+-				fz_drop_buffer(ctx, current->stream);
+-				/* start->newobj should not change */
+-				/* Now drop current */
+-				if (next)
+-					next->prev = current->prev;
+-				current->prev->next = next;
+-				fz_free(ctx, current);
++				/* into's newobj should not change */
++				pdf_drop_obj(ctx, frag->inactive);
++				fz_drop_buffer(ctx, frag->stream);
++				fz_free(ctx, frag);
++				continue;
+ 			}
++			frag->prev = into->tail;
++			frag->next = NULL;
++			into->tail->next = frag;
++			into->tail = frag;
++			note_fragment(ctx, into, frag->obj_num);
+ 		}
+ 	}
+-	entry->tail = tail;
++	from->head = NULL;
++	from->tail = NULL;
++	drop_fragment_numbers(ctx, from);
+ }
+ 
+ /* Call this to end an operation. */
+@@ -1177,25 +1274,8 @@
+ 		 * with no entry at all! */
+ 		if (entry && entry->prev)
+ 		{
+-			if (entry->tail == NULL)
+-			{
+-				/* Nothing to move. */
+-			}
+-			else if (entry->prev->tail == NULL)
+-			{
+-				/* Nothing where we want to move it. */
+-				entry->prev->head = entry->head;
+-				entry->prev->tail = entry->tail;
+-			}
+-			else
+-			{
+-				/* Append one list to the other. */
+-				entry->prev->tail->next = entry->head;
+-				entry->head->prev = entry->prev->tail;
+-				entry->prev->tail = entry->tail;
+-				/* And resolve any clashing objects */
+-				resolve_undo(ctx, entry->prev);
+-			}
++			if (entry->tail != NULL)
++				merge_fragments(ctx, entry->prev, entry);
+ #ifdef PDF_DEBUG_JOURNAL
+ 			fz_write_printf(ctx, fz_stddbg(ctx), "Ending! (->%d) \"%s\" <= \"%s\"\n", doc->journal->nesting,
+ 					entry->prev->title ? entry->prev->title : "<implicit>",
+@@ -1203,6 +1283,7 @@
+ #endif
+ 			doc->journal->pending_tail = entry->prev;
+ 			entry->prev->next = NULL;
++			fz_free(ctx, entry->nums);
+ 			fz_free(ctx, entry->title);
+ 			fz_free(ctx, entry);
+ 		}
+@@ -1240,6 +1321,7 @@
+ 	{
+ 		/* Explicit operation. Move the entry off the pending list. */
+ 		assert(entry->next == NULL);
++		drop_fragment_numbers(ctx, entry);
+ 		if (doc->journal->current)
+ 		{
+ 			doc->journal->current->next = entry;
+@@ -1270,15 +1352,10 @@
+ #ifdef PDF_DEBUG_JOURNAL
+ 		fz_write_printf(ctx, fz_stddbg(ctx), "Ending implicit!\n");
+ #endif
+-		doc->journal->current->tail->next = entry->head;
+-		entry->head->prev = doc->journal->current->tail;
+-		doc->journal->current->tail = entry->tail;
+-		entry->head = NULL;
+-		entry->tail = NULL;
++		merge_fragments(ctx, doc->journal->current, entry);
++		drop_fragment_numbers(ctx, doc->journal->current);
+ 		fz_free(ctx, entry->title);
+ 		fz_free(ctx, entry);
+-		/* And resolve any clashing objects */
+-		resolve_undo(ctx, doc->journal->current);
+ 	}
+ 	doc->journal->pending = NULL;
+ 	doc->journal->pending_tail = NULL;
+@@ -1642,6 +1719,7 @@
+ 		frag->newobj = newobj;
+ 		frag->inactive = copy;
+ 		frag->stream = copy_stream;
++		note_fragment(ctx, entry, parent);
+ 	}
+ 	fz_catch(ctx)
+ 		fz_rethrow(ctx);
+@@ -1793,7 +1871,6 @@
+ {
+ 	pdf_document *doc, *val_doc;
+ 	int parent;
+-	pdf_journal_fragment *frag;
+ 	pdf_journal_entry *entry;
+ 	pdf_obj *copy = NULL;
+ 	pdf_obj *orig;
+@@ -1903,12 +1980,8 @@
+ 
+ 		/* If we've already stashed a value for this object in this fragment,
+ 		 * we don't need to stash another one. It'll only confuse us later. */
+-		for (frag = entry->head; frag != NULL; frag = frag->next)
+-			if (frag->obj_num == parent)
+-			{
+-				entry = NULL;
+-				break; /* Already stashed this one! */
+-			}
++		if (entry_has_fragment(entry, parent))
++			entry = NULL; /* Already stashed this one! */
+ 	}
+ 
+ 	/*

@@ -263,7 +263,17 @@ void mk_verify_plan_options(mk_verify_plan *p, int expect_pages, int cleanup)
 
 #define MAX_FIND 400      /* findings kept in the report; the rest are counted */
 
-typedef struct { uint32_t *c; unsigned char *loose; int n; } vpat;
+typedef struct { uint32_t *c; unsigned char *loose; int n, half; } vpat;
+
+/* 1.1: the back half of a resident registration number (the digit of the century and the six that a mark removes) is what the marks of such a number leave to look for. It has to stand by itself or at
+ * the end of the whole number. Only the six digits were looked for before, and in a list of some hundred people they were also the birth date in front of somebody else's black bar, or a figure:
+ * the check then failed and nothing was saved. A string that the person typed is looked for as it is. */
+static int is_half(const char *s)
+{
+    int k;
+    for (k = 0; k < 7; k++) if (s[k] < '0' || s[k] > '9') return 0;
+    return s[7] == '\0';
+}
 
 static int is_digit(uint32_t c) { return c >= '0' && c <= '9'; }
 
@@ -322,6 +332,10 @@ enum { VS_PASS, VS_WARN, VS_FAIL, VS_CANNOT, VS_NOTRUN };
 
 typedef struct { int check, sev, page, object, target, kept, extra; char where[128]; char en[280]; char ko[320]; } vfind;
 
+/* The entries of the plan that lie on one page, for the questions that every character of a page asks: with thousands of marks a walk over all of them for each character was most of the time
+ * of the check. Filled for the page asked about last. */
+typedef struct { int page, n_area, n_kept, *area, *kept; } vpage;
+
 struct vctx {
     const mk_verify_plan *pl;
     const mk_vopts *vo;
@@ -338,6 +352,7 @@ struct vctx {
     unsigned char *kept_counted;           /* per kept entry of the plan: counted in kept_n */
     int pics[64], n_pics;                  /* 1.1: the pages (0-based, the first 64) that are a scan or mostly a picture, and how many there are: a machine may misread them, so a pass asks for the person's own look */
     int unrel[64], n_unrel;                /* WP-4.G (RR-3): the pages (0-based) whose text layer cannot be trusted, in the order read: a pass is no proof for them */
+    vpage *pg;                             /* the entries of the page being read; NULL: out of memory, the whole plan is walked */
     vloose_state *loose;                   /* V11 (1.0.1); NULL: not asked for */
     int standalone;                        /* WP-2.7 (C30): the verifier was asked about a file on its own (no save is waiting on it): the failure text must not say "nothing was saved" */
 };
@@ -435,6 +450,11 @@ static int find_all(const vctx *v, const uint32_t *s, int n, vhit *out, int max)
             if (v->pat[k].c[0] == ch && vpat_at(s, n, i, &v->pat[k], &e, &dash)) {
                 /* A number matched only by skipping a dash must stand alone: "234567" is not found in "010-1234-5678". */
                 if (dash && (digit_near(s, n, i - 1, -1) || digit_near(s, n, e, 1))) continue;
+                if (v->pat[k].half) {
+                    int left = 0;
+                    while (left < 6 && i - left > 0 && is_digit(s[i - left - 1])) left++;
+                    if (dash || (left > 0 && left < 6) || (e < n && is_digit(s[e]))) continue;
+                }
                 out[c].target = k; out[c].b = i; out[c].e = e; c++;
                 i = e - 1;                                   /* matches of the same pass do not overlap */
                 break;
@@ -496,6 +516,15 @@ static int text_covers(const char *t, const char *kept_text)
 
 int vk_kept_text_matches(const vctx *v, int target, const char *kept_text) { return text_covers(v->pl->expect[target], kept_text); }
 
+static int typed_text(const mk_verify_plan *pl, const char *s)
+{
+    int i;
+    for (i = 0; pl && pl->eglobal && i < pl->n_expect; i++) if (pl->eglobal[i] && !strcmp(pl->expect[i], s)) return 1;
+    return 0;
+}
+
+int vk_target_is_half(const vctx *v, int target) { return target >= 0 && target < v->npat && v->pat[target].half; }
+
 int vk_target_is_global(const vctx *v, int target)
 {
     return v && v->pl && v->pl->eglobal && target >= 0 && target < v->pl->n_expect && v->pl->eglobal[target] != 0;
@@ -520,27 +549,69 @@ static int in_quad(const mk_quad *q, float x, float y, float shrink)
     return 1;
 }
 
-static int centre_in_areas(const mk_verify_plan *pl, int page, float x, float y, int *area_idx)
+static vpage *vpage_new(const mk_verify_plan *pl)
 {
-    int a, k;
-    for (a = 0; a < pl->n_area; a++) {
-        if (pl->area[a].page != page) continue;
-        for (k = 0; k < pl->area[a].n; k++) if (in_quad(&pl->area[a].q[k], x, y, 0.0f)) { if (area_idx) *area_idx = a; return 1; }
+    vpage *g = (vpage *)calloc(1, sizeof *g);
+    if (!g) return NULL;
+    g->page = -2;                                                                         /* no page has this number */
+    g->area = (int *)malloc((size_t)(pl->n_area + 1) * sizeof(int));
+    g->kept = (int *)malloc((size_t)(pl->n_kept + 1) * sizeof(int));
+    if (!g->area || !g->kept) { free(g->area); free(g->kept); free(g); return NULL; }
+    return g;
+}
+
+static void vpage_free(vpage *g)
+{
+    if (!g) return;
+    free(g->area); free(g->kept); free(g);
+}
+
+static const vpage *vpage_at(const vctx *v, int page)
+{
+    vpage *g = v->pg;
+    int a;
+    if (!g || g->page == page) return g;
+    g->page = page; g->n_area = g->n_kept = 0;
+    for (a = 0; a < v->pl->n_area; a++) if (v->pl->area[a].page == page) g->area[g->n_area++] = a;
+    for (a = 0; a < v->pl->n_kept; a++) if (v->pl->kept[a].page == page) g->kept[g->n_kept++] = a;
+    return g;
+}
+
+static int centre_in_areas(const vctx *v, int page, float x, float y)
+{
+    const mk_verify_plan *pl = v->pl;
+    const vpage *g = vpage_at(v, page);
+    int i, k, n = g ? g->n_area : pl->n_area;
+    for (i = 0; i < n; i++) {
+        const mk_vp_area *a = &pl->area[g ? g->area[i] : i];
+        if (a->page != page) continue;
+        for (k = 0; k < a->n; k++) if (in_quad(&a->q[k], x, y, 0.0f)) return 1;
     }
     return 0;
 }
 
-static int centre_in_kept(const mk_verify_plan *pl, int page, float x, float y)
+static int in_kept(const mk_vp_kept *e, int page, float x, float y)
 {
-    int a, k;
-    for (a = 0; a < pl->n_kept; a++) {
-        if (pl->kept[a].page != page) continue;
-        for (k = 0; k < pl->kept[a].n; k++) if (in_quad(&pl->kept[a].q[k], x, y, 0.0f)) return a + 1;
-    }
+    int k;
+    if (e->page != page) return 0;
+    for (k = 0; k < e->n; k++) if (in_quad(&e->q[k], x, y, 0.0f)) return 1;
     return 0;
 }
 
-int mk_vp_in_kept(const mk_verify_plan *p, int page, float x, float y) { return centre_in_kept(p, page, x, y) != 0; }
+static int centre_in_kept(const vctx *v, int page, float x, float y)                      /* the number of the kept entry (from 1), or 0 */
+{
+    const vpage *g = vpage_at(v, page);
+    int i, n = g ? g->n_kept : v->pl->n_kept;
+    for (i = 0; i < n; i++) { int a = g ? g->kept[i] : i; if (in_kept(&v->pl->kept[a], page, x, y)) return a + 1; }
+    return 0;
+}
+
+int mk_vp_in_kept(const mk_verify_plan *p, int page, float x, float y)
+{
+    int a;
+    for (a = 0; a < p->n_kept; a++) if (in_kept(&p->kept[a], page, x, y)) return 1;
+    return 0;
+}
 
 static void char_centre(const mk_char *c, float *x, float *y)
 {
@@ -567,10 +638,9 @@ static void v1_page(vctx *v, int page, const mk_textpage *t, int alt)
     for (i = 0; i < t->n; i++) {
         const mk_char *c = &t->ch[i];
         float x, y;
-        int ai = -1;
         if (is_space_cp(c->cp) || (c->flags & MK_CH_SYNTHETIC)) continue;
         char_centre(c, &x, &y);
-        if (raster_page || centre_in_areas(pl, page, x, y, &ai)) nchars++;
+        if (raster_page || centre_in_areas(v, page, x, y)) nchars++;
     }
     if (nchars > 0) {
         char where[112], en[200], ko[260];
@@ -631,7 +701,7 @@ static void v2_page(vctx *v, int page, const mk_textpage *t, int alt)
                 if (is_space_cp(c->cp)) continue;
                 char_centre(c, &x, &y);
                 ncount++;
-                { int ke = centre_in_kept(v->pl, page, x, y); if (ke) { nin++; if (!entry) entry = ke; } }
+                { int ke = centre_in_kept(v, page, x, y); if (ke) { nin++; if (!entry) entry = ke; } }
             }
         }
         {
@@ -657,11 +727,10 @@ int vk_place_excused(const vctx *v, int page, const mk_textpage *t, int b, int e
         if (src < 0 || src >= t->n || is_space_cp(t->ch[src].cp)) continue;
         char_centre(&t->ch[src], &x, &y);
         ncount++;
-        if (centre_in_kept(v->pl, page, x, y)) nin++;
+        if (centre_in_kept(v, page, x, y)) nin++;
         for (i = 1; have && i < 12; i++) {
             float f = (float)i / 12.0f;
-            int a = -1;
-            if (centre_in_areas(v->pl, page, px + (x - px) * f, py + (y - py) * f, &a)) return 1;
+            if (centre_in_areas(v, page, px + (x - px) * f, py + (y - py) * f)) return 1;
         }
         px = x; py = y; have = 1;
     }
@@ -687,7 +756,7 @@ static void v10_page(vctx *v, int page, const mk_textpage *t)
                 if (is_space_cp(c->cp)) continue;
                 char_centre(c, &x, &y);
                 ncount++;
-                { int ke = centre_in_kept(v->pl, page, x, y); if (ke) { nin++; if (!entry) entry = ke; } }
+                { int ke = centre_in_kept(v, page, x, y); if (ke) { nin++; if (!entry) entry = ke; } }
             }
         }
         {
@@ -907,13 +976,13 @@ static void free_ctx(vctx *v)
 {
     int i;
     for (i = 0; i < v->npat; i++) vpat_free(&v->pat[i]);
-    free(v->pat); free(v->f); free(v->next); free(v->kept_counted);
+    free(v->pat); free(v->f); free(v->next); free(v->kept_counted); vpage_free(v->pg);
     vk_roles_free(v->cache);
     vk_loose_free(v->loose);
 }
 
 /* The patterns of n strings, searchable by their first character (find_all). 0, or -1 when out of memory. */
-static int pats_init(vctx *v, char *const *expect, int n)
+static int pats_init(vctx *v, char *const *expect, const mk_verify_plan *pl, int n)              /* pl, which may be NULL, says which strings the person typed */
 {
     int i;
     v->pat = (vpat *)calloc((size_t)(n > 0 ? n : 1), sizeof *v->pat);
@@ -923,6 +992,7 @@ static int pats_init(vctx *v, char *const *expect, int n)
     for (i = 0; i < 4096; i++) v->head[i] = -1;
     for (i = 0; i < n; i++) {
         if (vpat_make(&v->pat[i], expect[i]) != 0) return -1;
+        v->pat[i].half = is_half(expect[i]) && !typed_text(pl, expect[i]);
         v->next[i] = -1;
         if (v->pat[i].n > 0) { int h = (int)(v->pat[i].c[0] & 4095); v->next[i] = v->head[h]; v->head[h] = i; }
     }
@@ -1028,7 +1098,8 @@ mk_status mk_verify_image(const unsigned char *img, size_t n, const char *passwo
 
     /* patterns */
     v.kept_counted = (unsigned char *)calloc((size_t)(plan->n_kept > 0 ? plan->n_kept : 1), 1);
-    if (!v.kept_counted || pats_init(&v, plan->expect, plan->n_expect) != 0) { free_ctx(&v); return MK_E_INTERNAL; }
+    if (!v.kept_counted || pats_init(&v, plan->expect, plan, plan->n_expect) != 0) { free_ctx(&v); return MK_E_INTERNAL; }
+    v.pg = vpage_new(plan);
 
     /* V9 first: the file must open in a fresh session; without it nothing else can run */
     t0 = mk_os_now_ms();
@@ -1102,7 +1173,7 @@ mk_status mk_verify_file(const char *path_utf8, const char *password_or_null, co
 
 struct mk_pfind { vctx v; char **expect; int n; };
 
-mk_pfind *mk_pfind_new(const char *const *strings, int n)
+mk_pfind *mk_pfind_new(const char *const *strings, int n, const mk_verify_plan *pl)
 {
     mk_pfind *f = (mk_pfind *)calloc(1, sizeof *f);
     int i, k = 0;
@@ -1111,7 +1182,7 @@ mk_pfind *mk_pfind_new(const char *const *strings, int n)
     if (!f->expect) { free(f); return NULL; }
     for (i = 0; i < n; i++) if (strings[i] && strings[i][0] && (f->expect[k] = dup(strings[i])) != NULL) k++;
     f->n = k;
-    if (pats_init(&f->v, f->expect, k) != 0) { mk_pfind_free(f); return NULL; }
+    if (pats_init(&f->v, f->expect, pl, k) != 0) { mk_pfind_free(f); return NULL; }
     return f;
 }
 

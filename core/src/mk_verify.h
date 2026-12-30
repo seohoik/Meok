@@ -52,7 +52,7 @@ void mk_verify_plan_options(struct mk_verify_plan *p, int expect_pages, int clea
  * mk_pfind_spans finds the occurrences in a UTF-8 string and gives each as a byte range [begin, end) of that string and the index of the string that matched; at most max.
  * mk_pfind_excuses: does a kept-by-choice text cover the string with that index (as V3 decides)? */
 typedef struct mk_pfind mk_pfind;
-mk_pfind *mk_pfind_new(const char *const *strings, int n);
+mk_pfind *mk_pfind_new(const char *const *strings, int n, const struct mk_verify_plan *plan);
 void      mk_pfind_free(mk_pfind *f);
 int       mk_pfind_spans(const mk_pfind *f, const char *utf8, int *begin, int *end, int *target, int max);
 int       mk_pfind_excuses(const mk_pfind *f, int target, const char *kept_text);

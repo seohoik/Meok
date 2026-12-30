@@ -983,6 +983,15 @@ static void make_prop(mk_pii_item *it, const char *variant, int from_uid)
     it->from_uid = from_uid;
 }
 
+/* 1.1: the letters of a confirmed name inside other words: shown, Low and unchecked. */
+static void make_inside(mk_pii_item *it, int from_uid)
+{
+    it->h.conf = MK_CONF_LOW; it->h.checked = 0; it->h.score = 0.3f; it->h.rule = "name.p.inside"; it->h.subtype = MK_NAME_SUB_PROPAGATED;
+    it->x.subtype = mk_pii_subtype_name(MK_PII_NAME, MK_NAME_SUB_PROPAGATED);
+    it->x.layer = 'p'; it->x.tags |= MK_TAG_INSIDE_WORD;
+    it->from_uid = from_uid;
+}
+
 /* Any unchecked Low-confidence name hit (whether layer (b) weak context or layer (c) sweep) is upgraded when confirmed elsewhere (WP-4.7, R11). */
 static int upgradable(const mk_pii_item *it) { return it->h.type == MK_PII_NAME && !it->h.checked && it->h.conf == MK_CONF_LOW; }
 
@@ -1017,7 +1026,7 @@ static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list
             for (j = pf; j < pt && hit < 0; j++) if (L->a[j].h.type == MK_PII_NAME && overlap_more_than(&L->a[j], &probe, 0.5f, 1.0f)) hit = j;
             for (j = base; j < L->n && hit < 0; j++) if (L->a[j].h.type == MK_PII_NAME && overlap_more_than(&L->a[j], &probe, 0.5f, 1.0f)) hit = j;
             if (hit >= 0) {                                                          /* already reported: upgrade it in place, never a second hit */
-                if (upgradable(&L->a[hit])) make_prop(&L->a[hit], m->variant, source_uid(pr, m->norm));
+                if (!(m->tags & MK_TAG_INSIDE_WORD) && upgradable(&L->a[hit])) make_prop(&L->a[hit], m->variant, source_uid(pr, m->norm));
                 mk_text_hits_free(&h, 1);
                 continue;
             }
@@ -1025,7 +1034,7 @@ static int promote_page(const mk_textpage *t, const mk_pii_cfg *cfg, mk_pii_list
             it->h = h;
             fill_item(it, m);
             it->x.pass2 = pass;
-            make_prop(it, m->variant, source_uid(pr, m->norm));
+            if (m->tags & MK_TAG_INSIDE_WORD) make_inside(it, source_uid(pr, m->norm)); else make_prop(it, m->variant, source_uid(pr, m->norm));
         }
         if (ml.oom) rc = -1;
         mk_pii_ml_free(&ml);
@@ -1044,7 +1053,7 @@ static int promote_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg
         int hit = -1, uid;
         for (j = 0; j < L->n && hit < 0; j++) if (L->a[j].h.type == MK_PII_NAME && overlap_more_than(&L->a[j], n2, 0.5f, 0.0f)) hit = j;
         if (hit >= 0) {
-            if (upgradable(&L->a[hit])) make_prop(&L->a[hit], n2->x.variant, source_uid(pr, n2->h.normalized));
+            if (!(n2->x.tags & MK_TAG_INSIDE_WORD) && upgradable(&L->a[hit])) make_prop(&L->a[hit], n2->x.variant, source_uid(pr, n2->h.normalized));
             continue;
         }
         if (!(it = list_add(L))) { rc = -1; break; }
@@ -1052,7 +1061,7 @@ static int promote_nonpage(mk_session *s, const mk_pii_opts *o, const mk_pii_cfg
         *it = *n2;                                                                   /* the strings move with the item */
         it->uid = uid;
         memset(&n2->h, 0, sizeof n2->h);
-        make_prop(it, it->x.variant, source_uid(pr, it->h.normalized));
+        if (it->x.tags & MK_TAG_INSIDE_WORD) make_inside(it, source_uid(pr, it->h.normalized)); else make_prop(it, it->x.variant, source_uid(pr, it->h.normalized));
     }
     mk_pii_list_free(&L2);
     return rc;

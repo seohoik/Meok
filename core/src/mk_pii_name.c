@@ -546,13 +546,14 @@ static void scan_lit(const mk_pii_stream *st, const lit_ix *ix, const mk_name_ct
         if (hs1) r = hs_right(st, e);
         else if (IS_ALPHA(p[m - 1])) r = !IS_ALPHA(AT(e));
         if (!left || !r) {
-            if (c->promoted || !(hs0 || hs1) || kind == K_GIVEN) continue;   /* a Latin word inside a longer word, or a given name inside a word: not reported; a promoted name is never read inside a longer word */
-            embedded = 1;
+            if (!(hs0 || hs1) || kind == K_GIVEN) continue;                  /* a Latin word inside a longer word, or a given name inside a word: not reported */
+            embedded = 1;                                                    /* 1.1: of a promoted name as well ("조정 현황" where 조정현 is confirmed): Low and unchecked, so that the person sees it and the check
+                                                                              * after the save, which finds the same letters, knows that they stay on purpose. It refused to save before */
         }
-        if (c->promoted && hs0) {                                            /* the stop list applies to every promoted form (decision 0008) */
+        if (c->promoted && hs0 && !embedded) {                               /* the stop list applies to every promoted form (decision 0008) */
             int we = e;
             while (we < st->n && HS(st->cp[we])) we++;
-            if (stopped(c, st->cp, i, we)) continue;
+            if (stopped(c, st->cp, i, we)) embedded = 1;
         }
         var = embedded ? VA_EMBEDDED : kind == K_GIVEN ? VA_GIVEN : kind == K_ALIAS ? VA_ALIAS : spaced ? VA_SPACED : r == 2 ? VA_SUFFIX : r == 3 ? VA_PARTICLE : VA_EXACT;
         mm = emit(out, i, e, embedded ? MK_CONF_LOW : kind == K_GIVEN ? MK_CONF_MEDIUM : MK_CONF_HIGH, 'a', var, norm);

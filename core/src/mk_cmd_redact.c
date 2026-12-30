@@ -164,12 +164,12 @@ static int parse_types(const char *list, unsigned *bits)
     return *bits ? 0 : -1;
 }
 
-/* What the verifier should look for: the digits that the mask removes (back6: the last six of 13, back7: the last seven), else the whole value. */
+/* What the verifier should look for: of a resident registration number whose front stays, the back half (is_half in mk_verify.c), else the whole value. */
 static void expect_of(const mk_hit *h, int rrn_mask, char *out, size_t cap)
 {
     const char *v = h->normalized ? h->normalized : "";
     size_t n = strlen(v), take = n;
-    if (h->type == MK_PII_RRN && h->subtype != MK_RRN_SUB_MASKED) take = rrn_mask == MK_RRN_BACK6 ? 6 : rrn_mask == MK_RRN_BACK7 ? 7 : n;
+    if (h->type == MK_PII_RRN && h->subtype != MK_RRN_SUB_MASKED) take = rrn_mask == MK_RRN_FULL ? n : 7;
     if (take > n) take = n;
     snprintf(out, cap, "%s", v + (n - take));
 }

@@ -39,6 +39,17 @@ Work on many files at once, such as a search in folders, is different: one bad f
 - Nothing that was read is written into the document.
 - A page that was read never counts as safe. The warning about it stays, whatever the checks say. The one exception is a typed page whose pictures show nothing at all, such as a coloured band.
 
+## What a redaction takes, and what its check looks for
+
+- A character goes when its middle is under a mark. Its box is no measure: it reaches from the descender to the ascender of the font, higher than any letter, and where lines are close together it lies partly in the
+  line above and the line below. MuPDF removes what such a box touches, and took the neighbours of a mark away with it, without a sign. `third_party/patches/0006` changes that, `snap_chars()` in `mk_redact.c` widens a mark
+  that is drawn by hand by the same rule, and checks V1 and V5 judge by it.
+- The check of the saved file looks for every string that was removed. Of a resident registration number whose front stays, that is the back half: the digit after the dash and the six that are gone. It counts where it stands
+  by itself or ends the whole number, because in a long list the same digits are somebody else's date of birth.
+- The letters of a name inside a longer word (a company that has it in its own name) are listed, but not ticked. They are then left by choice, and the check knows it.
+- The name of a person can also be the name of the designer in an embedded font. It is taken out of the font's own table.
+- A list may hold thousands of numbers. No step of a redaction or of its check compares each with each; `tests/regress/t_redact_neighbours.py` watches the time.
+
 ## Nothing is cut short without a word
 
 A limit is allowed. Reaching it is an error or a notice, and never a shorter result that looks complete. When memory runs out for one mark of a redaction, the whole redaction stops before it changes anything.

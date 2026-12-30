@@ -139,6 +139,9 @@ static void t_snap(mk_test *t)
     MK_CHECK_INT(t, mk_redact_snap(s, 0, r, q, 16, &n), MK_OK);
     MK_CHECK_INT(t, n, 3);
     MK_CHECK(t, !NEAR(q[1].uly, q[2].uly, 1.0f));
+    r.x0 = 20; r.x1 = 90; r.y0 = 41; r.y1 = 60;                                 /* 1.1: the upper line and the top edge of the boxes of the lower one, above its letters: the lower line stays */
+    MK_CHECK_INT(t, mk_redact_snap(s, 0, r, q, 16, &n), MK_OK);
+    MK_CHECK_INT(t, n, 2);
     r.x0 = 200; r.x1 = 250; r.y0 = 150; r.y1 = 190;                             /* no text there: the rectangle alone */
     MK_CHECK_INT(t, mk_redact_snap(s, 0, r, q, 16, &n), MK_OK);
     MK_CHECK_INT(t, n, 1);

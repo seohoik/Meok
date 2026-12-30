@@ -559,11 +559,11 @@ static int apply_job(mk_session *s, void *arg)
     return 0;
 }
 
-static void expect_of(const RHit *h, int rrn_mask, char *out, size_t cap)        /* what the verifier looks for: the digits the mask removes, else the whole value */
+static void expect_of(const RHit *h, int rrn_mask, char *out, size_t cap)        /* what the verifier looks for: of a resident registration number whose front stays, the back half, else the whole value */
 {
     const char *v = h->norm ? h->norm : (h->text ? h->text : "");
     size_t n = strlen(v), take = n;
-    if (h->type == MK_PII_RRN && h->subtype != MK_RRN_SUB_MASKED) take = rrn_mask == MK_RRN_BACK6 ? 6 : rrn_mask == MK_RRN_BACK7 ? 7 : n;
+    if (h->type == MK_PII_RRN && h->subtype != MK_RRN_SUB_MASKED) take = rrn_mask == MK_RRN_FULL ? n : 7;
     if (take > n) take = n;
     snprintf(out, cap, "%s", v + (n - take));
 }

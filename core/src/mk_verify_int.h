@@ -29,6 +29,7 @@ const char *vk_target(const vctx *v, int i);
 vhit *vk_find_in_utf8(const vctx *v, const char *utf8, int *n);
 int  vk_kept_text_matches(const vctx *v, int target, const char *kept_text);
 int  vk_target_is_global(const vctx *v, int target);
+int  vk_target_is_half(const vctx *v, int target);                                        /* 1.1: the back half of a resident registration number: it stands by itself or ends the whole number */
 int  vk_is_digits_target(const vctx *v, int target);
 
 /* the place of an object, from what points to it: "annotation on page 3", "tiling pattern on page 1" ... (English and Korean); the page (0-based) or -1 */

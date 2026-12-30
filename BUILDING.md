@@ -1,7 +1,7 @@
 # Building Meok 1.1.0 from this source
 
 This repository is the Corresponding Source of `Meok.exe` and `meok-cli.exe` (GNU AGPL 3 or later; the texts are in the `LICENSES` folder of the release). It holds Meok's own
-source, the build scripts, and the four patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
+source, the build scripts, and the six patches to MuPDF. The MuPDF 1.28.7 source archive is downloaded by `tools/bootstrap.sh`, which checks its SHA-256. The build runs on Linux (WSL is fine) and cross-compiles
 for 64-bit Windows with llvm-mingw. Nothing is installed with administrator rights.
 
 ## What is where
@@ -33,6 +33,8 @@ for 64-bit Windows with llvm-mingw. Nothing is installed with administrator righ
 2. `third_party/patches/0002-sanitize-hook-at-removed-text.patch`
 3. `third_party/patches/0003-stroke-state-of-stroked-text.patch`
 4. `third_party/patches/0004-tesseract-header-and-errors.patch`
+5. `third_party/patches/0005-undo-record-of-nested-operations.patch`
+6. `third_party/patches/0006-redact-by-the-middle-of-a-character.patch`
 
 ## Commands
 
@@ -54,6 +56,7 @@ GitHub runs all of them on Windows for every push (`.github/workflows/test.yml`)
 | `tests/units.py --exe build/out/release/meok-devhost.exe` | The unit suites that are built into `meokdev.dll` (`core/src/mk_test_*.c`) |
 | `tests/regress/t_redact_cli.py --exe build/out/release/meok-cli.exe` | What `redact` answers about pages it could not read and about a scan result of another file |
 | `tests/regress/t_redact_places.py --exe build/out/release/meok-cli.exe` | Bookmarks, comments, a list of 300 names, numbers with wide letter spacing, low-confidence finds and the second search of the saved file (V11) |
+| `tests/regress/t_redact_neighbours.py --exe build/out/release/meok-cli.exe` | What a redaction leaves alone (the lines above and below, the next letter, longer words) and that the check after it does not refuse a sound result; the time for 7,200 numbers |
 | `tests/regress/t_text_edit.py --exe build/out/release/meok-cli.exe` | Text replaced in lines with labels on their spaces, with two fonts, with fonts that have codes of their own and with outlined letters; a redaction beside them takes out the labels of removed text only |
 | `tests/regress/t_redact_ui.py --exe build/out/release/Meok.exe` | The review panel, a large selection and the "verified" line of the window |
 | `tests/regress/t_saved_as.py --exe build/out/release/Meok.exe` | A save under another name leaves the original file as it was |

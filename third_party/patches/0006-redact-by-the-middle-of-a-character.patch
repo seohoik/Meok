@@ -1,0 +1,125 @@
+Meok addition for MuPDF 1.28.7: a redaction removes the characters whose middle it covers.
+
+pdf_redact_page removes every character whose box, shrunk by a tenth, touches a quad of the redaction. The box reaches from the descender to
+the ascender of the font, 1.37 times the size for Helvetica, so with lines at 1.2 times the size the boxes of one line reach into the next
+one, and a number that was redacted took the words above and below it with it. In the same way it took the next character of a line with
+negative character spacing, and for slanted text everything in the upright rectangle around the quad. The text was gone without a trace: the
+black box covers only the quad.
+
+Now the middle of a character decides (two fifths of its width, one fifth of its height, in its own frame), and it is compared with the quad
+itself. A caller that passes the boxes of the characters it wants gone, as Meok does, gets those and no others.
+
+Modification notice (GNU AGPL 3, section 5(a)): this patch changes MuPDF 1.28.7. Changed for Meok on 2026-12-30.
+ File changed: source/pdf/pdf-clean.c (pdf_redact_text_filter; separates and quads_meet are new).
+
+--- a/source/pdf/pdf-clean.c	2026-12-30 01:25:17.653933467 +0000
++++ b/source/pdf/pdf-clean.c	2026-12-30 01:25:17.667217194 +0000
+@@ -23,6 +23,7 @@
+ #include "mupdf/fitz.h"
+ #include "pdf-annot-imp.h"
+ 
++#include <float.h>
+ #include <string.h>
+ #include <assert.h>
+ 
+@@ -553,6 +554,38 @@
+ 	}
+ }
+ 
++/* Do two convex quads meet? They do unless the normal of an edge of either of them separates their corners. */
++static int
++separates(const fz_point *p, const fz_point *q)
++{
++	int i, k;
++	for (i = 0; i < 4; i++)
++	{
++		float nx = p[i].y - p[(i + 1) & 3].y, ny = p[(i + 1) & 3].x - p[i].x;
++		float a0 = FLT_MAX, a1 = -FLT_MAX, b0 = FLT_MAX, b1 = -FLT_MAX;
++		if (nx == 0 && ny == 0)
++			continue;
++		for (k = 0; k < 4; k++)
++		{
++			float a = p[k].x * nx + p[k].y * ny, b = q[k].x * nx + q[k].y * ny;
++			a0 = fz_min(a0, a); a1 = fz_max(a1, a);
++			b0 = fz_min(b0, b); b1 = fz_max(b1, b);
++		}
++		if (a1 < b0 || b1 < a0)
++			return 1;
++	}
++	return 0;
++}
++
++static int
++quads_meet(fz_quad a, fz_quad b)
++{
++	fz_point p[4], q[4];
++	p[0] = a.ul; p[1] = a.ur; p[2] = a.lr; p[3] = a.ll;
++	q[0] = b.ul; q[1] = b.ur; q[2] = b.lr; q[3] = b.ll;
++	return !separates(p, q) && !separates(q, p);
++}
++
+ static int
+ pdf_redact_text_filter(fz_context *ctx, void *opaque, int *ucsbuf, int ucslen, fz_matrix trm, fz_matrix ctm, fz_rect bbox, int tr, float ca, float CA)
+ {
+@@ -560,21 +593,24 @@
+ 	pdf_page *page = red->page;
+ 	pdf_annot *annot;
+ 	pdf_obj *qp;
+-	fz_rect r;
+-	fz_quad q;
++	fz_quad q, mid;
+ 	int i, n;
+ 	float w, h;
+ 
+ 	trm = fz_concat(trm, ctm);
+-	bbox = fz_transform_rect(bbox, trm);
+ 
+-	/* Shrink character bbox a bit */
++	/* The middle of the character: two fifths of its width, one fifth of
++	 * its height (from descender to ascender), in its own frame. The boxes
++	 * of characters in lines that are close together, or with negative
++	 * character spacing, overlap, and so do the upright boxes of slanted
++	 * characters. */
+ 	w = bbox.x1 - bbox.x0;
+ 	h = bbox.y1 - bbox.y0;
+-	bbox.x0 += w / 10;
+-	bbox.x1 -= w / 10;
+-	bbox.y0 += h / 10;
+-	bbox.y1 -= h / 10;
++	bbox.x0 += w * 0.3f;
++	bbox.x1 -= w * 0.3f;
++	bbox.y0 += h * 0.4f;
++	bbox.y1 -= h * 0.4f;
++	mid = fz_transform_quad(fz_quad_from_rect(bbox), trm);
+ 
+ 	for (annot = pdf_first_annot(ctx, page); annot; annot = pdf_next_annot(ctx, annot))
+ 	{
+@@ -584,8 +620,7 @@
+ 		{
+ 			qp = pdf_dict_get(ctx, annot->obj, PDF_NAME(QuadPoints));
+ 			n = pdf_array_len(ctx, qp);
+-			/* Note, we test for the intersection being a valid rectangle, NOT
+-			 * a non-empty one. This is because we can have 'empty' character
++			/* Note, quads that only touch meet as well. This is because we can have 'empty' character
+ 			 * boxes (say for diacritics), that while 0 width, do have a defined
+ 			 * position on the plane, and hence inclusion makes sense. */
+ 			if (n > 0)
+@@ -593,15 +628,14 @@
+ 				for (i = 0; i < n; i += 8)
+ 				{
+ 					q = pdf_to_quad(ctx, qp, i);
+-					r = fz_rect_from_quad(q);
+-					if (fz_is_valid_rect(fz_intersect_rect(bbox, r)))
++					if (quads_meet(mid, q))
+ 						return 1;
+ 				}
+ 			}
+ 			else
+ 			{
+-				r = pdf_dict_get_rect(ctx, annot->obj, PDF_NAME(Rect));
+-				if (fz_is_valid_rect(fz_intersect_rect(bbox, r)))
++				q = fz_quad_from_rect(pdf_dict_get_rect(ctx, annot->obj, PDF_NAME(Rect)));
++				if (quads_meet(mid, q))
+ 					return 1;
+ 			}
+ 		}

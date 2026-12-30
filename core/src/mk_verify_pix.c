@@ -63,6 +63,20 @@ static int point_in(const rec *r, float x, float y)
 
 static int in_hot(const rec *r) { int i; for (i = 0; i < r->tile_depth && i < 32; i++) if (r->hot[i]) return 1; return 0; }
 
+/* 1.1: is the glyph under a mark? (x, y) is the middle of what it draws. The middle of its box decides, as it does for the redaction, and so does a drawing that lies a fifth of the em or more inside the mark. The full
+ * stop of the line above does neither: it stands at the foot of its line, which the mark of the next line reaches where lines are close together. */
+static int glyph_in(fz_context *ctx, const rec *r, const fz_text_span *sp, const fz_text_item *it, fz_matrix trm, float x, float y)
+{
+    fz_point m;
+    float adv = 0.5f;
+    if (sp->wmode) return point_in(r, x, y);
+    fz_try(ctx) adv = fz_advance_glyph(ctx, sp->font, it->gid, 0);
+    fz_catch(ctx) fz_ignore_error(ctx);
+    m = fz_transform_point_xy(adv * 0.5f, (fz_font_ascender(ctx, sp->font) + fz_font_descender(ctx, sp->font)) * 0.5f, trm);
+    if (point_in(r, m.x, m.y)) return 1;
+    return point_in(r, x, y) && point_in(r, x + trm.c * 0.2f, y + trm.d * 0.2f) && point_in(r, x - trm.c * 0.2f, y - trm.d * 0.2f);
+}
+
 static void rec_text(fz_context *ctx, fz_device *dev, const fz_text *text, fz_matrix ctm)
 {
     rec *r = (rec *)dev;
@@ -80,7 +94,7 @@ static void rec_text(fz_context *ctx, fz_device *dev, const fz_text *text, fz_ma
             fz_try(ctx) b = fz_bound_glyph(ctx, sp->font, it->gid, trm);
             fz_catch(ctx) continue;
             if (b.x1 <= b.x0 || b.y1 <= b.y0 || !isfinite(b.x0 + b.x1 + b.y0 + b.y1)) continue;
-            if (point_in(r, (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f)) r->text++;
+            if (glyph_in(ctx, r, sp, it, trm, (b.x0 + b.x1) * 0.5f, (b.y0 + b.y1) * 0.5f)) r->text++;
         }
     }
 }

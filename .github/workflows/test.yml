@@ -89,6 +89,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python tests/regress/t_redact_places.py --exe build/out/release/meok-cli.exe
 
+      - name: Redaction, what stays
+        if: ${{ !cancelled() }}
+        run: python tests/regress/t_redact_neighbours.py --exe build/out/release/meok-cli.exe
+
       - name: Text editing
         if: ${{ !cancelled() }}
         run: python tests/regress/t_text_edit.py --exe build/out/release/meok-cli.exe

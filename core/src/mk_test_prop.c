@@ -1,5 +1,5 @@
 /* mk_test_prop.c: in-process tests of the promotion of confirmed names (selftest suite `prop`, decision 0008).
- *   forms   the promoted matcher on plain strings: exact, spaced, particle and suffix forms, not a word that contains the name, no Latin spelling, the stop list
+ *   forms   the promoted matcher on plain strings: exact, spaced, particle and suffix forms, a word that contains the name (Low), no Latin spelling, the stop list
  *   scan    a small document whose non-page strings carry one confirmed name and four unconfirmed copies of it: the copies become propagated hits in place (no
  *           second hit), `from` is the id of the confirming hit, and mk_pii_run.no_name_propagate gives the earlier scan
  * The corpus-based tests (the lead's held-out file, the false-positive control, --no-name-propagate) are tests/suites/t_prop.py. */
@@ -74,12 +74,13 @@ static void t_forms(mk_test *t)
     want(t, c, "박서준 대표이사", "박서준|exact|H");
     want(t, c, "메일 mailto:a@b.c?subject=박서준", "박서준|exact|H");
     want(t, c, "박서준_소득증빙.txt", "박서준|exact|H");
-    want(t, c, "박서준학원 수강생", "");                                            /* a longer word that contains the name is not the name */
-    want(t, c, "박서준전자 주식회사", "");
-    want(t, c, "신박서준", "");
+    want(t, c, "박서준학원 수강생", "박서준|embedded|L");                           /* 1.1: a longer word that contains the name is not the name; it is shown (Low, unchecked), because the check after a save finds it */
+    want(t, c, "박서준전자 주식회사", "박서준|embedded|L");
+    want(t, c, "신박서준", "박서준|embedded|L");
+    want(t, c, "호박 서준비", "박 서준|embedded|L");
     want(t, c, "Park Seojun and Seojun Park", "");                                   /* no generated Latin form, whatever the query carries */
     want(t, c, "박서", "");
-    want(t, cs, "박서준 씨", "");                                                    /* the stop list applies to every promoted form */
+    want(t, cs, "박서준 씨", "박서준|embedded|L");                                                    /* the stop list applies to every promoted form */
     want(t, cm, "박서준님", "박서준|suffix|H");
     {
         mk_norm n;

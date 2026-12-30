@@ -107,6 +107,33 @@ static void t_search(mk_test *t)
     }
 }
 
+/* 1.1: the back half of a resident registration number is looked for by itself and at the end of the whole number, in the text (V2) and in the bytes of the file (V8); the digits of another number that happen to be the same are
+ * not its rest. A string that the person typed is looked for wherever it stands. */
+static void t_half(mk_test *t)
+{
+    static const struct { const char *text; int found, typed; } k[] = {
+        { "Reg. 750927-2590727 here", 1, 1 }, { "Reg. 7509272590727 here", 1, 1 }, { "Reg. 2590727 here", 1, 1 }, { "Reg. 2 5 9 0 7 2 7 here", 1, 1 },
+        { "A 750927-2 and B 590727-1034567", 0, 0 }, { "Account 12590727", 0, 1 }, { "Account 25907271", 0, 1 }, { "Sum 1002590727 won", 0, 1 }, { "Tel 259-0727", 0, 1 } };
+    size_t i;
+    int typed;
+    for (i = 0; i < sizeof k / sizeof *k; i++) for (typed = 0; typed < 2; typed++) {
+        mk_verify_plan *p = mk_verify_plan_new();
+        char content[200];
+        vres r;
+        int want = typed ? k[i].typed : k[i].found;
+        if (typed) mk_vp_mark_global(p, "2590727"); else mk_vp_add_expect(p, "2590727", "rrn");
+        snprintf(content, sizeof content, "BT /F1 12 Tf 20 150 Td (%s) Tj ET", k[i].text);
+        MK_CHECK(t, run(content, 0, p, &r));
+        if (r.doc) {
+            if (strcmp(chk(&r, "V2"), want ? "fail" : "pass") != 0) fprintf(stderr, "verify.half: '%s'%s gave V2 %s\n", k[i].text, typed ? " (typed)" : "", chk(&r, "V2"));
+            MK_CHECK_STR(t, chk(&r, "V2"), want ? "fail" : "pass");
+            if (!typed) MK_CHECK_STR(t, chk(&r, "V8"), want ? "fail" : "pass");
+            mk_jv_free(r.doc);
+        }
+        mk_verify_plan_free(p);
+    }
+}
+
 static void t_kept(mk_test *t)
 {
     mk_verify_plan *p = mk_verify_plan_new(), *p2 = mk_verify_plan_new();
@@ -260,6 +287,7 @@ static void t_loose(mk_test *t)
 const mk_test_case mk_tests_verify[] = {
     { "verify.plan", t_plan },
     { "verify.search", t_search },
+    { "verify.half", t_half },
     { "verify.kept", t_kept },
     { "verify.areas", t_areas },
     { "verify.revisions_raw", t_revisions_and_raw },

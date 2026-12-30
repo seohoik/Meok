@@ -36,6 +36,7 @@ typedef struct {
     const struct mk_verify_plan *pl;
     unsigned char *kused;
     unsigned char *roles; int nroles;
+    const char *const *strings; int n;   /* what has to go, as the caller gave it */
 } sw;
 
 static void sw_mark(sw *s, pdf_obj *o, int role)
@@ -310,13 +311,83 @@ static int font_embedded(fz_context *ctx, pdf_obj *o)
     return fd && has_font_file(ctx, fd);
 }
 
+static unsigned be(const unsigned char *p, int n) { unsigned v = 0; while (n-- > 0) v = v << 8 | *p++; return v; }
+
+/* The occurrences of the bytes k in d become stars, one for each character of `unit` bytes. */
+static int star_bytes(unsigned char *d, size_t n, const unsigned char *k, size_t kn, int unit)
+{
+    size_t i, j;
+    int hits = 0;
+    if (kn < 4) return 0;
+    for (i = 0; i + kn <= n; i++) {
+        if (d[i] != k[0] || memcmp(d + i, k, kn) != 0) continue;
+        for (j = 0; j < kn; j++) d[i + j] = unit == 2 && j % 2 == 0 ? 0 : '*';
+        i += kn - 1;
+        hits++;
+    }
+    return hits;
+}
+
+/* 1.1: a TrueType or OpenType file names itself, its maker and its designer in its table "name", which no page shows. NanumGothic's designer has an ordinary Korean name, and a document with that font
+ * in which a person of the same name was to go could not be saved: the check found the name in the font. It is replaced there too. The length of the file and the other tables stay. */
+static void font_text(sw *s, pdf_obj *desc)
+{
+    static const char *const keys[] = { "FontFile", "FontFile2", "FontFile3" };
+    fz_context *ctx = s->ctx;
+    int k;
+    for (k = 0; k < 3; k++) {
+        pdf_obj *f = pdf_dict_gets(ctx, desc, keys[k]);
+        fz_buffer *b = NULL;
+        unsigned char *d, *dir = NULL, *head = NULL, *u = NULL;
+        size_t n, at = 0, len = 0, i;
+        unsigned sum = 0;
+        int hits = 0;
+        if (!pdf_is_stream(ctx, f)) continue;
+        fz_var(b); fz_var(u);
+        fz_try(ctx) {
+            b = pdf_load_stream(ctx, f);
+            n = fz_buffer_storage(ctx, b, &d);
+            if (n > 12 && (be(d, 4) == 0x00010000u || !memcmp(d, "OTTO", 4) || !memcmp(d, "true", 4))) {
+                for (i = 0; i < be(d + 4, 2) && 28 + i * 16 <= n; i++) {
+                    unsigned char *e = d + 12 + i * 16;
+                    if (be(e + 8, 4) > n || be(e + 12, 4) > n - be(e + 8, 4)) continue;
+                    if (!memcmp(e, "name", 4)) { dir = e; at = be(e + 8, 4); len = be(e + 12, 4); }
+                    if (!memcmp(e, "head", 4) && be(e + 12, 4) >= 12) head = d + be(e + 8, 4);
+                }
+            }
+            for (i = 0; dir && i < (size_t)s->n; i++) {
+                const char *t = s->strings[i];
+                size_t un;
+                if (!t || !t[0]) continue;
+                u = (unsigned char *)fz_malloc(ctx, strlen(t) * 2 + 4);
+                un = utf8_to_utf16be(t, u);
+                hits += star_bytes(d + at, len, u, un, 2) + star_bytes(d + at, len, (const unsigned char *)t, strlen(t), 1);
+                fz_free(ctx, u); u = NULL;
+            }
+            if (hits) {                                                  /* the sum of the table, and the one of the whole file, which counts the table and its sum */
+                for (i = 0; i < len; i++) sum += (unsigned)d[at + i] << (24 - 8 * (i & 3));
+                if (head) {
+                    unsigned a = be(head + 8, 4) - 2 * (sum - be(dir + 4, 4));
+                    for (i = 0; i < 4; i++) head[8 + i] = (unsigned char)(a >> (24 - 8 * i));
+                }
+                for (i = 0; i < 4; i++) dir[4 + i] = (unsigned char)(sum >> (24 - 8 * i));
+                pdf_update_stream(ctx, s->doc, f, b, 0);
+                s->st->fonts++;
+            }
+        }
+        fz_always(ctx) { fz_drop_buffer(ctx, b); fz_free(ctx, u); }
+        fz_catch(ctx) { fz_rethrow_if(ctx, FZ_ERROR_SYSTEM); fz_report_error(ctx); }          /* a font that cannot be read: the check after the save looks at it */
+    }
+}
+
 static void font_names(sw *s, pdf_obj *o)
 {
     fz_context *ctx = s->ctx;
     static const char *const keys[] = { "BaseFont", "FontName", "Name" };
     pdf_obj *ty = pdf_dict_get(ctx, o, PDF_NAME(Type));
     int i;
-    if (!(ty && (pdf_name_eq(ctx, ty, PDF_NAME(Font)) || pdf_name_eq(ctx, ty, PDF_NAME(FontDescriptor)))) && !has_font_file(ctx, o)) return;
+    if (has_font_file(ctx, o)) font_text(s, o);
+    else if (!(ty && (pdf_name_eq(ctx, ty, PDF_NAME(Font)) || pdf_name_eq(ctx, ty, PDF_NAME(FontDescriptor))))) return;
     for (i = 0; i < 3; i++) {
         pdf_obj *v = pdf_dict_gets(ctx, o, keys[i]);
         const char *name;
@@ -524,7 +595,8 @@ void mk_sweep_run(fz_context *ctx, pdf_document *doc, const mk_sweep_in *in, mk_
     if (!in || in->n <= 0) return;
     memset(&s, 0, sizeof s);
     s.ctx = ctx; s.doc = doc; s.st = out;
-    s.f = mk_pfind_new(in->strings, in->n);
+    s.strings = in->strings; s.n = in->n;
+    s.f = mk_pfind_new(in->strings, in->n, in->plan);
     if (!s.f) fz_throw(ctx, FZ_ERROR_SYSTEM, "out of memory");
     if (in->plan) {                                                                                     /* the kept entries outside the pages */
         s.pl = in->plan;
