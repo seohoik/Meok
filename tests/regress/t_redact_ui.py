@@ -364,6 +364,24 @@ def extract_is_checked(d, state):
            (["an extract with a number that was missed was written"] if (d / "bad.pdf").exists() else []) + ([] if f["banner"] == "fail" else ["the result says %r" % f["banner"]])
 
 
+def pressed_twice(d, state):
+    """The page organiser holds a change that is not saved: the first try to open a file is refused with a word, the second one opens it, as the word says."""
+    m = dump(d, "mid")
+    return ([] if m["frame"]["path"].endswith("in.pdf") and m["organiser"]["open"] and m["organiser"]["message"] else ["the first press: %r %r" % (m["frame"]["path"], m["organiser"].get("message"))]) + \
+           ([] if state["frame"]["path"].endswith("b.pdf") and not state["organiser"]["open"] else ["the second press: %r" % state["frame"]["path"]])
+
+
+def all_thumbnails(d, state):
+    t = state["organiser"]["thumbnails"]
+    return [] if t["visible"] > 100 and t["visible_missing"] == 0 else ["%d of %d pages in view have no picture" % (t["visible_missing"], t["visible"])]
+
+
+def fine_wheel(d, state):
+    a, b = dump(d, "a")["organiser"], dump(d, "b")["organiser"]
+    return ([] if a["view"]["scroll"] > 0 else ["four quarters of a notch did not scroll"]) + ([] if b["size"] == 1 else ["three quarters of a notch with Ctrl changed the size to %d" % b["size"]]) + \
+           ([] if state["organiser"]["size"] == 2 else ["a whole notch with Ctrl up gave size %d" % state["organiser"]["size"]])
+
+
 def form_goes(d, state):
     return reads("Name:", gone=("1234568",))(d, state) + (["the number is in the file"] if b"1234568" in content(d / "out.pdf") else [])
 
@@ -452,6 +470,10 @@ CASES = {
                          "org-extract-sel part.pdf\nsleep 800\nwait-idle 10000\n" + END, shown_is_extracted),
     "extract_is_checked": (PAGES, OPEN + SCAN + HOLD + "org-open\nwait-idle 10000\norg-click 2\norg-click 4 ctrl\norg-extract-sel part.pdf\nsleep 800\nwait-idle 10000\nred-test-leak 4 \"Resident %s end\"\nsleep 500\nwait-idle 5000\n" % A +
                            "org-extract-sel bad.pdf\nsleep 1000\nwait-idle 10000\n" + END, extract_is_checked),
+    "organiser_pressed_twice": (two_files, OPEN + "org-open\nwait-idle 10000\norg-click 2\norg-cmd rotate-right\nopen b.pdf\nsleep 300\nwait-idle 10000\ndump-state mid\nopen b.pdf\nsleep 300\nwait-idle 10000\n" + END, pressed_twice),
+    "organiser_large_window": (lambda p: make_pages(p, [[(200, 400, 60, "P%d" % n)] for n in range(1, 201)]), OPEN + "org-open\nwait-idle 10000\norg-client 1900 1000\norg-size 0\nsleep 300\nwait-idle 20000\nsleep 300\n" + END, all_thumbnails),
+    "organiser_fine_wheel": (lambda p: make_pages(p, [[(200, 400, 60, "P%d" % n)] for n in range(1, 61)]), OPEN + "org-open\nwait-idle 10000\norg-size 1\n" + "org-wheel -30\n" * 4 + "dump-state a\n" + "org-wheel 30 ctrl\n" * 3 +
+                             "dump-state b\norg-wheel 30 ctrl\n" + END, fine_wheel),
     "status_other_file": (TWO, OPEN + SCAN + APPLY + "open other.pdf\nwait-idle 20000\nsleep 300\n" + END, status_is(False)),
 }
 

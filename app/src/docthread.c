@@ -63,7 +63,6 @@ enum { WHY_YIELD = 1, WHY_LIMIT, WHY_GONE };
 #define SCAN_MS      40.0                       /* pages of comments that are read before the thread looks for other work */
 
 #define MAX_OQ     32
-#define MAX_OTHUMB 96
 
 typedef struct {                                 /* one queued organiser command */
     int             kind;                        /* 1 attach, 2 save, 3 extract, 4 detach */
@@ -106,8 +105,8 @@ static struct {
     int                njobs;
     OJob               oq[MAX_OQ];                           /* WP-1.19: the organiser's commands, in order */
     int                noq;
-    dt_oitem           owant[MAX_OTHUMB];                    /* WP-1.19: the organiser's thumbnails, a list of its own */
-    int                nowant;
+    dt_oitem          *owant;                                /* WP-1.19: the organiser's thumbnails, a list of its own (1.1: as long as the window asks for) */
+    int                nowant, cap_owant;
     int                docinfo_pending;                      /* WP-2.7: read the signatures and the fonts once the first page is on the screen (idle work, like the outline) */
     int                scan_pending, scan_again, scan_first, scan_next;      /* 1.1: the comments of all pages are read in slices (dt_scan): some are left; from the beginning; a page to read before that (-1: none); the page after the last one read */
     dt_scan_fn         scan_fn;
@@ -975,7 +974,7 @@ static void do_org_thumb(const dt_oitem *it)
         int why = stopped();
         EnterCriticalSection(&dt.cs);
         if (!why) dt.n_failed++;
-        else if (why == WHY_YIELD && it->doc == dt.doc_shared && dt.nowant < MAX_OTHUMB) dt.owant[dt.nowant++] = *it;
+        else if (why == WHY_YIELD && it->doc == dt.doc_shared && dt.nowant < dt.cap_owant) dt.owant[dt.nowant++] = *it;
         LeaveCriticalSection(&dt.cs);
     }
     if (st == MK_OK) {
@@ -1478,7 +1477,8 @@ void dt_org_set_thumbs(const dt_oitem *items, int n, unsigned doc)
     int i, k = 0;
     EnterCriticalSection(&dt.cs);
     if (doc != dt.doc_shared) n = 0;
-    for (i = 0; i < n && k < MAX_OTHUMB; i++) dt.owant[k++] = items[i];
+    if (n > dt.cap_owant) { dt_oitem *more = (dt_oitem *)realloc(dt.owant, (size_t)n * sizeof *more); if (more) { dt.owant = more; dt.cap_owant = n; } }
+    for (i = 0; i < n && k < dt.cap_owant; i++) dt.owant[k++] = items[i];
     dt.nowant = k;
     LeaveCriticalSection(&dt.cs);
     if (k) { SetEvent(dt.ev); watch_on(); }

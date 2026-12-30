@@ -43,7 +43,6 @@
 #define MAX_SRC       33                 /* sources 1..32 (core limit) and the document itself as 0 */
 #define MAX_BATCH     16
 #define MAX_TB        24
-#define MAX_REQ       64
 #define RANGE_EDIT_ID 7001
 
 /* ------------------------------------------------------------------ texts (kept here: the shared string table is another package's) */
@@ -114,6 +113,7 @@ static struct {
     size_t   tbytes;
     unsigned long tick;
     long     thumbs_in, thumbs_requested;
+    int      wheel_acc;                                                  /* the parts of a notch with Ctrl that are not a step yet */
     HDC      tdc, adc, bdc;
     HBITMAP  abmp, aold, bbmp, bold;
     int      bw, bh;
@@ -257,6 +257,12 @@ static void th_clear(void)
     og.tbytes = 0;
 }
 
+static size_t th_budget(void)                                             /* 1.1: at least what the window shows (and as much again): on a large screen the pages in view threw each other out */
+{
+    size_t need = (size_t)(og.vh / cell_h() + 4) * (size_t)(og.cols > 0 ? og.cols : 1) * (size_t)box_w() * (size_t)box_h() * 4 * 2;
+    return need > THUMB_BUDGET ? need : THUMB_BUDGET;
+}
+
 static void th_put(dt_obitmap *m)
 {
     BITMAPINFO bi;
@@ -283,7 +289,7 @@ static void th_put(dt_obitmap *m)
     }
     t->key = m->key; t->bmp = b; t->w = m->w; t->h = m->h; t->bytes = (size_t)m->w * (size_t)m->h * 4; t->used = ++og.tick;
     og.tbytes += t->bytes;
-    while (og.tbytes > THUMB_BUDGET && og.nth > 1) {                      /* least recently drawn first */
+    while (og.tbytes > th_budget() && og.nth > 1) {                      /* least recently drawn first */
         int i, worst = 0;
         for (i = 1; i < og.nth; i++) if (og.th[i].used < og.th[worst].used) worst = i;
         og.tbytes -= og.th[worst].bytes;
@@ -310,8 +316,8 @@ static int visible_missing(int *visible)                                  /* pag
 
 static void request_thumbs(void)
 {
-    dt_oitem it[MAX_REQ];
-    int idx[MAX_REQ], n = 0, r0, r1, a, b, i, centre;
+    dt_oitem *it;
+    int *idx, n = 0, r0, r1, a, b, i, centre;
     if (!og.open || og.cols < 1 || og.plan.n < 1 || !og.frame) return;
     r0 = (og.scroll > top_pad() ? (og.scroll - top_pad()) / cell_h() : 0) - 1;
     r1 = (og.scroll + og.vh) / cell_h() + 1;
@@ -320,7 +326,9 @@ static void request_thumbs(void)
     b = (r1 + 1) * og.cols - 1;
     if (b >= og.plan.n) b = og.plan.n - 1;
     centre = ((og.scroll + og.vh / 2) / cell_h()) * og.cols + og.cols / 2;
-    for (i = a; i <= b && n < MAX_REQ; i++) {
+    it = (dt_oitem *)malloc((size_t)(b - a + 2) * sizeof *it); idx = (int *)malloc((size_t)(b - a + 2) * sizeof *idx);
+    if (!it || !idx) { free(it); free(idx); return; }
+    for (i = a; i <= b; i++) {                                             /* 1.1: all of them: after the first 64 the rest of a large window stayed blank until something was scrolled */
         dt_oitem k;
         int j, dup = 0;
         if (og.plan.e[i].blank) continue;
@@ -338,6 +346,7 @@ static void request_thumbs(void)
     }
     og.thumbs_requested += n;
     dt_org_set_thumbs(it, n, og.doc);
+    free(it); free(idx);
 }
 
 /* ------------------------------------------------------------------ layout and scrolling */
@@ -1586,9 +1595,12 @@ static LRESULT CALLBACK view_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_CAPTURECHANGED: if (og.mode != OM_IDLE && (HWND)lp != h && !st_active()) cancel_drag(); return 0;
     case WM_TIMER: if (wp == TIMER_SCROLL) autoscroll_tick(); return 0;
     case WM_MOUSEWHEEL: {
-        int notches = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
-        if (LOWORD(wp) & MK_CONTROL) { set_size(og.size + (notches > 0 ? 1 : -1)); update_state(); }
-        else scroll_to(og.scroll - notches * S(100));
+        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (LOWORD(wp) & MK_CONTROL) {                                       /* 1.1: as on the pages: a touchpad and a fine wheel send parts of a notch (they did not scroll at all, and with Ctrl every one of them made the pages smaller) */
+            int steps = (og.wheel_acc += delta) / WHEEL_DELTA;
+            og.wheel_acc -= steps * WHEEL_DELTA;
+            if (steps) { set_size(og.size + (steps > 0 ? 1 : -1)); update_state(); }
+        } else scroll_to(og.scroll - (int)lround(delta * (double)S(100) / WHEEL_DELTA));
         return 0;
     }
     case WM_VSCROLL: {
@@ -1820,7 +1832,8 @@ int org_blocks_open(const wchar_t *path)
 {
     (void)path;
     if (org_saving()) { frame_notice(TX(OT_WAIT_SAVE)); say(TX(OT_WAIT_SAVE), 1); return 1; }
-    if (!og.open || og.reloading || !is_dirty()) return 0;
+    if (!og.open || og.reloading || !is_dirty() || og.warned) return 0;          /* 1.1: "once more" is true here as well: no number of tries opened or closed the file */
+    og.warned = 1;
     frame_notice(TX(OT_WARN_EXIT));
     say(TX(OT_WARN_EXIT), 1);
     return 1;
@@ -2004,7 +2017,7 @@ void org_dump(mk_json_out *j)
         int vis = 0, missing = visible_missing(&vis);
         mk_json_kint(j, "cached", og.nth);
         mk_json_knum(j, "cache_mib", (double)og.tbytes / 1048576.0);
-        mk_json_knum(j, "budget_mib", (double)THUMB_BUDGET / 1048576.0);
+        mk_json_knum(j, "budget_mib", (double)th_budget() / 1048576.0);
         mk_json_kint(j, "visible", vis);
         mk_json_kint(j, "visible_missing", missing);
         mk_json_kint(j, "arrived", (long long)og.thumbs_in);
@@ -2088,7 +2101,7 @@ static LPARAM pt_lp(int x, int y) { return MAKELPARAM((short)x, (short)y); }
 /* org-click <page> [ctrl|shift]   org-down <page>   org-move <x> <y>   org-move-edge top|bottom [px beyond the edge]   org-move-gap <page>   org-tick <n>   org-up
  * org-tick-until <page> <max>   org-drag <page> <gap>   org-band <x0> <y0> <x1> <y1>   org-key <KEY>   org-cmd <action> [text]   org-range "<text>"
  * org-add <path> [gap]   org-drop <gap> <path>...   org-blank   org-save   org-save-as <path>   org-extract <page> <path>   org-backup-dir <dir>
- * org-scroll <px>   org-size <0|1|2>   org-shot <name>   org-open   org-close   org-thumb-menu <page> <CmdName>
+ * org-scroll <px>   org-wheel <delta> [ctrl]   org-client <w> <h> (points of the window at 96 dpi)   org-size <0|1|2>   org-shot <name>   org-open   org-close   org-thumb-menu <page> <CmdName>
  * org-assert-plan "<tokens>"   org-assert-sel "<list>"   org-assert-dirty <0|1>   org-assert-depth <undo> <redo>   org-assert-scroll-gt <px>   org-assert-open <0|1>
  * org-assert-message "<text>"   org-assert-visible <page>   org-assert-thumbs                (a page number is 1-based; a gap is the slot before that page, n+1 = the end) */
 int org_selftest(char **t, int n)
@@ -2223,6 +2236,12 @@ int org_selftest(char **t, int n)
     else if (!strcmp(t[0], "org-save")) do_save(0, NULL);
     else if (!strcmp(t[0], "org-save-as") && n >= 2) { wchar_t w[1040]; st_resolve(t[1], w, 1040); do_save(1, w); }
     else if (!strcmp(t[0], "org-scroll") && n >= 2) scroll_to(atoi(t[1]));
+    else if (!strcmp(t[0], "org-wheel") && n >= 2) st_send(og.view, WM_MOUSEWHEEL, MAKEWPARAM(n >= 3 && !strcmp(t[2], "ctrl") ? MK_CONTROL : 0, (short)atoi(t[1])), 0);
+    else if (!strcmp(t[0], "org-client") && n >= 3) {
+        RECT rc = {0, 0, S(atoi(t[1])), S(atoi(t[2]))};
+        AdjustWindowRectExForDpi(&rc, (DWORD)GetWindowLongW(og.frame, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(og.frame, GWL_EXSTYLE), (UINT)og.dpi);
+        SetWindowPos(og.frame, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     else if (!strcmp(t[0], "org-size") && n >= 2) { set_size(atoi(t[1])); update_state(); }
     else if (!strcmp(t[0], "org-shot") && n >= 2) st_shot(og.frame, t[1]);
     else if (!strcmp(t[0], "org-dpi") && n >= 2) {                              /* the organiser moved to a monitor of another scale (the message the system sends) */
