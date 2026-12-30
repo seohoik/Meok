@@ -45,7 +45,7 @@
 
 typedef struct { dt_job_fn fn; void *arg; int read, quiet; } Job;      /* 1.0.3: read: it changes nothing and may be stopped; quiet: nobody waits for it */
 
-enum { J_OPEN = 1, J_RENDER, J_BOXES, J_TEXT, J_FIND, J_OUTLINE, J_LABELS, J_CLOSE, J_ORG, J_OTHUMB, J_USER, J_DOCINFO, J_WARM };      /* J_WARM: the list of page 1 (WP-3.3) */
+enum { J_OPEN = 1, J_RENDER, J_BOXES, J_TEXT, J_FIND, J_OUTLINE, J_LABELS, J_CLOSE, J_ORG, J_OTHUMB, J_USER, J_DOCINFO, J_WARM, J_SCAN };      /* J_WARM: the list of page 1 (WP-3.3). J_SCAN: some pages of the list of comments (1.1) */
 enum { WHY_YIELD = 1, WHY_LIMIT, WHY_GONE };
 #define YIELD_MS     500.0                      /* background work that has run this long makes room for what the person waits for */
 #define YIELD_PAGE_MS 2000.0                    /* the page on the screen makes room for a command (an edit, a save) */
@@ -60,6 +60,7 @@ enum { WHY_YIELD = 1, WHY_LIMIT, WHY_GONE };
 #define LEAVE_WRITE_MS 120000.0                 /* the same for a job that writes a file which the person asked for (one page, the list of comments) */
 #define SLOW_MS      6000.0                     /* the status bar says that the page takes long */
 #define MAX_SLOW     64
+#define SCAN_MS      40.0                       /* pages of comments that are read before the thread looks for other work */
 
 #define MAX_OQ     32
 #define MAX_OTHUMB 96
@@ -109,6 +110,9 @@ static struct {
     dt_oitem           owant[MAX_OTHUMB];                    /* WP-1.19: the organiser's thumbnails, a list of its own */
     int                nowant;
     int                docinfo_pending;                      /* WP-2.7: read the signatures and the fonts once the first page is on the screen (idle work, like the outline) */
+    int                scan_pending, scan_again, scan_first, scan_next;      /* 1.1: the comments of all pages are read in slices (dt_scan): some are left; from the beginning; a page to read before that (-1: none); the page after the last one read */
+    dt_scan_fn         scan_fn;
+    int                scan_n, scan_one;                     /* doc thread: pages of this slice so far; it is over after this page */
     int                warm_pending;                         /* WP-3.3: build the display list of page 1 right after an open, before anyone asks for the bitmap (the list is what a first render needs first) */
     struct { UINT msg; void *p; } held[16];                   /* WP-3.3: results posted before the window existed (dt_start(NULL) at the start of a launch with a file); sent by dt_start(frame) */
     int                nheld;
@@ -382,10 +386,48 @@ static void do_open(const char *path, unsigned doc, int recover, const char *rdi
     EnterCriticalSection(&dt.cs);
     dt.box_pending = o->ok && n > 1;
     dt.outline_pending = dt.labels_pending = o->ok;
+    dt.scan_pending = 0;
     dt.warm_pending = o->ok;                                 /* WP-3.3: the list of page 1 is made while the window is still being made, or while the UI lays the view out */
     LeaveCriticalSection(&dt.cs);
     o->t_done = app_ms();
     post(WM_MK_OPENED, o);
+}
+
+/* ------------------------------------------------------------------ 1.1: the comments of all pages, in slices */
+
+/* On the doc thread, from a job of the open document: read them from the first page on, the page `first` before the others (0-based, -1: none). The document used to be read from end to end in one
+ * go, before the page on the screen was drawn: two seconds for 1,000 pages with 4,000 marks, at every open, undo and text edit. */
+void dt_scan(dt_scan_fn fn, int first)
+{
+    EnterCriticalSection(&dt.cs);
+    if (dt.s && dt.doc == dt.doc_shared && !dt.has_open && !dt.has_close) { dt.scan_fn = fn; dt.scan_first = first < dt.npages ? first : -1; dt.scan_pending = dt.scan_again = 1; }
+    LeaveCriticalSection(&dt.cs);
+}
+
+void dt_scan_drop(void) { EnterCriticalSection(&dt.cs); dt.scan_pending = 0; LeaveCriticalSection(&dt.cs); }       /* on the doc thread: the whole list has just been read by other means */
+int dt_scan_left(void) { return dt.scan_pending; }
+
+/* In the slice (dt_scan_fn): the next page to read, -1 when the slice is over: after SCAN_MS, when something else waits, at the end, and when the document goes. Each page has the time of
+ * dt_job_reads. *gave_up counts those that took too long, 0 again when the list begins again: from the third on the pages are read without the text under their marks (as if stopped). */
+int dt_scan_page(int *gave_up)
+{
+    int p = -1, i, wait = 0;
+    EnterCriticalSection(&dt.cs);
+    for (i = 0; i < dt.nwant; i++) if (dt.want[i].prio == 0) wait = 1;
+    if (dt.quit || dt.has_open || dt.has_close || dt.stop_why == WHY_GONE || !dt.scan_pending) ;
+    else if (dt.scan_n > 0 && (dt.scan_one || dt.scan_again || wait || dt.njobs > 0 || dt.noq > 0 || dt.ntq > 0 || app_ms() - dt.run_t0 > SCAN_MS)) ;
+    else {
+        if (dt.scan_again) { dt.scan_again = 0; dt.scan_next = 0; *gave_up = 0; }
+        if (dt.scan_first >= 0) { p = dt.scan_first; dt.scan_first = -1; dt.scan_one = 1; }
+        else if (dt.scan_next < dt.npages) p = dt.scan_next++;
+        dt.scan_pending = dt.scan_next < dt.npages;
+        dt.scan_n++;
+        dt.stop_why = 0; dt.step_t0 = app_ms();
+        mk_render_cookie_reset(dt.cookie);
+        if (*gave_up >= 3) mk_render_cookie_abort(dt.cookie);
+    }
+    LeaveCriticalSection(&dt.cs);
+    return p;
 }
 
 /* WP-3.3: the display list of page 1, in the cache that do_render reads, before the first bitmap is asked for. It is what do_render would build first anyway. */
@@ -995,6 +1037,7 @@ static void run_job(void *arg)
     case J_ORG: do_org_job(&r->oj); break;
     case J_OTHUMB: do_org_thumb(&r->oit); break;
     case J_USER: do_user_job(&r->uj); break;
+    case J_SCAN: dt.scan_fn(dt.s, NULL); break;
     case J_DOCINFO: if (dt.docinfo_doc == dt.doc) do_docinfo(); break;
     default: close_doc(); break;
     }
@@ -1053,7 +1096,8 @@ static void cut_off(Run *r, unsigned posted)
         dt.s = NULL;                                         /* without a document the job only reports */
         if (r->oj.kind == 1) do_org_attach(&r->oj); else if (r->oj.kind == 2) do_org_save(&r->oj); else if (r->oj.kind == 3) do_org_extract(&r->oj);
         dt.s = s;
-    } else if (r->kind == J_USER && !dt.uj_back) mk_guarded(report_user, r);      /* also when it had posted: a scan posts its progress */
+    } else if (r->kind == J_SCAN) dt.scan_fn(NULL, NULL);    /* what the slice had read before the error is told; the page with the error is not read again */
+    else if (r->kind == J_USER && !dt.uj_back) mk_guarded(report_user, r);      /* also when it had posted: a scan posts its progress */
     dt.cut = 0;
 }
 
@@ -1094,6 +1138,7 @@ static DWORD WINAPI dt_main(LPVOID arg)
         else if (dt.outline_pending) { dt.outline_pending = 0; job = J_OUTLINE; }
         else if (dt.labels_pending) { dt.labels_pending = 0; job = J_LABELS; }
         else if (pick_render(&r.it, 1)) job = J_RENDER;
+        else if (dt.scan_pending) { dt.scan_n = dt.scan_one = 0; job = J_SCAN; }
         else if (dt.docinfo_pending) { dt.docinfo_pending = 0; job = J_DOCINFO; }                 /* WP-2.7: only when no page is waiting; the thumbnails may wait for it */
         else if (pick_othumb(&r.oit)) job = J_OTHUMB;
         else if (pick_thumb(&r.it)) { r.it.thumb = 1; job = J_RENDER; }
@@ -1227,7 +1272,7 @@ int dt_watch(void)
         if (dt.stop_why) ;
         else if (urgent && ran > YIELD_PAGE_MS) stop_run(WHY_YIELD);
         else if (quiet && ran > dt.quiet_ms) { stop_run(WHY_YIELD); dt.quiet_ms = dt.quiet_ms * 2 < QUIET_MAX_MS ? dt.quiet_ms * 2 : QUIET_MAX_MS; }
-    } else if (dt.run == J_USER && dt.step_t0 > 0 && now - dt.step_t0 > (waiting ? YIELD_PAGE_MS : LIMIT_STEP_MS)) stop_run(WHY_LIMIT);      /* one page of a job that reads (dt_job_reads) */
+    } else if ((dt.run == J_USER || dt.run == J_SCAN) && dt.step_t0 > 0 && now - dt.step_t0 > (waiting ? YIELD_PAGE_MS : LIMIT_STEP_MS)) stop_run(WHY_LIMIT);      /* one page of a job that reads (dt_job_reads) */
     if (dt.run && dt.has_open) {
         if (dt.run_read) stuck = dt.stop_why && now - dt.stop_t0 > LEAVE_MS;
         else stuck = now - dt.wait_t0 > (dt.writing ? LEAVE_WRITE_MS : LEAVE_EDIT_MS) && !mk_saving() && dt.writing != 2;
@@ -1253,7 +1298,7 @@ static void dt_open_ex(const char *path_utf8, unsigned doc, int recover, const c
     dt.doc_shared = doc;
     dt.nwant = dt.ntwant = dt.ntq = 0;
     oq_clear();
-    dt.box_pending = dt.outline_pending = dt.labels_pending = dt.find_active = dt.docinfo_pending = 0;
+    dt.box_pending = dt.outline_pending = dt.labels_pending = dt.find_active = dt.docinfo_pending = dt.scan_pending = 0;
     dt.wait_t0 = app_ms();
     stop_run(WHY_GONE);                                    /* whatever is being read of the old document is not needed any more */
     LeaveCriticalSection(&dt.cs);
@@ -1272,7 +1317,7 @@ void dt_close(unsigned doc)
     dt.doc_shared = doc;
     dt.nwant = dt.ntwant = dt.ntq = 0;
     oq_clear();
-    dt.box_pending = dt.outline_pending = dt.labels_pending = dt.find_active = dt.docinfo_pending = 0;
+    dt.box_pending = dt.outline_pending = dt.labels_pending = dt.find_active = dt.docinfo_pending = dt.scan_pending = 0;
     stop_run(WHY_GONE);
     LeaveCriticalSection(&dt.cs);
     SetEvent(dt.ev);
@@ -1362,7 +1407,7 @@ int dt_busy(void)
     int b;
     EnterCriticalSection(&dt.cs);
     b = dt.has_open || dt.has_close || dt.run || dt.nwant > 0 || dt.box_pending || dt.ntq > 0 || dt.find_active || dt.outline_pending ||
-        dt.labels_pending || dt.docinfo_pending || dt.ntwant > 0 || dt.noq > 0 || dt.nowant > 0 || dt.njobs > 0;
+        dt.labels_pending || dt.docinfo_pending || dt.scan_pending || dt.ntwant > 0 || dt.noq > 0 || dt.nowant > 0 || dt.njobs > 0;
     LeaveCriticalSection(&dt.cs);
     return b;
 }

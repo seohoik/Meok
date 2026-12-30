@@ -48,6 +48,7 @@ int         annot_en_undo(void);
 int         annot_en_redo(void);
 int         annot_en_delete(void);
 const AItem *annot_items(int *n);
+int         annot_scanning(void);                             /* 1.1: the list is not complete yet */
 int         annot_selected(void);                             /* index into annot_items, -1 when nothing is selected */
 void        annot_select_item(int index, int navigate);       /* the panel's row: select it, and (navigate) go to its page and show it */
 void        annot_delete_selected(void);
@@ -86,6 +87,11 @@ void        dt_job_quiet(dt_job_fn fn, void *arg);            /* 1.0.3: a job th
 int         dt_job_reads(void);                               /* in a dt_job: from here on it only reads and may be stopped; said again before each page. 0: the document goes */
 mk_render_cookie *dt_job_draft(int on);                       /* 1.1: in a dt_job: 1: it draws a picture for a dialog and may be stopped, with this cookie; NULL: the document goes. 0: that is over */
 void        dt_stop_draft(void);                              /* 1.1: UI thread: such a picture that is being drawn now is not wanted any more */
+typedef int (*dt_scan_fn)(mk_session *s, void *none);         /* 1.1: one slice of the list of comments: asks dt_scan_page for its pages, reads them and posts them; s NULL: an engine error cut it off */
+void        dt_scan(dt_scan_fn fn, int first);                /* in a dt_job: read the comments of all pages, slice by slice, after whatever else there is to do; page `first` before the others */
+int         dt_scan_page(int *gave_up);
+int         dt_scan_left(void);                               /* pages are left after this slice */
+void        dt_scan_drop(void);
 void        dt_job_writes(int what);                          /* in a dt_job: 2 it saves the document, 1 it writes another file, 0 it is done with that */
 int         dt_was_cut(void);                                 /* in a dt_job called without a session: an engine error cut it off */
 void        dt_job_read(dt_job_fn fn, void *arg);             /* 1.0.3: a job that changes nothing in the document: it is stopped when the document goes */

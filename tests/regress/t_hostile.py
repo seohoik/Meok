@@ -237,7 +237,7 @@ def leave(name):
 
 
 # the kinds of work of docthread.c (J_...) that a freshly opened document brings, and the search
-FAULTS = {2: "", 3: "", 6: "", 7: "", 12: "", 5: "find ordinary\n"}
+FAULTS = {2: "", 3: "", 6: "", 7: "", 12: "", 14: "", 5: "find ordinary\n"}
 WINDOW = {
     "leave_forms": leave("forms"), "leave_masks": leave("masks"), "leave_labels": leave("labels"), "leave_outline": leave("outline"), "leave_fonts": leave("fonts"),
     "handover": (["path", "good"], "open path.pdf\nsleep 1500\nopen good.pdf\nsleep 4500\n" + END, chk_handover),

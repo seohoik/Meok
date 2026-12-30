@@ -25,6 +25,7 @@ def many_pages(n, box=b"0 0 595 842", first=b"0 0 595 842", cat=b""):
 FILES = {
     "hundred": lambda: many_pages(100), "many": lambda: many_pages(200), "one": lambda: page(TEXT),
     "mixed": lambda: many_pages(40, b"0 0 842 595"),                                                                         # a cover, then pages that lie on their side
+    "comments": lambda: marked_pages(750, 4),
     "labels": lambda: many_pages(30, cat=b"/PageLabels << /Nums [0 << /P (%s) /S /D >>] >>" % LABEL.encode()),
     "words": lambda: page(b"BT /F1 8 Tf 9 TL 40 800 Td " + b"".join(b"(again and again) ' " for _ in range(85)) + b"ET"),       # the word 85 times twice: 170 places
     "plan_page": lambda: page(b"BT /F1 12 Tf 500 5000 Td (corner) Tj ET 0 0 1 rg 0 0 9000 9000 re f").replace(b"/MediaBox [0 0 595 842]", b"/MediaBox [0 0 9000 9000]"),
@@ -109,6 +110,31 @@ def chk_mixed(d, st):
     return bad
 
 
+def marked_pages(n, marks):
+    """Pages of text, each with some highlights: the list of comments shows the text under them, so every page is read for it."""
+    kids, objs = b" ".join(b"%d 0 R" % (10 + i) for i in range(n)), {1: b"<< /Type /Catalog /Pages 2 0 R >>", 5: FONT}
+    objs[2] = b"<< /Type /Pages /Count %d /Kids [%s] >>" % (n, kids)
+    objs[4] = (b"", b"".join(b"BT /F1 11 Tf 50 %d Td (line %d of a page with some words in it) Tj ET\n" % (800 - 14 * k, k) for k in range(54)))
+    for i in range(n):
+        ids = [10 + n + i * marks + k for k in range(marks)]
+        objs[10 + i] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [%s] >>" % b" ".join(b"%d 0 R" % x for x in ids)
+        for k, x in enumerate(ids):
+            y = 795 - 14 * k
+            objs[x] = b"<< /Type /Annot /Subtype /Highlight /Rect [50 %d 200 %d] /QuadPoints [50 %d 200 %d 50 %d 200 %d] /C [1 1 0] /P %d 0 R >>" % (y, y + 14, y + 14, y + 14, y, y, 10 + i)
+    return pdf(objs)
+
+
+def chk_comments(d, st):
+    """The list of 3,000 highlights is read a little at a time: the page on the screen, an undo and whatever the person does next do not wait for all of it."""
+    m, e, bad = st["mid"]["annot"], st["end"]["annot"], []
+    if m["count"] != 3001 or e["count"] != 3000 or e["dirty"] or [i["page"] for i in e["items"]] != [1 + i // 4 for i in range(300)] or any("line %d of" % (n % 4) not in i["text"] for n, i in enumerate(e["items"])):
+        bad.append("the list: %s and %s of 3,001 and 3,000" % (m["count"], e["count"]))
+    for job in ("list", "undo"):
+        if e["job_max_ms"][job] > e["list_at_open_ms"] / 4:
+            bad.append("%s: %.0f ms in one piece, the whole list took %.0f" % (job, e["job_max_ms"][job], e["list_at_open_ms"]))
+    return bad
+
+
 def chk_tiles(d, st):
     """800 %: what is far from the view goes, and a screen down and up again draws nothing twice."""
     m, e = st["mid"], st["end"]
@@ -131,6 +157,7 @@ LABEL = "Supplementary-Material-"
 CASES = {
     "mixed_sizes": (["mixed"], "cmd CmdSidebar\nopen mixed.pdf\nwait-idle 9000\nzoom fit-width\nwait-idle 9000\ngoto 30\nwait-idle 9000\nsleep 200\ncmd CmdReload\nwait-idle 9000\nsleep 300\ndump-state mid\n"
                     "zoom fit-page\nwait-idle 9000\ncmd CmdReload\nwait-idle 9000\nsleep 300\n" + t_hostile.END, chk_mixed),
+    "many_comments": (["comments"], "open comments.pdf\nwait-idle 60000\n" + t_hostile.HIGHLIGHT.replace("5000", "60000") + "dump-state mid\ncmd CmdUndo\nwait-idle 60000\n" + t_hostile.END, chk_comments),
     "tiles_far_away": (["hundred"], "open hundred.pdf\nwait-idle 9000\ngoto 10\nzoom 800\nwait-idle 15000\n" + "scrollrun 45 3 5\nwait-idle 15000\n" * 3 + "cmd CmdScreenDown\nwait-idle 9000\ndump-state mid\n"
                        "cmd CmdScreenUp\nwait-idle 9000\n" + t_hostile.END, chk_tiles),
     "long_labels": (["labels"], "open labels.pdf\nwait-idle 9000\ngoto 30\nwait-idle 9000\nsleep 200\n" + t_hostile.END, chk_labels),

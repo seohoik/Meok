@@ -2,13 +2,15 @@
  * box, rectangle and picture-stamp tools, selecting, deleting and editing an annotation, undo and redo, save, export.
  *
  * Threads (design 4.2). Nothing here calls a document function on the UI thread. An edit is an AJob handed to dt_job; job_run runs on the
- * doc thread, calls the core (mk_annot_*, mk_undo, mk_save), lists the annotations again (the whole document, or the one page that
- * changed) and posts ONE AResult to the panel window. annot_on_result (UI thread) takes the new list, the dirty and undo state, marks the
+ * doc thread, calls the core (mk_annot_*, mk_undo, mk_save), lists the annotations again (the one page that changed; all of them after a
+ * save) and posts ONE AResult to the panel window. After an open, an undo and a change by a dialog the other pages follow in slices, each
+ * an AResult of its own (1.1, list_slice). annot_on_result (UI thread) takes the new list, the dirty and undo state, marks the
  * pages as edited (the canvas keeps the old picture until the new one arrives), and says what happened in the status bar. The doc thread
  * runs jobs in order and before any render, so a picture requested after an edit shows it.
  *
  * Text is typed into a native EDIT control placed over the annotation (so the Korean IME works as it does everywhere): Ctrl+Enter or a click
  * elsewhere commits, Esc cancels, Enter is a new line (design 8.6 item 5). The canvas has no input context; the editor keeps its own. */
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,11 +26,12 @@
 #include <commctrl.h>
 #include <commdlg.h>
 
-enum { AJ_LIST = 1, AJ_MARKUP, AJ_NOTE, AJ_BOX, AJ_RECT, AJ_IMAGE, AJ_SET, AJ_DELETE, AJ_UNDO, AJ_REDO, AJ_SAVE, AJ_EXPORT, AJ_SYNC };
+enum { AJ_LIST = 1, AJ_MARKUP, AJ_NOTE, AJ_BOX, AJ_RECT, AJ_IMAGE, AJ_SET, AJ_DELETE, AJ_UNDO, AJ_REDO, AJ_SAVE, AJ_EXPORT, AJ_SYNC, AJ_SCAN };       /* AJ_SCAN (1.1): no job: some pages of the list (list_slice) */
 
 typedef struct {
     unsigned doc;
     int      op, page, id, kind, nq, fmt, overwrite, backup, has_rgb;      /* page: 0-based */
+    int      view;                        /* 1.1: the page on the screen when the job was sent (0-based): its comments are read at once, those of the others in slices */
     mk_quad *q;
     mk_rect  r;
     float    x, y, size, rgb[3];
@@ -40,7 +43,8 @@ typedef struct {
     int      op, ok;
     char     code[40], msg[300];
     int      first, last;                 /* the pages whose picture changed (0-based); -1, -1 = all; first > last = none */
-    int      list_page;                   /* -2 no list, -1 `items` is the whole list, else the items of that page (0-based) */
+    int      list_page, list_last;        /* -2 no list, else `items` are the items of these pages (0-based) */
+    int      more;                        /* AJ_SCAN: pages are left */
     int      n;
     AItem   *items;
     int      known;                       /* 1.0.3: the job had a session: the next four and the list say what is in the document */
@@ -64,7 +68,8 @@ static struct {
     int      errors, discard_asked, export_ok;
     char     last_error[320], export_path[1040];
     int      lm_page, lm_kind, lm_n;
-    double   job_ms[16], list_ms_max, list_ms_open;
+    double   job_ms[16], list_ms_open;
+    int      scanning, scan_open;         /* 1.1: slices of the list are still to come; they are those of the open (list_ms_open adds them up) */
     int      njob;
     mk_quad  lm_q[64];
 } ua;
@@ -190,6 +195,31 @@ static AItem *list_items(mk_session *s, int page0, int *n)
     return it;
 }
 
+/* 1.1: a slice of the list (dt_scan). A page that takes too long is given up and its rows say so; after the third one no more text is read, as in list_items. */
+static int list_slice(mk_session *s, void *none)
+{
+    static AResult *r;                                              /* doc thread only: it outlives an engine error that cuts the slice off, and is then posted with what was read before */
+    static int gave_up;
+    int p;
+    (void)none;
+    if (s) {
+        double t0 = app_ms();
+        r = (AResult *)calloc(1, sizeof *r);
+        if (!r) { dt_scan_drop(); return 0; }
+        r->doc = dt_job_doc(); r->op = AJ_SCAN; r->ok = 1; r->list_page = -2;
+        while ((p = dt_scan_page(&gave_up)) >= 0) {
+            if (r->list_page < 0) r->list_page = p;
+            r->list_last = p;
+            list_page_items(s, p, &r->items, &r->n);                /* a page that cannot be listed has no rows */
+            if (gave_up < 3 && mk_stopped()) gave_up++;
+            r->list_ms = app_ms() - t0;
+        }
+    }
+    if (r) { r->more = dt_scan_left(); if (!dt_post_to(annot_panel_hwnd(), WM_MK_ANNOT, r)) { items_free(r->items, r->n); free(r); } }
+    r = NULL;
+    return 0;
+}
+
 /* ------------------------------------------------------------------ doc-thread jobs */
 
 static void job_free(AJob *j) { if (!j) return; free(j->q); free(j->text); free(j->path); free(j); }
@@ -200,7 +230,7 @@ static int job_run(mk_session *s, void *arg)
     AJob *j = (AJob *)arg;
     AResult *r = (AResult *)calloc(1, sizeof *r);
     mk_status st = MK_OK;
-    int id = 0, changed = 0, whole = 0;
+    int id = 0, changed = 0, whole = 0, scan = 0, view = -1;        /* whole: the list of all pages, in this job; scan: in slices after it (1.1) */
     const char *title;
     double t0 = app_ms();
     if (!r) { job_free(j); return 0; }
@@ -215,7 +245,7 @@ static int job_run(mk_session *s, void *arg)
     title = mk_undo_title(s);
     snprintf(r->done_title, sizeof r->done_title, "%s", title ? title : "");
     switch (j->op) {
-    case AJ_LIST: whole = 1; break;
+    case AJ_LIST: scan = 1; break;
     case AJ_MARKUP: st = mk_annot_add_markup(s, j->page, j->kind, j->q, j->nq, j->has_rgb ? j->rgb : NULL, 0, NULL, &id); break;
     case AJ_NOTE: st = mk_annot_add_note(s, j->page, j->x, j->y, j->text, &id); break;
     case AJ_BOX: st = mk_annot_add_freetext(s, j->page, j->r, j->text, j->font, j->size, NULL, &id); break;
@@ -223,8 +253,8 @@ static int job_run(mk_session *s, void *arg)
     case AJ_IMAGE: st = mk_annot_add_image(s, j->page, j->r, j->path, &id); break;
     case AJ_SET: st = mk_annot_set(s, j->page, j->id, "contents", j->text); break;
     case AJ_DELETE: st = mk_annot_delete(s, j->page, j->id); break;
-    case AJ_UNDO: st = mk_undo(s); whole = 1; break;
-    case AJ_REDO: st = mk_redo(s); whole = 1; break;
+    case AJ_UNDO: st = mk_undo(s); scan = 1; break;
+    case AJ_REDO: st = mk_redo(s); scan = 1; break;
     case AJ_SAVE: {
         mk_save_opts o;
         mk_json_out vrep;
@@ -248,14 +278,14 @@ static int job_run(mk_session *s, void *arg)
         break;
     }
     case AJ_EXPORT: dt_job_writes(1); st = mk_annot_export(s, j->path, j->fmt); break;
-    case AJ_SYNC: whole = 1; break;                                 /* WP-1.20: a job of dialogs.c changed the document: read the state and the list again */
+    case AJ_SYNC: scan = 1; break;                                 /* WP-1.20: a job of dialogs.c changed the document: read the state and the list again */
     default: break;
     }
     if (st != MK_OK) {
         const char *e = mk_last_error(s), *colon = e ? strchr(e, ':') : NULL;
         snprintf(r->code, sizeof r->code, "%.*s", colon ? (int)(colon - e) : 0, e ? e : "");
         snprintf(r->msg, sizeof r->msg, "%s", colon ? colon + 2 : (e ? e : ""));
-        whole = j->op == AJ_UNDO || j->op == AJ_REDO || j->op == AJ_SAVE;       /* the state may have moved: read it again */
+        whole = j->op == AJ_SAVE; scan = j->op == AJ_UNDO || j->op == AJ_REDO;       /* the state may have moved: read it again */
     } else {
         r->ok = 1;
         changed = j->op != AJ_LIST && j->op != AJ_EXPORT;
@@ -270,18 +300,21 @@ static int job_run(mk_session *s, void *arg)
         r->dirty = mk_is_dirty(s); r->can_undo = mk_can_undo(s); r->can_redo = mk_can_redo(s);
         title = mk_undo_title(s);
         snprintf(r->undo_title, sizeof r->undo_title, "%s", title && r->can_undo ? title : "");
-        if (whole || (j->op != AJ_LIST && st == MK_OK && j->op != AJ_SAVE)) {
-            int n = 0;
+        view = j->view < mk_page_count(s) ? j->view : -1;
+        if (whole || (scan && j->op != AJ_LIST && view >= 0) || (!scan && st == MK_OK && j->op != AJ_SAVE)) {
+            int n = 0, page = whole ? -1 : scan ? view : j->page;   /* a save numbers every object anew: until the list has been read again, all of it is wrong, so it is read here */
             double tl = app_ms();
-            r->items = list_items(s, whole ? -1 : j->page, &n);
+            r->items = list_items(s, page, &n);
             r->list_ms = app_ms() - tl;
-            if (n >= 0) { r->n = n; r->list_page = whole ? -1 : j->page; }
+            if (n >= 0) { r->n = n; r->list_page = whole ? 0 : page; r->list_last = whole ? INT_MAX - 1 : page; if (whole) dt_scan_drop(); }
         }
     }
 post:
     r->ms = app_ms() - t0;
+    r->more = scan;
     job_free(j);
     if (!dt_post_to(annot_panel_hwnd(), WM_MK_ANNOT, r)) { items_free(r->items, r->n); free(r); }
+    if (scan) dt_scan(list_slice, view);
     return changed;
 }
 
@@ -301,6 +334,7 @@ static void submit(AJob *j)
         dlg_perm_hold(MK_PERM_ANNOTATE, resume_job, drop_job, j)) return;
     if (j->op != AJ_LIST && j->op != AJ_SYNC && j->op != AJ_EXPORT && frame_doc_busy()) { job_free(j); return; }     /* 1.0.1: it would run between a redaction and its save */
     j->doc = frame_doc();
+    j->view = canvas_page() - 1;
     if (j->op == AJ_SAVE) ua.saving++;
     if (!settings_get("AnnotAuthor", j->author, sizeof j->author)) j->author[0] = 0;
     ua.busy++;
@@ -325,6 +359,7 @@ void annot_delete_selected(void)
 static int find_item(int page1, int id) { int i; for (i = 0; i < ua.n; i++) if (ua.it[i].page == page1 && ua.it[i].id == id) return i; return -1; }
 
 const AItem *annot_items(int *n) { *n = ua.n; return ua.it; }
+int annot_scanning(void) { return ua.scanning; }
 int annot_selected(void) { return ua.sel_id ? find_item(ua.sel_page, ua.sel_id) : -1; }
 int annot_dirty(void) { return ua.dirty || ua.forced; }
 int annot_saving(void) { return ua.saving > 0; }
@@ -338,19 +373,18 @@ int annot_en_delete(void) { return canvas_state() == 2 && ua.sel_id != 0; }
 static void merge_items(AResult *r)
 {
     AItem *nw;
-    int i, k = 0, p1 = r->list_page + 1;
-    if (r->list_page == -2) return;
-    if (r->list_page == -1) { items_free(ua.it, ua.n); ua.it = r->items; ua.n = r->n; r->items = NULL; r->n = 0; return; }
-    nw = (AItem *)calloc((size_t)(ua.n + r->n + 1), sizeof *nw);              /* one page: the list is sorted by page, so the page's items are replaced in place */
-    if (!nw) return;
-    for (i = 0; i < ua.n && ua.it[i].page < p1; i++) nw[k++] = ua.it[i];
-    for (i = 0; i < r->n; i++) nw[k++] = r->items[i];
-    for (i = 0; i < ua.n; i++) if (ua.it[i].page == p1) item_free(&ua.it[i]);
-    for (i = 0; i < ua.n; i++) if (ua.it[i].page > p1) nw[k++] = ua.it[i];
-    free(ua.it);
-    free(r->items);                                                           /* the strings moved into nw */
+    int i, i0 = 0, i1;
+    if (r->list_page < 0) return;
+    if (!ua.n || ua.it[ua.n - 1].page <= r->list_page) i0 = ua.n;             /* the list is sorted by page: the items of these pages are replaced in place */
+    else while (i0 < ua.n && ua.it[i0].page <= r->list_page) i0++;
+    for (i1 = i0; i1 < ua.n && ua.it[i1].page <= r->list_last + 1; i1++) ;
+    if (r->n > i1 - i0) { nw = (AItem *)realloc(ua.it, (size_t)(ua.n + r->n - (i1 - i0)) * sizeof *nw); if (!nw) return; ua.it = nw; }
+    for (i = i0; i < i1; i++) item_free(&ua.it[i]);
+    if (i1 < ua.n) memmove(ua.it + i0 + r->n, ua.it + i1, (size_t)(ua.n - i1) * sizeof *ua.it);
+    if (r->n) memcpy(ua.it + i0, r->items, (size_t)r->n * sizeof *ua.it);
+    ua.n += r->n - (i1 - i0);
+    free(r->items);                                                           /* the strings moved */
     r->items = NULL; r->n = 0;
-    ua.it = nw; ua.n = k;
 }
 
 static const wchar_t *title_text(const char *id)
@@ -380,6 +414,18 @@ void annot_on_result(void *p)
     AResult *r = (AResult *)p;
     dt_result_handled();
     if (r->doc != frame_doc()) { items_free(r->items, r->n); free(r); return; }
+    if (r->op == AJ_SCAN) {                                         /* 1.1: some more pages of the list; nothing of the document has changed */
+        if (r->list_ms > ua.job_ms[AJ_LIST]) ua.job_ms[AJ_LIST] = r->list_ms;
+        if (ua.scan_open) ua.list_ms_open += r->list_ms;
+        ua.scanning = r->more;
+        if (!r->more) ua.scan_open = 0;
+        merge_items(r);
+        if (ua.sel_id && find_item(ua.sel_page, ua.sel_id) < 0) { ua.sel_id = 0; canvas_invalidate(); }
+        annot_panel_changed();
+        items_free(r->items, r->n);
+        free(r);
+        return;
+    }
     if (ua.busy > 0) ua.busy--;
     if (r->op == AJ_SAVE && ua.saving > 0) ua.saving--;
     if (r->op == AJ_EXPORT) {
@@ -397,7 +443,8 @@ void annot_on_result(void *p)
         if (r->op == AJ_SAVE && (!strcmp(r->code, "TARGET_LOCKED") || !strcmp(r->code, "CHANGED_ON_DISK"))) dlg_offer_save_as();      /* design 4.6 step 5 (C48) + WP-4.8 (C150) */
     }
     ua.njob++; if (r->ms > ua.job_ms[r->op & 15]) ua.job_ms[r->op & 15] = r->ms;       /* the longest job of each kind (the doc thread never stalls the UI; the figure says what a render waits) */
-    if (r->op == AJ_LIST) ua.list_ms_open = r->list_ms;
+    if (r->more) { ua.scanning = 1; ua.scan_open = r->op == AJ_LIST; }
+    else if (r->op == AJ_SAVE && r->list_page == 0) ua.scanning = 0;
     if (!r->known) {                                                /* 1.0.3: the job could not say: what was unsaved is unsaved. After an engine error the state and the list are read again */
         if (r->op != AJ_LIST && r->op != AJ_SYNC) annot_sync(-1, -1, 0);
         items_free(r->items, r->n);
@@ -460,7 +507,7 @@ void annot_doc_loading(void)
     editor_kill();
     te_doc_changed();                                               /* WP-1.17 */
     items_free(ua.it, ua.n);
-    ua.it = NULL; ua.n = 0; ua.tool = TL_NONE; ua.sel_id = 0; ua.dirty = ua.can_undo = ua.can_redo = ua.forced = 0; ua.busy = ua.saving = 0; ua.drag = 0;
+    ua.it = NULL; ua.n = 0; ua.tool = TL_NONE; ua.sel_id = 0; ua.dirty = ua.can_undo = ua.can_redo = ua.forced = 0; ua.busy = ua.saving = ua.scanning = ua.scan_open = 0; ua.drag = 0; ua.list_ms_open = 0;
     ua.undo_title[0] = 0;
     annot_panel_changed();
 }

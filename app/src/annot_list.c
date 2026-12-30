@@ -94,7 +94,7 @@ static void paint_to(HDC dc, int w)
         { RECT l = {S(10), r.top + S(5), w - S(8), r.top + S(5) + S(18)}; SetTextColor(dc, th(TC_TEXT)); DrawTextW(dc, l1, -1, &l, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS); }
         { RECT l = {S(10), r.top + S(24), w - S(8), r.bottom - S(3)}; SetTextColor(dc, th(TC_TEXT2)); DrawTextW(dc, a->line && a->line[0] ? a->line : ui_w(US_AL_NOTEXT), -1, &l, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS); }
     }
-    if (n == 0) { RECT m = {S(12), head_h() + S(20), w - S(12), head_h() + S(80)}; SetTextColor(dc, th(TC_TEXT2)); ui_drawtext(dc, ui_w(US_AL_EMPTY), -1, &m, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX); }
+    if (n == 0) { RECT m = {S(12), head_h() + S(20), w - S(12), head_h() + S(80)}; SetTextColor(dc, th(TC_TEXT2)); ui_drawtext(dc, ui_w(annot_scanning() ? US_LOADING : US_AL_EMPTY), -1, &m, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX); }
     FillRect(dc, &hd, head);
     { RECT b = {0, head_h() - 1, w, head_h()}; FillRect(dc, &b, line); }
     { RECT b = {0, 0, 1, al.ch}; FillRect(dc, &b, line); }
