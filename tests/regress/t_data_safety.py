@@ -173,6 +173,16 @@ def chk_handed_recover(d, st):
     return [] if len(cl) == 1 and "--recover" in cl[0] and "stuck.pdf" in cl[0] else ["started: %r" % cl]
 
 
+def chk_other(d, st):
+    c = st["end"]["canvas"]
+    return window_on(st["end"], "other.pdf") + ([] if c["state"] == 2 and c["missing_visible"] == 0 else ["the page is not drawn (state %s, missing %s)" % (c["state"], c["missing_visible"])])
+
+
+def chk_history(d, st):
+    a, b, c = (st[k]["history"]["entries"] for k in ("before", "mid", "end"))
+    return [] if a == 1 and b == 1 and c == 2 else ["%d recent files, %d while the list could not be read, %d afterwards" % (a, b, c)]
+
+
 def chk_dirty(d, st):
     return [] if st["end"]["annot"]["dirty"] else ["the window says that nothing is unsaved: the new title goes without a question"]
 
@@ -200,6 +210,9 @@ CASES = {
     "later_twice_delete": ([CRASHED, LATER + edit("CmdUnderline") + SNAP + KILL, OFFER + "dlg-click discard\nsleep 500\nwait-idle 10000\nrec-wait-offer 10000\ndlg-click discard\nsleep 500\nwait-idle 10000\n" + END], chk_discard),
     "later_then_redact": ([CRASHED, LATER + MARK + "cmd CmdRedactApply\nsleep 300\nred-confirm-set overwrite 1\nred-confirm ok\nsleep 1500\nwait-idle 10000\nsleep 500\nquit\n"], chk_wiped),
     "dialog_closed_working": ([OPEN + TITLE + "dlg-click cancel\nsleep 1800\nwait-idle 10000\nsleep 300\n" + END], chk_dirty),
+    "close_then_open": ([OPEN + "dt-hold 1200\nsleep 100\ncmd CmdClose\nopen other.pdf\nsleep 2500\nwait-idle 9000\n" + END], chk_other),
+    "history_not_readable": ([OPEN + "cmd CmdClose\nwait-idle 5000\ndump-state before\nread-fail history\nopen other.pdf\nwait-idle 9000\nsleep 300\ncmd CmdClose\nwait-idle 9000\nsleep 300\ndump-state mid\n"
+                              "read-fail off\nsleep 5000\nopen other.pdf\nwait-idle 9000\nsleep 300\nwait-idle 9000\n" + END], chk_history),
     "session_ends_dialog": ([OPEN + TITLE + "rec-session query\nassert-rec end_answer 1\n" + KILL, OFFER + "dlg-click ok\nsleep 500\nwait-idle 10000\nsleep 300\n" + END], chk_dirty),
     "recover_handed_over": ([(OPEN + edit("CmdHighlight") + SNAP + KILL).replace("in.pdf", "stuck.pdf"), OPEN.replace("in.pdf", "stuck.pdf") + "rec-wait-offer 10000\ngoto 12\nsleep 1500\ndlg-click ok\nsleep 4500\n" + END], chk_handed_recover),
     "session_ends": ([OPEN + edit("CmdHighlight") + "cmd CmdNote\nclick-pt 1 200 200\nsleep 200\ntype \"typed just now\"\nrec-session query\nassert-rec end_answer 1\nrec-session end\n" + KILL,

@@ -55,7 +55,7 @@ typedef struct {
     int     exists;                /* UI only: -1 not checked yet, 0 missing, 1 present */
 } hist_entry;
 typedef struct { int pid, page; char *path; } hist_unclosed;
-typedef struct { unsigned seq; int n; hist_entry *e; int nu; hist_unclosed *u; } hist_snap;
+typedef struct { unsigned seq; int n; hist_entry *e; int nu; hist_unclosed *u; int no_e, no_u; } hist_snap;     /* no_e, no_u (1.1): that list could not be read this time: the one from before stays */
 typedef struct { char path[1040]; int exists; } hist_exist;
 
 int         hist_init(const char *profile_utf8, int test_profile);         /* 1 when there is a profile; test_profile: the mutex names get a suffix */

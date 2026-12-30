@@ -59,6 +59,8 @@ static struct {
     HOp              *kept;
     unsigned long long next_retry;                                        /* GetTickCount64() when the kept operations are tried again */
     int               kept_gap;
+    int               reread_gap;                                         /* 1.1: a list could not be read: ms until it is read again (0: nothing to read again) */
+    unsigned long long next_reread;
     double            snap_ms;                                        /* app_ms() when the first snapshot reached the UI thread */
     char              last_error[64];
     /* the checker */
@@ -590,16 +592,26 @@ static void post_snapshot(void)
     hist_snap *s = (hist_snap *)calloc(1, sizeof *s);
     HList l = {0};
     SList sl = {0};
-    int ex, i;
+    int ex, i, sstat = 0;
+    DWORD err = 0;
     char *txt;
     if (!s) return;
+    s->no_e = s->no_u = 1;
     if (hist_lock()) {
-        txt = read_file(H.hfile, &ex);
+        txt = read_file_ex(H.hfile, &ex, &err);
         if (txt) hl_parse(txt, &l);
+        s->no_e = !txt && (ex || (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND));
         free(txt);
-        sl_load(&sl, NULL, NULL);
+        sl_load(&sl, &sstat, NULL);
+        s->no_u = sstat != 0;
         hist_unlock();
     }
+    /* 1.1: a file that another program holds for a moment (a virus check, a backup), or a lock that did not come free, is not an empty list: the home screen lost every recent file until the
+     * next change. The window keeps the list it has, and the file is read again soon: after a quarter of a second, then at growing distances up to KEPT_GAP_MAX. */
+    if (s->no_e || s->no_u) {
+        H.reread_gap = H.reread_gap ? (H.reread_gap * 2 < KEPT_GAP_MAX ? H.reread_gap * 2 : KEPT_GAP_MAX) : 250;
+        H.next_reread = GetTickCount64() + (unsigned long long)H.reread_gap;
+    } else H.reread_gap = 0;
     s->seq = ++H.seq_out;
     s->n = l.n; s->e = l.e;                                           /* the list is handed over whole */
     for (i = 0; i < sl.n; i++) if (!pid_alive(sl.s[i].pid)) {          /* the unclosed documents: their process is gone (design 4.8) */
@@ -676,12 +688,13 @@ static DWORD WINAPI writer_main(void *arg)
         DWORD wait = INFINITE;
         int final;
         if (H.kept_n > 0) { unsigned long long now = GetTickCount64(); wait = H.next_retry > now ? (DWORD)(H.next_retry - now) : 0; }
+        if (H.reread_gap > 0) { unsigned long long now = GetTickCount64(); DWORD w = H.next_reread > now ? (DWORD)(H.next_reread - now) : 0; if (w < wait) wait = w; }
         WaitForSingleObject(H.ev, wait);
         EnterCriticalSection(&H.cs);
         final = H.stop;
         LeaveCriticalSection(&H.cs);
         drain_ops(final);                                                  /* at the exit (`final`): the kept operations get one more try, whatever the gap */
-        if (H.want_snap) { H.want_snap = 0; post_snapshot(); }
+        if (H.want_snap || (H.reread_gap > 0 && !final && GetTickCount64() >= H.next_reread)) { H.want_snap = 0; post_snapshot(); }
         EnterCriticalSection(&H.cs);
         if (H.stop && H.nq == 0) { LeaveCriticalSection(&H.cs); break; }
         LeaveCriticalSection(&H.cs);
@@ -838,6 +851,8 @@ void hist_on_snap(hist_snap *s)
 {
     int i;
     InterlockedDecrement(&H.pending);
+    if (H.snap && s->no_e) { s->n = H.snap->n; s->e = H.snap->e; H.snap->n = 0; H.snap->e = NULL; }           /* what could not be read this time stays as it was (post_snapshot) */
+    if (H.snap && s->no_u) { s->nu = H.snap->nu; s->u = H.snap->u; H.snap->nu = 0; H.snap->u = NULL; }
     for (i = 0; i < s->n; i++) s->e[i].exists = ex_get(s->e[i].path);
     hist_snap_free(H.snap);
     H.snap = s;
