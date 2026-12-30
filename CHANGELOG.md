@@ -1,5 +1,42 @@
 # Changes
 
+## 1.2.0 (2026-12-30)
+
+Meok now searches whole folders and drives: type a few words, and it lists every PDF that holds them, with the pages.
+
+### Find in folders
+
+- **Edit > Find in folders (Ctrl+Alt+F)**, or the button on the home screen, opens a window of its own. Add the folders or drives once. Meok reads the PDF files in them, and from then on an answer comes while you type.
+- All the words that you type have to be in the document. Words that belong together go between quotation marks. Spaces, dashes and full-width characters make no difference, as with Ctrl+F.
+- Each document is listed with the pages where the words stand and the line around them. Open one, and Ctrl+F is already set to the same words, on the page that you chose.
+- Names of files are searched as well.
+- New, changed, moved and deleted files are noticed while the window is open, and when it is opened again. After you save a file in Meok, that file is read again at once, so that what you have just redacted in it cannot be found in it any more. The original that you kept is still found.
+- **What could not be searched is said beside the results and listed with the reason**: scans, files with a password, damaged files, files that are only in the cloud, and folders that could not be opened.
+- Scanned pages are read when you ask for it with "Read scanned pages too" for a folder. That takes several seconds for each page and happens in the background.
+- The command line has the same: `meok-cli index add`, `index update`, `index search`, `index status`, `index remove`, `index clear`.
+
+### What is kept, and where
+
+- What was read is kept in `%LOCALAPPDATA%\Meok\index`, or in `data\index` beside a portable Meok.exe, encrypted for your Windows account. Another account cannot read it.
+- The last six digits of resident numbers are never kept. A whole number that you type is still found, but not a part of it that goes beyond the seventh digit.
+- "Delete the index" in the window removes it. The documents themselves are never touched. An uninstallation removes the index as well.
+- Nothing runs in the background when the window is closed, except for the file that you have just saved.
+
+### Known limits
+
+- The words are searched in the text that a PDF holds. A picture inside a typed page is read only with "Read scanned pages too".
+- What reading a scan missed, such as handwriting, is not found. Finding nothing is no proof that a word stands nowhere.
+- The search finds documents. It does not redact them: open each one for that.
+
+### 한국어 요약
+
+- **폴더나 드라이브에 있는 모든 PDF에서 한 번에 찾습니다.** 편집 > 폴더에서 찾기(Ctrl+Alt+F)에서 폴더를 한 번 고르면, 그 아래의 PDF를 미리 읽어 두었다가 치는 대로 문서와 쪽을 보여 줍니다. Enter를 누르면 그 쪽이 열리고 같은 낱말이 표시됩니다.
+- 여러 낱말을 쓰면 모두 든 문서를 찾고, "따옴표"로 묶으면 그 말 그대로 찾습니다. 파일 이름도 찾습니다.
+- 바뀐 파일은 저절로 다시 읽습니다. Meok에서 저장한 파일은 바로 다시 읽으므로, 방금 가린 내용은 그 파일에서 더 나오지 않습니다. 남겨 둔 원본에서는 계속 나옵니다.
+- **찾아보지 못한 문서는 이유와 함께 보여 줍니다.** 스캔한 문서, 암호가 걸린 파일, 손상된 파일, 클라우드에만 있는 파일입니다. 스캔한 쪽은 폴더마다 "스캔한 쪽도 읽기"를 켜면 읽습니다. 시간이 오래 걸립니다.
+- 읽어 둔 글자는 이 컴퓨터에만, 내 Windows 계정으로 암호화해서 둡니다. 주민등록번호의 마지막 여섯 자리는 두지 않습니다. 번호 전체를 치면 찾지만, 뒷부분만으로는 찾지 못합니다.
+- 창을 닫으면 아무것도 돌지 않습니다. 방금 저장한 파일 하나를 다시 읽는 일만 예외입니다. [색인 모두 지우기]로 언제든 지울 수 있고, Meok을 제거하면 함께 지워집니다.
+
 ## 1.1.0 (2026-12-30)
 
 Meok now reads scanned documents by itself and searches them for personal data. One press of a button reads the whole document, without an internet connection and without anything to install.
