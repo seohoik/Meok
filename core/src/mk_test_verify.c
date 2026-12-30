@@ -409,6 +409,48 @@ static void t_moved(mk_test *t)
     }
 }
 
+/* 1.1: a number that was left on purpose is found again after its line changed; not among more of them than before, and not after a later redaction took it. */
+static void t_kept_again(mk_test *t)
+{
+    static const char *const doc[5] = {
+        "BT /F1 12 Tf 40 100 Td (No 900101-1234568 end) Tj ET",
+        "BT /F1 12 Tf 40 100 Td (The number is 900101-1234568 end) Tj ET",
+        "BT /F1 12 Tf 40 100 Td (The number is 900101-1234568 end) Tj 0 40 Td (900101-1234568 as well) Tj ET",
+        "BT /F1 12 Tf 40 100 Td (No end) Tj ET",
+        "BT /F1 12 Tf 40 100 Td (No end) Tj 0 60 Td (900101-1234568 was missed) Tj ET" };
+    mk_verify_plan *p = mk_verify_plan_new(), *m;
+    int d, i;
+    for (d = 0; d < 5; d++) {
+        char pdf[8192];
+        size_t len = build_doc(pdf, sizeof pdf, doc[d], 0);
+        mk_session *s = NULL;
+        mk_textpage *x = NULL;
+        MK_CHECK_INT(t, mk_open_memory((const unsigned char *)pdf, len, NULL, NULL, &s), MK_OK);
+        if (!s) break;
+        MK_CHECK_INT(t, mk_text_page(s, 0, MK_TEXT_NO_ALT, &x), MK_OK);
+        if (d == 0) {
+            i = 0;
+            while (i < x->n && x->ch[i].cp != '9') i++;
+            { mk_quad q = mk_run_quad(&x->ch[i], 14); mk_vp_add_kept(p, 0, &q, 1, "page", "9001011234568"); }
+            mk_verify_plan_note_kept(s, p);
+            MK_CHECK_INT(t, p->n_kept, 1); MK_CHECK(t, p->kept[0].under != NULL);
+        } else if (d < 3) {
+            i = 0;
+            while (i < x->n && x->ch[i].cp != '9') i++;
+            { mk_quad q = mk_run_quad(&x->ch[i], 14); m = mk_verify_plan_now(s, p, NULL, 0); MK_CHECK_INT(t, m->n_kept, 1); MK_CHECK(t, same_box(box_q(&m->kept[0].q[0]), box_q(d == 1 ? &q : &p->kept[0].q[0]))); }
+            mk_verify_plan_free(m);
+        } else {                                                                      /* 3: the redaction took it; 4: and a rest of it stands somewhere else */
+            m = mk_verify_plan_copy(p);
+            mk_verify_plan_note_kept(s, m);
+            MK_CHECK_INT(t, m->n_kept, 0);
+            mk_verify_plan_free(m);
+        }
+        mk_text_free(x);
+        mk_close(s);
+    }
+    mk_verify_plan_free(p);
+}
+
 static void t_loose(mk_test *t)
 {
     loose(t, "900101-1234567", "R9001011234567");
@@ -470,6 +512,7 @@ const mk_test_case mk_tests_verify[] = {
     { "verify.full_list", t_full_list },
     { "verify.remaining", t_remaining },
     { "verify.moved", t_moved },
+    { "verify.kept_again", t_kept_again },
     { "verify.areas", t_areas },
     { "verify.revisions_raw", t_revisions_and_raw },
     { "verify.refuse", t_refuse },

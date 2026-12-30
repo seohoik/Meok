@@ -133,7 +133,7 @@ static int all_under(const mk_textpage *t, const u_page *p, const mk_under *u, c
     return r == u->n;
 }
 
-int mk_under_follow(const mk_textpage *t, mk_under *u, const mk_quad *q, int n, mk_quad **out, int *nout)
+static int follow(const mk_textpage *t, mk_under *u, const mk_quad *q, int n, int sure, mk_quad **out, int *nout)
 {
     u_page p;
     int r, i, res = MK_UNDER_MOVED, *to = NULL;
@@ -156,7 +156,7 @@ int mk_under_follow(const mk_textpage *t, mk_under *u, const mk_quad *q, int n, 
             if (of++ == w->nth) nth = i;
             if (d < best) { best = d; near = i; }
         }
-        to[r] = of == w->of ? nth : of > w->of ? near : -1;
+        to[r] = of == w->of ? nth : of > w->of && !sure ? near : -1;
         if (to[r] < 0) res = MK_UNDER_LOST;
     }
     if (res == MK_UNDER_MOVED && !(*out = (mk_quad *)malloc((size_t)u->n * sizeof **out))) res = -1;
@@ -169,3 +169,8 @@ int mk_under_follow(const mk_textpage *t, mk_under *u, const mk_quad *q, int n, 
     free(p.at);
     return res;
 }
+
+int mk_under_follow(const mk_textpage *t, mk_under *u, const mk_quad *q, int n, mk_quad **out, int *nout) { return follow(t, u, q, n, 0, out, nout); }
+
+/* For the check: a place that was left on purpose excuses what it holds, so it moves only when there are as many of the same words as before. With one more, one of them may be what was missed. */
+int mk_under_follow_sure(const mk_textpage *t, mk_under *u, const mk_quad *q, int n, mk_quad **out, int *nout) { return follow(t, u, q, n, 1, out, nout); }

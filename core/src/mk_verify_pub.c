@@ -121,17 +121,26 @@ mk_verify_plan *mk_verify_plan_words(const mk_verify_plan *p)
 /* 1.1: a plan speaks of places, and between the redaction and its save the pages may change: a line is edited, a page is taken out or turned in the organiser. The marked places go with their pages; what
  * was left on purpose is looked for where it is now, as a mark of the window is (mk_under.c), or a number that only moved would count as one that was missed. */
 
-/* What the places that were left on purpose hold, read right after the redaction. One that cannot be read stays where it is, which is the strict side: it excuses less. */
+/* What the places that were left on purpose hold, read right after the redaction. One that cannot be read stays where it is, which is the strict side: it excuses less. One that an earlier redaction
+ * left and this one took is not left any more: it goes, or it would excuse a rest of the same number, there or wherever that stands. */
 void mk_verify_plan_note_kept(mk_session *s, mk_verify_plan *p)
 {
     mk_textpage *t = NULL;
-    int i, at = -1;
-    for (i = 0; s && p && i < p->n_kept; i++) {
+    int i, w = 0, at = -1;
+    if (!s || !p) return;
+    for (i = 0; i < p->n_kept; i++) {
         mk_vp_kept *k = &p->kept[i];
-        if (k->page < 0 || k->under || !k->q) continue;
-        if (k->page != at) { mk_text_free(t); t = NULL; at = k->page; if (mk_text_page(s, at, MK_TEXT_NO_ALT, &t) != MK_OK) t = NULL; }
-        if (t) k->under = mk_under_read(t, k->q, k->n);
+        mk_quad *to = NULL;
+        int n = 0, taken = 0;
+        if (k->page >= 0 && k->q) {
+            if (k->page != at) { mk_text_free(t); t = NULL; at = k->page; if (mk_text_page(s, at, MK_TEXT_NO_ALT, &t) != MK_OK) t = NULL; }
+            if (t && k->under) { taken = mk_under_follow_sure(t, k->under, k->q, k->n, &to, &n) != MK_UNDER_SAME; free(to); }
+            else if (t) k->under = mk_under_read(t, k->q, k->n);
+        }
+        if (taken) { free(k->q); free(k->where); free(k->text); mk_under_free(k->under); }
+        else p->kept[w++] = *k;
     }
+    p->n_kept = w;
     mk_text_free(t);
 }
 
@@ -145,7 +154,7 @@ static void kept_follow(mk_session *s, mk_verify_plan *c)
         int n = 0;
         if (k->page < 0 || !k->under) continue;
         if (k->page != at) { mk_text_free(t); t = NULL; at = k->page; if (mk_text_page(s, at, MK_TEXT_NO_ALT, &t) != MK_OK) t = NULL; }
-        if (t && mk_under_follow(t, k->under, k->q, k->n, &to, &n) == MK_UNDER_MOVED) { free(k->q); k->q = to; k->n = n; } else free(to);
+        if (t && mk_under_follow_sure(t, k->under, k->q, k->n, &to, &n) == MK_UNDER_MOVED) { free(k->q); k->q = to; k->n = n; } else free(to);
     }
     mk_text_free(t);
 }
